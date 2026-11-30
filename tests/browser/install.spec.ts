@@ -3,6 +3,12 @@ import { withBrowserHost } from '../../packages/server/test/fixtures/browser-hos
 
 test('discovers the installable workspace from a chat link and retries an offline launch', async ({ page, context }) => {
   await withBrowserHost({}, async ({ url }) => {
+    // A workspace may sit behind a cookie-authenticated access gateway.
+    await context.addCookies([{ name: 'gateway', value: 'signed-in', url, httpOnly: true }]);
+    await page.route(url + 'manifest.webmanifest', async route => {
+      if (await route.request().headerValue('cookie') === 'gateway=signed-in') return route.continue();
+      await route.fulfill({ status: 401, body: 'Sign in to the gateway.' });
+    });
     await page.goto(url + 'chats/new');
     const session = await context.newCDPSession(page);
     const { manifest, errors } = await session.send('Page.getAppManifest');
