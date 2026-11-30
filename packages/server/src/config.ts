@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { dirname, resolve } from 'node:path';
-import { arr, compile, int, map, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, compile, int, map, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import { parse } from 'smol-toml';
 import { hostedSearchExtensionName } from '@pipal/core/contracts';
@@ -33,7 +33,8 @@ const settings = compile(obj({
     coding_root: opt(pathString),
     project_shell: opt(obj({
       image: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$' }),
-      volume: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$' })
+      volume: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$' }),
+      allow_git_clone: opt(bool())
     }))
   }))
 }), { formats: { ...formats, url: value => URL.canParse(value) } });

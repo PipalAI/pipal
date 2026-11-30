@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { FileError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
@@ -20,7 +20,7 @@ const dockerTimeout = 60_000;
 // Bash checks the working directory, then runs the command exactly as `bash -c` would.
 const enter = `[ -d "$1" ] || { printf 'No such project directory: %s\\n' "$1" >&2; exit 2; }; cd -P -- "$1" || exit; unset OLDPWD; exec /bin/bash --noprofile --norc -c "$2"`;
 export { projectShellName };
-export type ProjectShellConfig = { image: string; volume: string };
+export type ProjectShellConfig = { image: string; volume: string; allow_git_clone?: boolean };
 type Context = Parameters<NodeExecutionEnv['exec']>[2];
 type Attached = { exitCode: number; timedOut?: boolean };
 
@@ -69,7 +69,7 @@ function send(name: string, input: string, timeoutMs: number, signal?: AbortSign
   });
 }
 
-export async function createProjectTools({ image, volume }: ProjectShellConfig) {
+export async function createProjectTools({ image, volume, allow_git_clone: allowClone = false }: ProjectShellConfig) {
   async function removeLeftovers(signal?: AbortSignal) {
     const list = () => docker(['ps', '--all', '--quiet', '--filter', `label=${label}=${volume}`], 'list project containers', signal);
     const ids = (await list()).split(/\s+/).filter(Boolean);
@@ -101,8 +101,12 @@ export async function createProjectTools({ image, volume }: ProjectShellConfig) 
   const [os, imageId] = projectImage.value.split(' ');
   if (os !== 'linux') throw new Error(`The project image ${image} is not a Linux image.`);
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId ?? '')) throw new Error(`Docker reported an unexpected ID for the project image ${image}.`);
-  const scope = createHash('sha256').update(JSON.stringify([imageId, volume, createdAt])).digest('hex');
+  // Old approvals remain valid for offline projects. Enabling network clones requires a fresh grant.
+  const identity = [imageId, volume, createdAt];
+  if (allowClone) identity.push('git_clone');
+  const scope = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const source = await readFile(new URL('./project-files.mjs', import.meta.url), 'utf8');
+  const cloneStageSource = allowClone ? await readFile(new URL('./clone-stage.mjs', import.meta.url), 'utf8') : '';
   const environment = new NodeExecutionEnv({ cwd: process.cwd() });
 
   // Calls share the volume, so they run one at a time in arrival order. Stopping a queued call removes it.
@@ -125,21 +129,21 @@ export async function createProjectTools({ image, volume }: ProjectShellConfig) 
     } finally { release(); }
   }
 
-  const createArgs = (name: string, timeout: number, command: readonly string[], interactive: boolean) => [
+  const createArgs = (name: string, timeout: number, command: readonly string[], interactive: boolean, cloneStage?: string) => [
     'create', '--name', name, '--label', `${label}=${volume}`, ...(interactive ? ['--interactive'] : []),
-    '--rm', '--pull=never', '--init', '--network=none', '--read-only',
+    '--rm', '--pull=never', '--init', cloneStage ? '--network=bridge' : '--network=none', '--read-only',
     '--user=1000:1000', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--no-healthcheck',
     '--pids-limit=128', '--memory=1g', `--cpus=${cpus}`, '--log-driver=none', '--env=HOME=/tmp',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m',
-    '--mount', `type=volume,source=${volume},target=${workspace},volume-nocopy`,
-    '--workdir', workspace, '--entrypoint', '/usr/bin/timeout', imageId,
+    '--mount', `type=volume,source=${volume},target=${workspace},volume-nocopy` + (cloneStage ? `,volume-subpath=${cloneStage}` : ''),
+    '--workdir', cloneStage ? '/tmp' : workspace, '--entrypoint', '/usr/bin/timeout', imageId,
     '--kill-after=2s', `${timeout}s`, ...command
   ];
   // A container that an earlier Pipal process started can still be running in the volume. The first call removes it.
   // Calls run only after the runtime holds the store lock, so a second host started by mistake never stops this one's.
   let stale = true;
-  async function run<T extends Attached>(command: readonly string[], timeout: number, ctx: Context, interactive: boolean, attach: (name: string) => Promise<T>) {
-    const signal = ctx.abortSignal;
+  async function run<T extends Attached>(command: readonly string[], timeout: number, signal: AbortSignal | undefined, interactive: boolean,
+    attach: (name: string) => Promise<T>, cloneStage?: string) {
     const name = 'pipal-project-' + randomUUID();
     try {
       if (await checkVolume(signal) !== createdAt) throw new Error('The project volume changed. Restart Pipal to use it.');
@@ -147,10 +151,16 @@ export async function createProjectTools({ image, volume }: ProjectShellConfig) 
         await removeLeftovers(signal);
         stale = false;
       }
-      await docker(createArgs(name, timeout, command, interactive), 'create the isolated project container', signal).catch((error: Error) => {
+      await docker(createArgs(name, timeout, command, interactive, cloneStage), 'create the isolated project container', signal).catch((error: Error) => {
         // The image ID is pinned at startup, so a rebuilt and pruned tag no longer resolves.
         throw /No such image/i.test(error.message) ? new Error('The project image changed or was removed. Restart Pipal to use the current image.') : error;
       });
+      if (cloneStage) {
+        // An older Engine can ignore an unfamiliar API field. Verify the mount before starting networked Git.
+        const mounted = await docker(['inspect', '--format', '{{(index .HostConfig.Mounts 0).VolumeOptions.Subpath}}', name],
+          'verify Docker volume-subpath support for git_clone', signal);
+        if (mounted !== cloneStage) throw new Error('Git clone needs a Docker CLI and engine with volume-subpath support (26 or later).');
+      }
       const started = performance.now();
       const result = await attach(name);
       signal?.throwIfAborted();
@@ -165,11 +175,67 @@ export async function createProjectTools({ image, volume }: ProjectShellConfig) 
   }
 
   const longest = createArgs('pipal-project-' + randomUUID(), 3600, [], false);
-  const shell = defineExtension({
+  function streamCommand(command: string[], timeout: number, api: ToolExecutionApi, ctx: Context, cloneStage?: string) {
+    return run(command, timeout, ctx.abortSignal, false, async name => {
+      const result = await environment.exec(['docker', 'start', '--attach', name], {
+        timeout: timeout + 3, window: api.outputWindow, onOutput: (text, _context, info) => api.output(text, info.skipped)
+      }, ctx);
+      if (result.ok) return result.value;
+      if (result.error.code === 'timeout') return { exitCode: 124, timedOut: true };
+      ctx.abortSignal?.throwIfAborted();
+      throw new Error(`Could not run the isolated project container: ${result.error.message}`);
+    }, cloneStage);
+  }
+
+  async function manageClone(action: 'prepare' | 'publish' | 'discard', stage: string, destination: string, signal?: AbortSignal) {
+    const result = await run(['node', '--input-type=module', '-e', cloneStageSource, '--', action, stage, destination], 60, signal, true,
+      name => send(name, '', 63_000, signal));
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `Could not ${action} the project checkout.`);
+  }
+
+  const gitClone = defineTool({
+    name: 'git_clone',
+    description: 'Clone a user-requested HTTP(S) Git repository into a new directory in /workspace. Returns its persistent path.',
+    parameters: obj({
+      url: str({ minLength: 1, maxLength: 4096, description: 'Repository clone URL, without credentials, query, or fragment.' }),
+      directory: str({ minLength: 1, maxLength: 255, description: 'New directory name directly under /workspace.' })
+    }),
+    replay: 'unsafe',
+    outputLimits: { retain: 'tail' },
+    async execute({ url, directory }, api, ctx) {
+      const remote = URL.parse(url);
+      if (!remote || !/^https?:\/\//i.test(url) || /[\s\\]/u.test(url) || remote.username || remote.password || /[?#]/.test(url)) {
+        throw new Error('Use an HTTP(S) repository URL without credentials, a query, or a fragment.');
+      }
+      if (!directory.trim() || directory === '.' || directory === '..' || directory.toLowerCase() === '.git'
+          || /[/\\\x00-\x1f\x7f]/.test(directory) || Buffer.byteLength(directory) > 255) {
+        throw new Error('Choose a single new directory name inside /workspace.');
+      }
+      return exclusive(ctx, async () => {
+        const stage = '.pipal-clone-' + randomUUID();
+        await manageClone('prepare', stage, directory, ctx.abortSignal);
+        try {
+          // Fixed argv and an empty mount. Git gets neither host credentials nor workspace configuration or hooks.
+          const command = ['env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/tmp', 'GIT_TERMINAL_PROMPT=0',
+            'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', `GIT_ALLOW_PROTOCOL=${remote.protocol === 'https:' ? 'https' : 'http:https'}`,
+            'git', '-c', 'core.hooksPath=/dev/null', 'clone', '--template=', '--', remote.href, workspace];
+          const { exitCode } = await streamCommand(command, 3600, api, ctx, stage);
+          if (exitCode !== 0) throw new Error(`Git clone exited with code ${exitCode}.`);
+          await manageClone('publish', stage, directory, ctx.abortSignal);
+        } catch (error) {
+          // Stop cancels the fetch; cleanup still gets a bounded offline call before releasing the project queue.
+          await manageClone('discard', stage, directory);
+          throw error;
+        }
+        return { output: [{ type: 'text', text: `Cloned into ${workspace}/${directory}` }] };
+      });
+    }
+  });
+  const shell: Extension = defineExtension({
     name: projectShellName,
     tools: [defineTool({
       name: 'bash',
-      description: 'Run Bash in the isolated project at /workspace. Writes persist only in the project volume.',
+      description: 'Run offline Bash in the isolated project at /workspace. Writes persist in the project volume.',
       parameters: obj({
         command: str({ minLength: 1 }),
         working_dir: opt(str({ description: 'Directory inside /workspace. Relative paths start at /workspace.' })),
@@ -185,25 +251,17 @@ export async function createProjectTools({ image, volume }: ProjectShellConfig) 
         }
         const args = ['/bin/bash', '--noprofile', '--norc', '-c', enter, 'bash', cwd, command];
         if (tooLong([...longest, ...args])) throw new Error('This command is too long to pass to Docker. Write it to a script with write, then run the script.');
-        const { exitCode } = await exclusive(ctx, () => run(args, timeout, ctx, false, async name => {
-          const result = await environment.exec(['docker', 'start', '--attach', name], {
-            timeout: timeout + 3, window: api.outputWindow, onOutput: (text, _context, info) => api.output(text, info.skipped)
-          }, ctx);
-          if (result.ok) return result.value;
-          if (result.error.code === 'timeout') return { exitCode: 124, timedOut: true };
-          ctx.abortSignal?.throwIfAborted();
-          throw new Error(`Could not run the isolated project container: ${result.error.message}`);
-        }));
+        const { exitCode } = await exclusive(ctx, () => streamCommand(args, timeout, api, ctx));
         return { isError: exitCode !== 0, diagnostics: [{
           severity: exitCode === 0 ? 'info' : 'error', code: 'exit_code', message: `Project command exited with code ${exitCode}.`
         }] };
       }
-    })]
+    }), ...(allowClone ? [gitClone] : [])]
   });
 
   async function worker(request: object, ctx: Context) {
     const input = JSON.stringify(request);
-    const { exitCode, stdout, stderr } = await run(['node', '--input-type=module', '-e', source], 15, ctx, true,
+    const { exitCode, stdout, stderr } = await run(['node', '--input-type=module', '-e', source], 15, ctx.abortSignal, true,
       name => send(name, input, 18_000, ctx.abortSignal));
     const detail = stderr.trim().slice(0, 1000) || 'no error output';
     // GNU timeout exits 127 when it cannot find the program.

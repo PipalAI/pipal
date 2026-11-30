@@ -70,11 +70,79 @@ Connect the workspace once from **Settings → Connect ChatGPT**. Approve access
 
 ## Add an isolated project
 
-Developer's Docker project tools run the `docker` CLI as the `pipal` user, so that user needs access to a Docker engine. Adding `pipal` to the `docker` group of a rootful engine on the Droplet gives Pipal, and any host module or attacker in its process, root-equivalent control of the machine, which defeats the unit's `NoNewPrivileges` and `ProtectSystem` hardening. Run a rootless engine for the `pipal` user, or a dedicated engine in a separate VM, and set `DOCKER_HOST` for it in `/etc/pipal/environment`. The supplied unit's `ProtectHome=true` also hides `/run/user`, where a rootless engine usually puts its socket, so give the engine a socket elsewhere or override `ProtectHome` in a drop-in from `sudo systemctl edit pipal`. Prepare the image and volume on that engine and add the settings from [Project tools and shells](server.md#project-tools-and-shells). [Docker rootless mode](https://docs.docker.com/engine/security/rootless/)
+Developer gets Bash and a persistent, writable `/workspace` when the server enables the Docker project tools. A new volume starts empty. The bundled Developer profile already requests the tools. **Settings → Browser extensions** controls features in the browser.
 
-Docker sets no size limit on the project volume, and the engine keeps it under its data root, `/var/lib/docker` for a rootful engine or `~/.local/share/docker` for a rootless one. On a Droplet that is usually the root disk that also holds `/var/lib/pipal`, and for a rootless engine run as the `pipal` user, whose home is `/var/lib/pipal`, it is inside Pipal's data directory. A project that fills the disk stops Pipal's store from committing. Attach a DigitalOcean Volume or another dedicated filesystem, or set a filesystem quota, point the engine's `data-root` at it, and monitor its free space. [Project tools and shells](server.md#project-tools-and-shells)
+### Connect the Docker engine
 
-Start the engine before Pipal. If Pipal cannot reach the engine, the volume, or the image at startup, it serves without the project tools and logs a warning, which `sudo journalctl -u pipal -n 50` shows. Restart `pipal` once the engine is ready.
+Use rootless Docker under the `pipal` account or a dedicated engine in a separate VM. Access to a rootful Docker socket on the Pipal host gives the service and its host modules root-equivalent control. For the local setup below, install Docker Engine with its CLI and rootless extras, `uidmap`, and a systemd user session. Allocate at least 65,536 unused subordinate UIDs and GIDs to `pipal` in `/etc/subuid` and `/etc/subgid`. [Docker rootless installation](https://docs.docker.com/engine/security/rootless/)
+
+For a dedicated engine, set its secured endpoint as `DOCKER_HOST` in `/etc/pipal/environment`. Skip the local socket setup and use the Docker CLI for that endpoint wherever the volume setup uses `as_pipal docker`.
+
+A plain local volume can grow to fill the disk. The rootless data root for the packaged account defaults to `/var/lib/pipal/.local/share/docker`, on the chat database's disk. Before starting the engine, choose a dedicated filesystem or a quota. To select a separate directory, set `data-root` in `/var/lib/pipal/.config/docker/daemon.json` and give `pipal` write access there. Verify the directory reported below and monitor its free space. [Docker storage and Pipal](server.md#project-tools-and-shells)
+
+In one administrator shell on the host, start the user manager, install the daemon as `pipal`, and check its identity. The security options should include `rootless`. Pipal's CPU, memory, and process limits use cgroup v2 with those controllers delegated to the user service. [Rootless resource limits](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
+
+```sh
+pipal_uid=$(id -u pipal)
+pipal_runtime=/run/user/$pipal_uid
+sudo loginctl enable-linger pipal
+sudo systemctl start "user@$pipal_uid.service"
+as_pipal() {
+  sudo -H -u pipal env XDG_RUNTIME_DIR="$pipal_runtime" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$pipal_runtime/bus" \
+    DOCKER_HOST="unix://$pipal_runtime/docker.sock" "$@"
+}
+as_pipal dockerd-rootless-setuptool.sh install
+as_pipal docker info --format '{{.SecurityOptions}} {{.CgroupDriver}} {{.DockerRootDir}}'
+cat "/sys/fs/cgroup/user.slice/user-$pipal_uid.slice/user@$pipal_uid.service/cgroup.controllers"
+```
+
+The packaged `pipal.service` hides `/run/user` with `ProtectHome=true`. Use a systemd drop-in to expose just the engine socket. The leading `-` allows ordinary chats to start if Docker is down. Add or update the printed `DOCKER_HOST` line in `/etc/pipal/environment` (root-owned, mode `0600`), preserving its other entries. [systemd filesystem isolation](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#ProtectHome=)
+
+```sh
+sudo install -d -m 0755 /etc/systemd/system/pipal.service.d
+sudo tee /etc/systemd/system/pipal.service.d/project-socket.conf >/dev/null <<EOF
+[Service]
+ProtectHome=tmpfs
+BindReadOnlyPaths=-$pipal_runtime/docker.sock
+EOF
+sudo systemctl daemon-reload
+printf 'DOCKER_HOST=unix://%s/docker.sock\n' "$pipal_runtime"
+```
+
+### Create a writable workspace
+
+Use a trusted Linux image with Node.js, `/bin/bash`, and GNU `/usr/bin/timeout` on the selected engine. The full `node:22-bookworm` image also includes Git. For a fresh workspace, create a plain local volume and set its ownership from inside a container. If reusing a volume, check that container UID/GID `1000:1000` can read and write it.
+
+```sh
+as_pipal docker pull node:22-bookworm
+as_pipal docker volume create --driver local pipal-project
+project_mount=type=volume,source=pipal-project,target=/workspace,volume-nocopy
+as_pipal docker run --rm --network=none --user 0:0 --mount "$project_mount" \
+  node:22-bookworm chown 1000:1000 /workspace
+```
+
+Pipal mounts the same volume on each tool call. Files created in one call are available on subsequent calls.
+
+### Enable and verify the tools
+
+In `/etc/pipal/config.toml`, keep the extensions already enabled and add `pipal.coding` and `pipal.bash`. With the bundled defaults the two relevant tables look like this.
+
+```toml
+[extensions]
+enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+
+[extensions.project_shell]
+image = "node:22-bookworm"
+volume = "pipal-project"
+allow_git_clone = true
+```
+
+1. With Docker running, run `sudo systemctl restart pipal`. In a signed-in browser open `/ai/api/v1/extensions` on your Pipal origin (adjust `/ai` to your deployment prefix). Look for both extension names.
+2. In the composer choose **Developer** and a tool-capable model. Ask it to run `pwd && f=$(mktemp ./pipal-check.XXXXXX) && echo ok > "$f" && cat "$f" && rm "$f"`. With the default approvals, choose **Approve** for Bash. The command prints `/workspace` and `ok` and removes its temporary file. Existing chats pick up the tools on their next message.
+3. If either extension is missing, check `sudo journalctl -u pipal -b -n 50 --no-pager` for the engine, image, volume, or configuration error. The health endpoint can stay green when project tools are disabled. Fix the reported cause and restart Pipal. Also restart Pipal if Docker starts later at boot or recreates the socket, so the service binds the current socket.
+
+When you want a repository, ask Developer to clone the repository URL into a folder you name. With `allow_git_clone = true`, Developer calls `git_clone` and the default approval card shows the URL and destination. Supply an HTTP(S) URL that the engine can reach without credentials. The tool returns `/workspace/<folder>` on success. Each checkout needs a new folder name. Only the Git fetch container gets network access and it mounts just a fresh staging directory. Bash and file tools remain offline. This requires Git in the image and Docker CLI and Engine 26 or newer for volume subpaths. [Docker volume subpaths](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
 
 ## Update and back up
 

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,10 +26,14 @@ vi.mock('node:child_process', async importOriginal => {
 const projectShell = { image: 'test-image', volume: 'test-volume' };
 const enabledExtensions = ['pipal.delegate', 'pipal.coding', 'pipal.bash'];
 const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
-const engine = async (_program: string, [kind]: string[]) => ({
-  stdout: kind === 'volume' ? JSON.stringify({ Name: projectShell.volume, Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z' })
-    : kind === 'image' ? 'linux sha256:' + 'a'.repeat(64) : kind === 'info' ? '4' : ''
-});
+const engine = async (_program: string, [kind, ...args]: string[]) => {
+  if (kind === 'inspect') {
+    const create = docker.mock.calls.find(([, command]) => command[0] === 'create' && command[2] === args.at(-1))![1];
+    return { stdout: create[create.indexOf('--mount') + 1].split('volume-subpath=')[1] };
+  }
+  return { stdout: kind === 'volume' ? JSON.stringify({ Name: projectShell.volume, Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z' })
+    : kind === 'image' ? 'linux sha256:' + 'a'.repeat(64) : kind === 'info' ? '4' : '' };
+};
 let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'pipal-isolated-project-'));
@@ -47,7 +51,7 @@ afterEach(async () => {
 
 it('installs the enabled Docker tools behind the approval gate, which exempts read', async () => {
   const profiles = await loadProfiles(profilesDir, enabledExtensions);
-  const project = await loadIsolatedProject({ enabledExtensions, projectShell }, profiles);
+  const project = await loadIsolatedProject({ enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } }, profiles);
   expect(project.profiles).toBe(profiles);
   expect(project.extensions.map(extension => extension.name)).toEqual(['pipal.bash', 'pipal.coding']);
   expect(project.workspaceApproval).toEqual({ scope: expect.stringMatching(/^[a-f0-9]{64}$/), extensions: ['pipal.bash', 'pipal.coding'] });
@@ -60,7 +64,9 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
     fauxToolCall('read', { path: 'notes.txt' }),
     fauxToolCall('bash', { command: 'npm test' }),
     fauxToolCall('edit', { path: 'notes.txt', edits: [{ oldText: 'hello', newText: 'bye' }] }),
-    fauxToolCall('write', { path: 'notes.txt', content: 'bye\n' })
+    fauxToolCall('write', { path: 'notes.txt', content: 'bye\n' }),
+    fauxToolCall('git_clone', { url: 'https://code.example/repo.git', directory: 'denied' }),
+    fauxToolCall('git_clone', { url: 'https://code.example/repo.git', directory: 'requested' })
   ];
   const runtime = await createRuntime({
     dataDir: join(root, '.data'), ...project,
@@ -80,19 +86,23 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
         if (!tool.approval || decided.has(tool.approval.taskId)) continue;
         decided.add(tool.approval.taskId);
         asked.push(tool.name);
-        await runtime.approveWorkspace(id, tool.approval.taskId, false, tool.approval.park);
+        const approve = tool.name === 'git_clone' && JSON.parse(tool.approval.arguments).directory === 'requested';
+        if (approve) {
+          // The ungated read is the only call that reached Docker before this approval.
+          expect(docker.mock.calls.filter(([, args]) => args[0] === 'create')).toHaveLength(1);
+          expect(shell).not.toHaveBeenCalled();
+        }
+        await runtime.approveWorkspace(id, tool.approval.taskId, approve, tool.approval.park);
       }
       if (view.status === 'running') continue;
       const results = view.messages.filter(message => message.role === 'tool');
-      expect(asked).toEqual(['bash', 'edit', 'write']);
+      expect(asked).toEqual(['bash', 'edit', 'write', 'git_clone', 'git_clone']);
       expect(results.map(({ name, failed }) => [name, failed]), results.map(result => result.text).join('\n'))
-        .toEqual([['read', false], ['bash', true], ['edit', true], ['write', true]]);
+        .toEqual([['read', false], ['bash', true], ['edit', true], ['write', true], ['git_clone', true], ['git_clone', false]]);
       expect(results[0].text).toContain('hello');
-      expect(results.slice(1).every(result => result.text.includes('denied'))).toBe(true);
-      // Only the ungated read reached Docker. The denied calls never created or started a container.
-      expect(docker.mock.calls.filter(([, args]) => args[0] === 'create')).toHaveLength(1);
-      expect(attach).toHaveBeenCalledTimes(1);
-      expect(shell).not.toHaveBeenCalled();
+      expect(results.slice(1, -1).every(result => result.text.includes('denied'))).toBe(true);
+      expect(results.at(-1)?.text).toContain('Cloned into /workspace/requested');
+      expect(shell).toHaveBeenCalledTimes(1);
       return;
     }
     throw new Error('The project run did not finish.');
@@ -181,4 +191,64 @@ it('rejects a profile with both project readers and leaves Docker alone without 
   const profiles = await loadProfiles(profilesDir, ['pipal.delegate']);
   expect(await loadIsolatedProject({ enabledExtensions: ['pipal.delegate'] }, profiles)).toEqual({ profiles, extensions: [] });
   expect(docker).not.toHaveBeenCalled();
+});
+
+it('clones on demand into an isolated staging mount and publishes only completed checkouts', async () => {
+  const offline = await createProjectTools(projectShell);
+  const enabled = await createProjectTools({ ...projectShell, allow_git_clone: true });
+  expect(offline.shell.tools?.map(tool => tool.name)).toEqual(['bash']);
+  expect(enabled.scope).not.toBe(offline.scope);
+  const clone = enabled.shell.tools!.find(tool => tool.name === 'git_clone')!;
+  const url = 'https://code.example/team/project.git';
+  const checkout = (directory: string, remote = url) => clone.execute({ directory, url: remote }, {} as never, {} as never);
+  let exitCode = 0;
+  const network = vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async ([, , , name]) => {
+    const create = docker.mock.calls.find(([, args]) => args[0] === 'create' && args[2] === name)![1];
+    const mount = create[create.indexOf('--mount') + 1];
+    expect(mount).toMatch(/^type=volume,source=test-volume,target=\/workspace,volume-nocopy,volume-subpath=\.pipal-clone-[\w-]+$/);
+    expect(create.filter(arg => arg === '--mount')).toHaveLength(1);
+    expect(create).toContain('--network=bridge');
+    expect(create[create.indexOf('--workdir') + 1]).toBe('/tmp');
+    expect(create.slice(create.indexOf('git'))).toEqual(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--template=', '--', url, '/workspace']);
+    expect(create).toContain('GIT_ALLOW_PROTOCOL=https');
+    await writeFile(join(root, mount.split('volume-subpath=')[1], 'README'), 'fixture');
+    return { ok: true, value: { exitCode } };
+  });
+  for (const remote of ['file:///tmp/repo', 'https://user:secret@code.example/repo']) {
+    await expect(checkout('sample', remote)).rejects.toThrow('repository URL');
+  }
+  await expect(checkout('../outside')).rejects.toThrow('directory name');
+  expect(docker.mock.calls.filter(([, args]) => args[0] === 'create')).toHaveLength(0);
+  exitCode = 128;
+  await expect(checkout('sample')).rejects.toThrow('Git clone exited with code 128');
+  expect(await readdir(root)).toEqual([]);
+  exitCode = 0;
+  await expect(checkout('sample')).resolves.toMatchObject({ output: [{ text: 'Cloned into /workspace/sample' }] });
+  await expect(checkout('sample')).rejects.toThrow('already exists');
+  expect(await readdir(root)).toEqual(['sample']);
+  expect(await readFile(join(root, 'sample', 'README'), 'utf8')).toBe('fixture');
+  expect(network).toHaveBeenCalledTimes(2);
+  const creates = docker.mock.calls.map(([, args]) => args).filter(args => args[0] === 'create');
+  expect(creates.filter(args => args.includes('node')).every(args => args.includes('--network=none'))).toBe(true);
+  docker.mockImplementation((program, args) => args[0] === 'inspect' ? Promise.resolve({ stdout: '<no value>' }) : engine(program, args));
+  await expect(checkout('another')).rejects.toThrow('volume-subpath');
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(await readdir(root)).toEqual(['sample']);
+});
+
+it('discards a stopped clone before another project action can run', async () => {
+  const { shell } = await createProjectTools({ ...projectShell, allow_git_clone: true });
+  const clone = shell.tools!.find(tool => tool.name === 'git_clone')!;
+  const started = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async () => {
+    started.resolve();
+    await new Promise(resolve => stop.signal.addEventListener('abort', resolve, { once: true }));
+    return { ok: true, value: { exitCode: 1 } };
+  });
+  const pending = clone.execute({ directory: 'sample', url: 'https://code.example/repo.git' }, {} as never, { abortSignal: stop.signal } as never);
+  await started.promise;
+  stop.abort();
+  await expect(pending).rejects.toThrow(/abort/i);
+  expect(await readdir(root)).toEqual([]);
 });

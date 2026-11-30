@@ -42,6 +42,9 @@ run_timeout_ms = 120000
 # [extensions.project_shell]
 # image = "pipal-project:local"
 # volume = "pipal-project"
+# Enable on-demand HTTP(S) clones from Developer chat. Requires pipal.bash, Git in the image,
+# and Docker volume-subpath support. Files and Bash stay offline.
+# allow_git_clone = true
 # To load a custom tool, list its name in enabled and in the profile's extensions.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"
