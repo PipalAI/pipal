@@ -127,7 +127,11 @@ You can build your entire Pipal UI in Svelte 5, from a single composer button to
 
 Give the model new capabilities by registering a host tool and granting it to a profile. [Custom tool extensions and clock example](docs/server.md#custom-tool-extensions)
 
-## Verification
+## Contributing
+
+See the [commit message guidelines](AGENTS.md#commit-messages) for the format and examples.
+
+### Verification
 
 ```sh
 pnpm check
