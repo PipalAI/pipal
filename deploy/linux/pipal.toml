@@ -1,0 +1,11 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+origin = "https://home.example.com"
+auth = "passkey"
+
+[storage]
+data_dir = "/var/lib/pipal"
+
+[profiles]
+dir = "/opt/pipal/agents"

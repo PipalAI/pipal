@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowJs": true,
+    "types": ["vite/client", "svelte"]
+  },
+  "include": ["src/*.ts", "src/*.svelte", "src/lib", "src/extensions/prompt-starters", "src/.pipal-ui-active/*.js", "test", "vite.config.ts"]
+}

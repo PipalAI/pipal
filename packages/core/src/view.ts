@@ -1,0 +1,154 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, LiveState, ToolSlot } from '@earendil-works/pi-durable';
+import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
+import type { Message } from '@earendil-works/pi-ai';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
+import type {
+  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, TextFile, WebArtifactRef, WorkspaceApprovalRequest
+} from './contracts.ts';
+import { timeLimitError } from './contracts.ts';
+import { readSearchMetadata } from './search-metadata.ts';
+import { publishArtifactTool, readArtifactTool, WebArtifactEntry } from './web-artifacts.ts';
+
+export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
+export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number }>('pipal.routine-message');
+
+/** The specialist conversation a delegate call's details name. */
+export function delegatedConversation(name: string, details: unknown) {
+  if (name !== 'delegate' || !details || typeof details !== 'object'
+      || !('conversationId' in details) || typeof details.conversationId !== 'number'
+      || !Number.isSafeInteger(details.conversationId) || details.conversationId < 1) return;
+  return details.conversationId as ConversationId;
+}
+
+function artifactRef(value: unknown): WebArtifactRef[] {
+  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('conversationId' in value)
+      || typeof value.conversationId !== 'string' || !('title' in value) || typeof value.title !== 'string') return [];
+  const revises = 'revises' in value && typeof value.revises === 'string' ? value.revises : undefined;
+  return [{ id: value.id, conversationId: value.conversationId, title: value.title, ...(revises !== undefined && { revises }) }];
+}
+
+/** The workspace requests that the specialists of a chat's sleeping delegate calls wait on, by specialist conversation. */
+export type SpecialistRequests = ReadonlyMap<ConversationId, NonNullable<Delegation['approvals']>>;
+
+function delegateDetails(name: string, details: unknown, requests?: SpecialistRequests) {
+  const conversationId = delegatedConversation(name, details);
+  if (conversationId === undefined || !details || typeof details !== 'object' || !('profile' in details) || typeof details.profile !== 'string') return {};
+  const artifacts = 'artifacts' in details && Array.isArray(details.artifacts) ? details.artifacts.flatMap(artifactRef) : [];
+  const approvals = requests?.get(conversationId);
+  return { delegation: {
+    conversationId: String(conversationId), profile: details.profile, ...(artifacts.length && { artifacts }), ...(approvals?.length && { approvals })
+  } };
+}
+
+// A rejected call's validation error repeats every argument it received. Publish calls keep the document out of the transcript view.
+function withoutReceivedArguments(text: string) {
+  const at = text.indexOf('\n\nReceived arguments:');
+  return at < 0 ? text : text.slice(0, at) + (text.endsWith('\n</harness>') ? '\n</harness>' : '');
+}
+
+function chatMessage(entry: EntryRecord, message: Message, index: number): ChatMessage {
+  const id = `${entry.id}.${index}`;
+  if (message.role === 'user' && AttachmentMessage.is(entry)) {
+    return { id, timestamp: message.timestamp, role: 'user', ...entry.data };
+  }
+  const base = { id, text: contentText(message.content), timestamp: message.timestamp };
+  if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name };
+  if (message.role === 'toolResult') {
+    return { ...base, role: 'tool', name: message.toolName, failed: message.isError,
+      ...(message.toolName === readArtifactTool && !message.isError && { text: 'Read saved artifact source.' }),
+      ...(message.toolName === publishArtifactTool && message.isError && { text: withoutReceivedArguments(base.text) }),
+      ...delegateDetails(message.toolName, message.details) };
+  }
+  if (message.role !== 'assistant') return { ...base, role: entry.kind === 'pi.compaction' ? 'system' : 'user' };
+
+  const calls = message.content.flatMap(block => block.type === 'toolCall'
+    ? [{ id: block.id, name: block.name, arguments: JSON.stringify(block.name === publishArtifactTool
+      ? { title: block.arguments.title, revises: block.arguments.revises } : block.arguments, null, 2) }] : []);
+  const { searches, sources } = readSearchMetadata(message);
+  return {
+    ...base, role: 'assistant', calls, failed: message.stopReason === 'error' || message.stopReason === 'aborted',
+    // Saved metadata keeps each search's last observed status. A search still
+    // running when the stream ended or the host stopped was interrupted.
+    ...(searches?.length && { searches: searches.map(search => search.status === 'running'
+      ? { ...search, status: 'interrupted' as const } : search) }),
+    ...(sources?.length && { sources })
+  };
+}
+
+export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  for (const entry of entries) {
+    if (WebArtifactEntry.is(entry)) {
+      const { title, revises } = entry.data;
+      result.push({ id: `${entry.id}.0`, role: 'tool', text: '', artifact: {
+        id: String(entry.id), conversationId: String(entry.conversationId), title, ...(revises !== undefined && { revises })
+      } });
+    }
+    entry.model?.forEach((message, index) => {
+      if (message.role !== 'system') result.push(chatMessage(entry, message, index));
+    });
+  }
+  return result;
+}
+
+/**
+ * `timeLimit` records that the run deadline aborted the chat's newest run, also when it ended a specialist with the
+ * chat that delegated. The chat's next accepted message clears it.
+ */
+export type Metadata = {
+  title: string; archived: boolean; createdAt: number; profile: string; deadline: number; yoloScope?: string; timeLimit?: true;
+};
+export const Chat = defineDoc<Metadata>({
+  kind: 'pipal.chat', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
+  initial: () => ({ title: 'New conversation', archived: false, createdAt: 0, profile: '', deadline: 0 }),
+  checkpointWhen: () => true
+});
+
+/** Top-level conversations, newest first. Delegated children have an owner. */
+export async function* topLevelConversations(harness: Harness) {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await harness.commit(tx => tx.scanConversations({ order: 'descending' }, 100, cursor), BACKGROUND_CONTEXT);
+    for (const { id, owner } of page.items) if (!owner) yield id;
+    cursor = page.next;
+  } while (cursor);
+}
+
+export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspaceScope?: string): ConversationSummary {
+  return {
+    id: String(id), title: meta.title, profile: meta.profile, archived: meta.archived,
+    thinkingLevel: agent.thinkingLevel ?? null,
+    ...(workspaceScope && meta.yoloScope === workspaceScope && { yolo: true as const }),
+    model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
+  };
+}
+
+export function snapshot(
+  meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspaceScope?: string,
+  approval: (tool: ToolSlot) => WorkspaceApprovalRequest | undefined = () => undefined, requests?: SpecialistRequests,
+  transcript = messages(view.entries)
+): ConversationSnapshot {
+  const live: LiveState = view.docs['pi.live'] ?? {};
+  // The deadline aborts a run as Stop does. The chat's marker tells the two apart.
+  const reason = live.runFailure?.reason;
+  const error = reason === 'aborted' ? meta.timeLimit && timeLimitError : reason?.replaceAll('_', ' ');
+  const partial = live.generation?.message;
+  const { searches } = readSearchMetadata(partial);
+  return {
+    ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspaceScope),
+    messages: transcript, before: view.before, contextWindow,
+    status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
+    ...(live.run && { runId: String(live.run.taskId) }),
+    partial: contentText(partial?.content ?? []),
+    ...(searches?.length && { liveSearches: searches }),
+    liveTools: (live.tools ?? []).map(tool => {
+      const request = approval(tool);
+      return {
+        name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
+        ...delegateDetails(tool.name, tool.details, requests), ...(request && { approval: request })
+      };
+    }),
+    ...(error && { error })
+  };
+}

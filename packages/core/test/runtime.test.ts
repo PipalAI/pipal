@@ -1,0 +1,1347 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, expect, it, vi } from 'vitest';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import {
+  Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
+  type AgentChange, type Conversation, type ConversationId
+} from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
+import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { obj, str } from '@earendil-works/pi-schema';
+import type { ConversationSnapshot, WorkspaceApprovalRequest } from '../src/contracts.ts';
+import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
+import { modelRegistry } from '../src/models.ts';
+import * as routineSchedule from '../src/routine-schedule.ts';
+import { webArtifactsExtension } from '../src/web-artifacts.ts';
+
+const roots: string[] = [];
+const runtimes: PipalRuntime[] = [];
+async function open(options: Partial<RuntimeOptions> = {}) {
+  const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), 'pipal-core-'));
+  if (!roots.includes(dataDir)) roots.push(dataDir);
+  const runtime = await createRuntime({ dataDir, ...options });
+  runtimes.push(runtime);
+  return runtime;
+}
+// Follows a chat's snapshots across steps, as a client's open stream does. Each wait ends within 5 s of opening
+// the stream, and a miss says what was missing.
+function follow(runtime: PipalRuntime, id: string) {
+  const states = runtime.watch(id, AbortSignal.timeout(5_000));
+  let last: ConversationSnapshot | undefined;
+  return {
+    async until<T>(what: string, pick: (state: ConversationSnapshot) => T | undefined) {
+      for (let step = await states.next(); !step.done; step = await states.next()) {
+        const found = pick(last = step.value);
+        if (found !== undefined) return found;
+      }
+      throw new Error(`Chat ${id} showed no ${what} within 5 s. Last status: ${last?.status}, tools: ${JSON.stringify(last?.liveTools)}`);
+    },
+    close: () => states.return(undefined)
+  };
+}
+async function until<T>(runtime: PipalRuntime, id: string, what: string, pick: (state: ConversationSnapshot) => T | undefined) {
+  const stream = follow(runtime, id);
+  try { return await stream.until(what, pick); } finally { await stream.close(); }
+}
+const settled = (runtime: PipalRuntime, id: string) =>
+  until(runtime, id, 'finished run', state => state.status === 'running' ? undefined : state);
+
+const approval = (runtime: PipalRuntime, id: string, accept = (_request: WorkspaceApprovalRequest) => true) =>
+  until(runtime, id, 'workspace approval', state => state.liveTools.find(tool => tool.approval && accept(tool.approval))?.approval);
+// Decides the request that a chat's snapshot shows, naming its park as the card does.
+async function decide(runtime: PipalRuntime, id: string, allow: boolean) {
+  const request = await approval(runtime, id);
+  await runtime.approveWorkspace(id, request.taskId, allow, request.park);
+}
+const delegated = (runtime: PipalRuntime, id: string) =>
+  until(runtime, id, 'delegation', state => state.liveTools.find(tool => tool.delegation)?.delegation?.conversationId);
+const running = (runtime: PipalRuntime, id: string) =>
+  until(runtime, id, 'running command', state => state.liveTools.find(tool => tool.name === 'bash' && tool.status === 'running'));
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.close();
+  for (const path of roots.splice(0)) await rm(path, { force: true, recursive: true });
+});
+// Run deadlines on a clock that moves only when a test advances it, so machine load cannot decide when they pass.
+// Advancing runs the deadline checks that come due and waits for them.
+function manualClock() {
+  let time = Date.now();
+  const timers = new Set<{ at: number; check(): unknown }>();
+  return {
+    now: () => time,
+    setTimer(check: () => unknown, delayMs: number) {
+      const timer = { at: time + delayMs, check };
+      timers.add(timer);
+      return () => void timers.delete(timer);
+    },
+    async advance(ms: number) {
+      time += ms;
+      for (const timer of [...timers].sort((a, b) => a.at - b.at)) {
+        if (timer.at <= time && timers.delete(timer)) await timer.check();
+      }
+    }
+  };
+}
+// Test tools gated like the isolated project tools. The command "slow" runs until its run ends.
+function workspaceTool() {
+  const calls: string[] = [];
+  const details: unknown[] = [];
+  const extension = defineExtension({
+    name: 'test.workspace',
+    tools: [defineTool({
+      name: 'bash', description: 'Run a command in the test workspace.', parameters: obj({ command: str() }), replay: 'unsafe',
+      async execute({ command }, _api, ctx) {
+        calls.push(command);
+        if (command === 'slow') await new Promise(resolve => ctx.abortSignal?.addEventListener('abort', resolve, { once: true }));
+        return { usage: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+          cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } } };
+      }
+    }), defineTool({
+      name: 'read', description: 'Read a test workspace file.', parameters: obj({ path: str() }), replay: 'safe',
+      async execute({ path }) {
+        calls.push(`read ${path}`);
+        return { output: [{ type: 'text', text: 'contents' }] };
+      }
+    })],
+    hooks: [hook(ToolTask, { afterTool: (call, result) => { if (call.name === 'bash') details.push(result.details); return undefined; } })]
+  });
+  const developer = { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
+  return { extension, developer, calls, details, workspaceApproval: { scope: 'a', extensions: [extension.name] } };
+}
+// A chat that can delegate hands the user's text to Developer, which runs it as a test command.
+const runScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
+  const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
+  const text = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
+  if (ctx.messages.at(-1)?.role === 'toolResult' || !tools.length) return fauxAssistantMessage('Done.');
+  return fauxAssistantMessage(tools.includes('delegate') ? fauxToolCall('delegate', { profile: 'developer', task: text })
+    : text.startsWith('read ') ? fauxToolCall('read', { path: text.slice(5) }) : fauxToolCall('bash', { command: text }), { stopReason: 'toolUse' });
+};
+// Stores a chat's agent change as an earlier build did, outside Pipal.
+async function storeAgentChange(dataDir: string, id: string, change: AgentChange) {
+  const providers = modelRegistry({ dataDir });
+  const harness = await Harness.open(await openNodeSqliteStorage(join(dataDir, 'durable.sqlite')), {
+    models: providers.models, registry: createRegistry()
+  }, BACKGROUND_CONTEXT);
+  try {
+    await harness.commit(tx => configure(tx, Number(id) as ConversationId, change), BACKGROUND_CONTEXT);
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+    await providers.close();
+  }
+}
+
+it('reuses a conversation creation receipt concurrently and after reopening the store', async () => {
+  let runtime = await open();
+  const key = crypto.randomUUID();
+  const create = () => runtime.create({ title: 'First send' }, key);
+  const [first, retry] = await Promise.all([create(), create()]);
+  expect(retry.id).toBe(first.id);
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0] });
+  expect((await create()).id).toBe(first.id);
+  await expect(runtime.create({ title: 'Different' }, key)).rejects.toMatchObject({ status: 409 });
+  expect(await runtime.list()).toHaveLength(1);
+});
+
+it('disconnects and reattaches during generation, retaining the final answer and usage', async () => {
+  const runtime = await open();
+  const { id } = await runtime.create();
+  const ctrl = new AbortController();
+  const stream = runtime.watch(id, ctrl.signal, { reuseMessages: true });
+  const first = (await stream.next()).value;
+  expect(first?.status).toBe('idle');
+  await runtime.configure(id, { title: 'Renamed' });
+  expect((await stream.next()).value?.messages).toBe(first?.messages);
+  const text = 'stream the answer '.repeat(16);
+  await runtime.submit(id, text, 'first');
+  const running = (await stream.next()).value;
+  expect(running?.status).toBe('running');
+  expect(running?.messages).toContainEqual(expect.objectContaining({ role: 'user', text }));
+  ctrl.abort();
+  expect((await stream.next()).done).toBe(true);
+  const state = await settled(runtime, id);
+  expect(state.messages.map(m => m.text)).toEqual([text, `Local echo: ${text}`]);
+  expect((await runtime.sessionInfo(id)).tokens.total).toBeGreaterThan(0);
+});
+
+it('sends attachment content to the model and retains only display metadata in history and snapshots', async () => {
+  const image = { type: 'image' as const, mimeType: 'image/png', data: 'cGl4ZWxz' };
+  const page = { type: 'text' as const, text: 'Page 1: original PDF text' };
+  const picture = { id: 'pic', name: 'sample.png', mimeType: 'image/png' };
+  const pdf = { id: 'doc', name: 'report.pdf', mimeType: 'application/pdf', mode: 'text' };
+  const prepare = vi.fn(async () => [{ ...picture, parts: [image] }, { ...pdf, parts: [page] }]);
+  let received: unknown;
+  const runtime = await open({ mockResponse(context) {
+    received = context.messages.findLast(message => message.role === 'user')?.content;
+    return fauxAssistantMessage('Received both attachments.');
+  } });
+  const { id } = await runtime.create();
+  const batch = { ids: ['pic', 'doc'], prepare };
+  const receipt = await runtime.submit(id, '', 'attachments', batch);
+  const state = await settled(runtime, id);
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(true);
+  expect(received).toEqual([image, page]);
+  expect(state.messages[0]).toMatchObject({ text: '', attachments: [picture, pdf] });
+  expect(JSON.stringify(state)).not.toContain(image.data);
+  expect(JSON.stringify(state)).not.toContain(page.text);
+
+  await runtime.close();
+  const reopened = await open({ dataDir: roots[0] });
+  expect((await reopened.history(id, Number.MAX_SAFE_INTEGER)).messages).toEqual(state.messages);
+  expect(await reopened.submit(id, '', 'attachments', batch)).toEqual(receipt);
+  await expect(reopened.submit(id, '', 'attachments', { ...batch, ids: ['doc', 'pic'] })).rejects.toMatchObject({ status: 409 });
+  await expect(reopened.submit(id, 'new text', 'attachments', batch)).rejects.toMatchObject({ status: 409 });
+  expect(prepare).toHaveBeenCalledTimes(1);
+});
+
+it('lets saved chats publish and revise artifacts without putting the source in snapshots', async () => {
+  const old = await open();
+  const { id } = await old.create();
+  const other = (await old.create()).id;
+  await old.close();
+
+  const html = '<!doctype html><button>First</button>';
+  const revised = html.replace('First', 'Second');
+  let originalId = '';
+  const runtime = await open({ dataDir: roots[0], extensions: [webArtifactsExtension], profiles: [{
+    id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: 'Publish a demo in chat.', extensions: [webArtifactsExtension.name]
+  }], mockResponse(ctx) {
+    const input = ctx.messages.findLastIndex(message => message.role === 'user');
+    const action = contentText(ctx.messages[input].content);
+    const result = ctx.messages.slice(input + 1).findLast(message => message.role === 'toolResult');
+    expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toContain('publish_web_artifact');
+    if (action === 'make' && !result) {
+      return fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Demo', html }), { stopReason: 'toolUse' });
+    }
+    if (action === 'revise' && !result) {
+      return fauxAssistantMessage(fauxToolCall('read_web_artifact', { id: originalId }), { stopReason: 'toolUse' });
+    }
+    if (action === 'revise' && result?.toolName === 'read_web_artifact') {
+      expect(contentText(result.content)).toBe(html);
+      return fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Demo', html: revised, revises: originalId }), { stopReason: 'toolUse' });
+    }
+    if (action === 'cross-chat' && !result) {
+      return fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Other', html, revises: originalId }), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('Done.');
+  } });
+  await runtime.submit(id, 'make', 'first');
+  const first = await settled(runtime, id);
+  const original = first.messages.find(msg => msg.artifact)?.artifact;
+  expect(original).toMatchObject({ conversationId: id, title: 'Demo' });
+  originalId = original!.id;
+  expect(JSON.stringify(first)).not.toContain(html);
+  await runtime.submit(id, 'revise', 'second');
+  const second = await settled(runtime, id);
+  const revision = second.messages.find(msg => msg.artifact?.revises === originalId)?.artifact;
+  expect(revision).toMatchObject({ conversationId: id, title: 'Demo', revises: originalId });
+  expect(JSON.stringify(second)).not.toContain('doctype');
+  await runtime.submit(other, 'cross-chat', 'other');
+  const denied = await settled(runtime, other);
+  expect(denied.messages.some(msg => msg.artifact)).toBe(false);
+  expect(denied.messages.find(msg => msg.name === 'publish_web_artifact')).toMatchObject({ failed: true });
+  await expect(runtime.webArtifact(other, originalId)).rejects.toMatchObject({ status: 404 });
+  await runtime.close();
+
+  const reopened = await open({ dataDir: roots[0] });
+  expect(await reopened.webArtifact(id, originalId)).toEqual({ title: 'Demo', html });
+  expect(await reopened.webArtifact(id, revision!.id)).toEqual({ title: 'Demo', html: revised, revises: originalId });
+  expect((await reopened.history(id, Number.MAX_SAFE_INTEGER)).messages).toEqual(second.messages);
+});
+
+it('checks the active model during attachment admission when it changes during preparation', async () => {
+  vi.stubEnv('DEEPSEEK_API_KEY', 'local-test');
+  try {
+    const runtime = await open({ deepseekModel: 'deepseek-v4-pro' });
+    const textModel = 'deepseek/deepseek-v4-pro';
+    expect(runtime.models.find(model => model.id === textModel)?.supportsImages).toBe(false);
+    const { id } = await runtime.create({ model: textModel });
+    const image = { type: 'image' as const, data: 'cGl4', mimeType: 'image/png' };
+    const file = { id: 'pic', name: 'pic.png', mimeType: image.mimeType, parts: [image] };
+    await expect(runtime.submit(id, '', 'picture', { ids: [file.id], prepare: async () => [file] })).rejects.toMatchObject({ status: 400 });
+    const preparedFor: boolean[] = [];
+    await runtime.submit(id, '', 'picture', { ids: ['pic'], async prepare(supportsImages) {
+      preparedFor.push(supportsImages);
+      if (!supportsImages) await runtime.configure(id, { model: 'faux/faux-1' });
+      return [file];
+    } });
+    expect(preparedFor).toEqual([false, true]);
+    await settled(runtime, id);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('keeps metadata and the selected model across restart, validates changes and rejects archived submissions', async () => {
+  const first = await open();
+  const { id } = await first.create({ title: 'Scratch' });
+  await expect(first.configure(id, { title: 'Wrong', model: 'faux/missing' })).rejects.toMatchObject({ status: 400 });
+  expect((await first.get(id)).title).toBe('Scratch');
+  await first.configure(id, { title: 'Questions', archived: true });
+  await first.close();
+  const second = await open({ dataDir: roots[0] });
+  expect(await second.list()).toMatchObject([{ id, title: 'Questions', archived: true, model: 'faux/faux-1' }]);
+  await expect(second.submit(id, 'Hello', 'second')).rejects.toMatchObject({ status: 409 });
+  await second.configure(id, { archived: false });
+  await second.submit(id, 'Hello', 'second');
+  expect((await settled(second, id)).status).toBe('idle');
+});
+
+it('continues a saved chat after its profile is retired', async () => {
+  const profile = 'editor';
+  const first = await open({ profiles: [{ id: profile, name: profile, model: 'faux/faux-1', instructions: 'Legacy instructions.', extensions: [] }] });
+  const { id } = await first.create({ profile });
+  await first.submit(id, 'Earlier message', 'earlier');
+  const { messages } = await settled(first, id);
+  await first.close();
+  const reopened = await open({ dataDir: roots[0] });
+
+  await expect(reopened.create({ profile })).rejects.toMatchObject({ status: 400 });
+  expect(await reopened.list()).toMatchObject([{ id, profile }]);
+  expect((await reopened.get(id)).messages).toEqual(messages);
+  await reopened.submit(id, 'Continue', 'continue');
+  expect((await settled(reopened, id)).messages.at(-1)?.text).toBe('Local echo: Continue');
+  expect((await reopened.configure(id, { profile: 'chat' })).profile).toBe('chat');
+});
+
+it('delivers the latest rename to a paused reader of an idle conversation', async () => {
+  const runtime = await open();
+  const { id } = await runtime.create({ title: 'Original' });
+  const stream = runtime.watch(id, AbortSignal.timeout(3000));
+  try {
+    expect((await stream.next()).value?.title).toBe('Original');
+    await runtime.configure(id, { title: 'First rename' });
+    await runtime.configure(id, { title: 'Last rename' });
+    expect((await stream.next()).value).toMatchObject({ title: 'Last rename', status: 'idle' });
+  } finally { await stream.return(undefined); }
+});
+
+it('reads search activity saved before versioned metadata and marks unfinished searches interrupted', async () => {
+  const searches = [{ id: 'ws_old', status: 'completed', query: 'legacy query' }, { id: 'ws_cut', status: 'running', query: 'cut off' }];
+  const sources = [{ title: 'Source', url: 'https://example.org/' }];
+  const first = await open({ mockResponse: () => ({ ...fauxAssistantMessage('Answer'), searches, sources }) });
+  const { id } = await first.create();
+  await first.submit(id, 'Search', 'legacy');
+  await settled(first, id);
+  await first.close();
+  const reopened = await open({ dataDir: roots[0] });
+  expect((await reopened.get(id)).messages.at(-1)).toMatchObject({
+    searches: [searches[0], { ...searches[1], status: 'interrupted' }], sources, calls: []
+  });
+  expect((await reopened.sessionInfo(id)).messages.toolCalls).toBe(2);
+});
+
+it('caps concurrent runs, aborts explicitly, and releases the slot for a later submission', async () => {
+  const runtime = await open({ maxConcurrentRuns: 1 });
+  const a = await runtime.create();
+  const b = await runtime.create();
+  await runtime.submit(a.id, 'a'.repeat(4096), 'one');
+  await expect(runtime.submit(a.id, 'Another message', 'new-request')).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.submit(b.id, 'b', 'two')).rejects.toMatchObject({ status: 429 });
+  await expect(runtime.configure(a.id, { model: a.model })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.configure(a.id, { thinkingLevel: null })).rejects.toMatchObject({ status: 409 });
+  await runtime.stop(a.id);
+  expect((await runtime.get(a.id)).status).toBe('stopped');
+  await runtime.submit(b.id, 'b', 'two');
+  expect((await settled(runtime, b.id)).status).toBe('idle');
+});
+
+const reviewer = { id: 'reviewer', name: 'Reviewer', model: 'faux/faux-1', instructions: 'Review tasks.', extensions: [] };
+const developer = { ...reviewer, id: 'developer', name: 'Developer', delegates: ['reviewer'] };
+
+it('allows another top-level chat while a specialist runs and stops the specialist with its parent', async () => {
+  const runtime = await open({
+    profiles: [developer, reviewer], delegationEnabled: true, maxConcurrentRuns: 2,
+    mockResponse: ctx => {
+      const user = ctx.messages.findLast(m => m.role === 'user');
+      switch (contentText(user?.content ?? '')) {
+        case 'Delegate a review':
+          return fauxAssistantMessage(fauxToolCall('delegate', { profile: 'reviewer', task: 'Long review' }), { stopReason: 'toolUse' });
+        case 'Long review':
+          return fauxAssistantMessage('Reviewing the material. '.repeat(700));
+        default:
+          return fauxAssistantMessage('Independent reply');
+      }
+    }
+  });
+  const parent = await runtime.create({ profile: 'developer' });
+  const sibling = await runtime.create({ profile: 'reviewer' });
+  await runtime.submit(parent.id, 'Delegate a review', 'delegate');
+  let childId: string | undefined;
+  for await (const state of runtime.watch(parent.id, AbortSignal.timeout(5_000))) {
+    childId = state.liveTools.find(tool => tool.delegation)?.delegation?.conversationId;
+    if (childId) break;
+  }
+  if (!childId) throw new Error('Parent never exposed the running review.');
+  let reviewStarted = false;
+  for await (const state of runtime.watch(childId, AbortSignal.timeout(5_000))) {
+    if (state.partial) { reviewStarted = true; break; }
+  }
+  expect(reviewStarted).toBe(true);
+  await runtime.submit(sibling.id, 'Independent chat', 'sibling');
+  expect((await settled(runtime, sibling.id)).messages.at(-1)?.text).toBe('Independent reply');
+  const { runId } = await runtime.get(parent.id);
+  expect(runId).toBeDefined();
+  await runtime.stop(parent.id, runId);
+  expect((await runtime.get(parent.id)).status).toBe('stopped');
+  expect((await runtime.get(childId)).status).toBe('stopped');
+});
+
+it('declines a requested specialist outside the parent profile’s delegate list', async () => {
+  const planner = { ...reviewer, id: 'planner', name: 'Planner' };
+  const runtime = await open({
+    profiles: [developer, reviewer, planner], delegationEnabled: true,
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Could not delegate.')
+      : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'planner', task: 'Plan this.' }), { stopReason: 'toolUse' })
+  });
+  const { id } = await runtime.create({ profile: 'developer' });
+  await runtime.submit(id, 'Use Planner.', 'denied');
+  const state = await settled(runtime, id);
+  expect(state.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'delegate', failed: true });
+  expect(state.messages.at(-1)?.text).toBe('Could not delegate.');
+});
+
+it('omits the delegate tool when the host disables delegation for a configured parent', async () => {
+  let offered: string[] | undefined;
+  const runtime = await open({
+    profiles: [developer, reviewer], delegationEnabled: false,
+    mockResponse: ctx => {
+      offered = getCurrentTools(ctx.messages).map(tool => tool.name);
+      return fauxAssistantMessage('Working alone.');
+    }
+  });
+  const { id } = await runtime.create({ profile: 'developer' });
+  await runtime.submit(id, 'Do the review.', 'solo');
+  expect((await settled(runtime, id)).messages.at(-1)?.text).toBe('Working alone.');
+  expect(offered).not.toContain('delegate');
+});
+
+it('keeps delegation one level deep and reports an unanswered specialist to the parent', async () => {
+  const runtime = await open({
+    profiles: [developer, { ...reviewer, delegates: ['developer'], maxTurns: 1 }], delegationEnabled: true,
+    mockResponse: ctx => {
+      if (ctx.messages.some(m => m.role === 'toolResult')) return fauxAssistantMessage('Review ended.');
+      const user = ctx.messages.findLast(m => m.role === 'user');
+      const target = contentText(user?.content ?? '') === 'Review this.' ? 'developer' : 'reviewer';
+      return fauxAssistantMessage(fauxToolCall('delegate', { profile: target, task: 'Review this.' }), { stopReason: 'toolUse' });
+    }
+  });
+  const { id } = await runtime.create({ profile: 'developer' });
+  await runtime.submit(id, 'Get a second opinion.', 'nested');
+  const parent = await settled(runtime, id);
+  const result = parent.messages.find(m => m.role === 'tool');
+  expect(result).toMatchObject({ name: 'delegate', failed: true, delegation: { profile: 'reviewer' } });
+  const child = await runtime.get(result!.delegation!.conversationId);
+  expect(child.status).toBe('failed');
+  expect(child.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'delegate', failed: true });
+  // The task "Review this." occurs only in the delegate's transcript and tool arguments.
+  expect(await runtime.search('this')).toEqual([]);
+});
+
+it('inherits profile effort at creation and allows an explicit provider default', async () => {
+  const profile = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [], thinkingLevel: 'off' as const };
+  const runtime = await open({ profiles: [profile] });
+  expect(runtime.profiles[0].thinkingLevel).toBe('off');
+  expect((await runtime.create()).thinkingLevel).toBe('off');
+  const chosen = await runtime.create({ thinkingLevel: null });
+  expect(chosen.thinkingLevel).toBeNull();
+  expect((await runtime.configure(chosen.id, { profile: 'plain' })).thinkingLevel).toBe('off');
+});
+
+it('reports a run that its wall-clock deadline ended as a failure, in the chat and in its routine', async () => {
+  using setTimer = vi.spyOn(routineSchedule, 'wallClockTimer');
+  const runtime = await open({ runTimeoutMs: 120 });
+  const { id } = await runtime.create();
+  const timerCalls = setTimer.mock.calls.length;
+  await runtime.submit(id, 'a'.repeat(4096), 'long');
+  expect(setTimer.mock.calls.slice(timerCalls).some(([, delayMs, { background }]) =>
+    background && delayMs > 0 && delayMs <= 120)).toBe(true);
+  expect(await settled(runtime, id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  // The chat's next message clears the marker, so a run the user stops reports a stop.
+  await runtime.submit(id, 'a'.repeat(4096), 'stopped');
+  await runtime.stop(id);
+  const stopped = await runtime.get(id);
+  expect([stopped.status, stopped.error]).toEqual(['stopped', undefined]);
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(id, { name: 'Long', prompt: 'a'.repeat(4096), schedule: { kind: 'once', timezone: 'UTC', localTime } });
+  await vi.waitFor(async () => expect(await runtime.routines.list(id))
+    .toMatchObject([{ state: 'finished', revision: 2, lastRun: { status: 'failed', reason: 'time limit reached' } }]), { timeout: 5000 });
+  expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+});
+
+it('checks the current profile policy when a formerly permitted tool executes after restart', async () => {
+  let calls = 0;
+  const extension = defineExtension({ name: 'pipal.test', tools: [defineTool({
+    name: 'count', description: 'Return the count.', parameters: obj({}),
+    execute: async () => { calls++; return { output: [{ type: 'text', text: '42' }] }; }
+  })] });
+  const profile = { id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
+  const first = await open({ profiles: [profile], extensions: [extension] });
+  const { id } = await first.create();
+  await first.close();
+  const second = await open({
+    dataDir: roots[0], profiles: [{ ...profile, extensions: [] }], extensions: [extension],
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult')
+      ? fauxAssistantMessage('Finished.')
+      : fauxAssistantMessage(fauxToolCall('count', {}), { stopReason: 'toolUse' })
+  });
+  await second.submit(id, 'Call the counter.', 'count');
+  const state = await settled(second, id);
+  expect(calls).toBe(0);
+  expect(state.messages.find(m => m.role === 'tool')).toMatchObject({ failed: true });
+});
+
+it('checks tool permission again when Pi wakes an invocation parked before restart', async () => {
+  let woke = false;
+  const params = obj({});
+  const extension = defineExtension({ name: 'pipal.park', tools: [defineTool<typeof params, never, { ready: boolean }>({
+    name: 'park', description: 'Pause before returning.', parameters: params, replay: 'safe',
+    async execute(_args, api) {
+      if (api.checkpoint) { woke = true; return {}; }
+      return { kind: 'sleep', checkpoint: { ready: true }, until: api.now() + 350 };
+    }
+  })] });
+  const profile = { id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
+  const options: Partial<RuntimeOptions> = {
+    extensions: [extension], profiles: [profile], mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult')
+      ? fauxAssistantMessage('Finished.') : fauxAssistantMessage(fauxToolCall('park', {}), { stopReason: 'toolUse' })
+  };
+  const first = await open(options);
+  const { id } = await first.create();
+  await first.submit(id, 'Start.', 'park');
+  let sleeping = false;
+  for await (const state of first.watch(id, AbortSignal.timeout(3000))) {
+    if (state.liveTools.some(tool => tool.status === 'sleeping')) { sleeping = true; break; }
+  }
+  expect(sleeping).toBe(true);
+  await first.close();
+  const second = await open({ ...options, dataDir: roots[0], profiles: [{ ...profile, extensions: [] }] });
+  const state = await settled(second, id);
+  expect(woke).toBe(false);
+  expect(state.messages.find(m => m.role === 'tool')).toMatchObject({ failed: true });
+});
+
+it('pages a transcript larger than the live window in chronological order without gaps', async () => {
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('ok') });
+  const { id } = await runtime.create();
+  const inputs = Array.from({ length: 53 }, (_, i) => `Message ${i}`);
+  for (const [i, text] of inputs.entries()) {
+    await runtime.submit(id, text, String(i));
+    await settled(runtime, id);
+  }
+  const last = await runtime.get(id);
+  expect(last.before).toBeDefined();
+  const transcript = [...last.messages];
+  let before = last.before;
+  while (before !== undefined) {
+    const page = await runtime.history(id, before);
+    before = page.before;
+    transcript.unshift(...page.messages);
+  }
+  expect(transcript.filter(m => m.role === 'user').map(m => m.text)).toEqual(inputs);
+  expect(new Set(transcript.map(m => m.id)).size).toBe(transcript.length);
+  const info = await runtime.sessionInfo(id);
+  expect(info.messages).toEqual({ total: inputs.length * 2 + 1, user: inputs.length, assistant: inputs.length, toolCalls: 0, toolResults: 0 });
+  expect(last.contextWindow.source).toBe('reported');
+  expect(last.contextWindow.used).toBeGreaterThan(0);
+  expect(last.contextWindow.used).toBeLessThan(info.tokens.total);
+  expect(last.contextWindow.limit).toBeGreaterThan(last.contextWindow.used);
+});
+
+it('reports session info for a saved conversation including cached tokens and tool spend', async () => {
+  const extension = defineExtension({ name: 'test.usage', tools: [defineTool({
+    name: 'meter', description: 'Run a metered tool.', parameters: obj({}),
+    execute: async () => ({
+      output: [{ type: 'text', text: 'ok' }],
+      usage: { input: 3, cacheRead: 10, cacheWrite: 7, output: 1, totalTokens: 21,
+        cost: { input: 0.1, output: 0.1, cacheRead: 0.1, cacheWrite: 0.1, total: 0.4 } }
+    })
+  })] });
+  const runtime = await open({
+    extensions: [extension], profiles: [{ id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? { ...fauxAssistantMessage('ok'), durationMs: 17 }
+      : { ...fauxAssistantMessage(fauxToolCall('meter', {}), { stopReason: 'toolUse' }), durationMs: 31 }
+  });
+  const { id } = await runtime.create();
+  expect(await runtime.sessionInfo(id)).toMatchObject({
+    id, storage: join(roots[0], 'durable.sqlite'), messages: { total: 0 }, timing: { modelMs: 0, toolMs: 0 }, tokens: { total: 0 }, cost: 0
+  });
+  await runtime.submit(id, 'Run the meter.', 'meter');
+  await settled(runtime, id);
+  const info = await runtime.sessionInfo(id);
+  expect(info.messages).toEqual({ total: 5, user: 1, assistant: 2, toolCalls: 1, toolResults: 1 });
+  expect(info.timing.modelMs).toBe(48);
+  expect(info.timing.toolMs).toBeGreaterThanOrEqual(0);
+  expect(info.cost).toBe(0.4);
+  expect(info.models).toHaveLength(1);
+  const model = info.models[0];
+  expect(model).toMatchObject({ model: 'faux/faux-1', cost: 0 });
+  expect(info.tokens.cached).toBe(model.cached + 10);
+  expect(info.tokens.uncached).toBe(model.input + model.cacheWrite + 10);
+  expect(info.tokens.input).toBe(info.tokens.uncached + info.tokens.cached);
+  expect(info.tokens.total).toBe(info.tokens.input + info.tokens.output);
+});
+
+it('marks activity durations unknown when a stored message lacks timing', async () => {
+  const runtime = await open({
+    // Pi leaves duration absent for responses with timestamps predating the stream.
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? { ...fauxAssistantMessage('ok'), durationMs: 9 }
+      : fauxAssistantMessage(fauxToolCall('missing', {}), { stopReason: 'toolUse', timestamp: 1 })
+  });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Try the tool.', 'missing');
+  await settled(runtime, id);
+  expect(await runtime.sessionInfo(id)).toMatchObject({
+    messages: { assistant: 2, toolResults: 1 }, timing: { modelMs: null, toolMs: expect.any(Number) }
+  });
+});
+
+it('retrieves remembered questions from transcripts saved before the first search', async () => {
+  const corpus = [
+    {
+      title: 'Monday notes', text: 'Restore the backup into a private directory. Stop the host before extracting the archive.',
+      questions: ['Where did we discuss restoring the backup?', 'When should I stop the host?', 'extract archives']
+    },
+    {
+      title: 'Lunch break', text: 'The browser reconnects over server-sent events. Slow consumers receive a replacement snapshot.',
+      questions: ['How does the browser reconnect?', 'server sent events', 'What happens to slow consumers?']
+    },
+    {
+      title: 'July conversation', text: 'The kitchen tap needs a replacement washer. The plumber is coming Thursday afternoon.',
+      questions: ['Which washer fits the kitchen tap?', 'when is the plumber coming?', 'Thursday afternoon']
+    },
+    {
+      title: 'Follow up', text: 'Pick up the Kyoto rail passes at the station. The hotel holds luggage until check-in.',
+      questions: ['Where are the rail passes?', 'Which hotel holds luggage?', 'Kyoto station']
+    }
+  ];
+  const first = await open({ mockResponse: () => fauxAssistantMessage('Saved for later.') });
+  for (const item of corpus) {
+    const chat = await first.create({ title: item.title });
+    await first.submit(chat.id, item.text, 'notes');
+    await settled(first, chat.id);
+  }
+  await first.close();
+  const runtime = await open({ dataDir: roots[0], mockResponse: () => fauxAssistantMessage('Use the silver padlock.') });
+  for (const item of corpus) {
+    for (const question of item.questions) {
+      const results = await runtime.search(question);
+      expect(results[0]?.title, question).toBe(item.title);
+      expect(item.text).toContain(results[0].snippet);
+    }
+  }
+  const titleOnly = await runtime.search('NDAY NO');
+  expect(titleOnly[0]).toMatchObject({ title: 'Monday notes', snippet: null });
+  const id = titleOnly[0].id;
+  await runtime.submit(id, 'How do we secure the gate?', 'follow-up');
+  await settled(runtime, id);
+  const [a, b] = await Promise.all([runtime.search('padlock'), runtime.search('padlock')]);
+  expect(a).toEqual(b);
+  expect(a).toMatchObject([{ id, snippet: 'Use the silver padlock.' }]);
+  await runtime.configure(id, { archived: true });
+  expect(await runtime.search('padlock')).toEqual([]);
+  expect(await runtime.search('padlock', true)).toEqual([{ ...a[0], archived: true }]);
+  await runtime.configure(id, { archived: false, title: 'New title' });
+  expect(await runtime.search('padlock')).toMatchObject([{ title: 'New title' }]);
+  expect(await runtime.search('NDAY NO')).toEqual([]);
+  expect(await runtime.search('")):*')).toEqual([]);
+});
+
+it('retains idle Pi contexts for one minute', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  await open();
+  expect(harnessOpen).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    settings: expect.objectContaining({ contextRetentionMs: 60_000 })
+  }), BACKGROUND_CONTEXT);
+});
+
+it('reads transcripts only for chats with new entries since the last search', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const { id } = await runtime.create();
+  const other = await runtime.create();
+  await runtime.submit(id, 'Original message', 'original');
+  await settled(runtime, id);
+  await runtime.submit(other.id, 'Unrelated message', 'unrelated');
+  await settled(runtime, other.id);
+
+  const harness = await harnessOpen.mock.results[0].value;
+  const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
+  using conversation = vi.spyOn(harness, 'conversation');
+  using entries = vi.spyOn(Object.getPrototypeOf(chat) as Conversation, 'entries');
+  const original = await runtime.search('original');
+  expect(original).toMatchObject([{ id }]);
+  expect(conversation).toHaveBeenCalledTimes(2);
+  expect(entries).toHaveBeenCalledTimes(2);
+
+  conversation.mockClear();
+  entries.mockClear();
+  expect(await runtime.search('original')).toEqual(original);
+  expect(conversation).not.toHaveBeenCalled();
+  expect(entries).not.toHaveBeenCalled();
+
+  await runtime.submit(id, 'Look for the lighthouse', 'follow-up');
+  await settled(runtime, id);
+  conversation.mockClear();
+  entries.mockClear();
+  expect(await runtime.search('lighthouse')).toMatchObject([{ id, snippet: 'Look for the lighthouse' }]);
+  expect(conversation).toHaveBeenCalledExactlyOnceWith(Number(id), BACKGROUND_CONTEXT);
+  expect(entries).toHaveBeenCalledTimes(1);
+});
+
+it('keeps snippet winners in rank order when the best match was indexed later', async () => {
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const older = await runtime.create({ title: 'Network notes' });
+  const weak = 'We can reconnect after a network error.';
+  await runtime.submit(older.id, weak, 'older');
+  await settled(runtime, older.id);
+  expect(await runtime.search('reconnect')).toMatchObject([{ id: older.id, snippet: weak }]);
+  const newer = await runtime.create({ title: 'Test notes' });
+  const strong = 'Reconnect reconnect reconnect reconnect reconnect.';
+  await runtime.submit(newer.id, strong, 'newer');
+  await settled(runtime, newer.id);
+  const both = await runtime.search('reconnect');
+  expect(both).toMatchObject([
+    { id: newer.id, snippet: strong },
+    { id: older.id, snippet: weak }
+  ]);
+  await runtime.configure(newer.id, { archived: true });
+  expect(await runtime.search('reconnect')).toEqual([both[1]]);
+});
+
+it('uses the winning row for a single chat with multiple matching messages', async () => {
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const { id } = await runtime.create({ title: 'Network notes' });
+  await runtime.submit(id, 'Reconnect following a network error.', 'first');
+  await settled(runtime, id);
+  const winner = 'Reconnect reconnect reconnect reconnect.';
+  await runtime.submit(id, winner, 'second');
+  await settled(runtime, id);
+  expect(await runtime.search('reconnect')).toMatchObject([{ id, snippet: winner }]);
+});
+
+it('indexes visible text files and caps excerpts, keeping model-only attachment inputs out of search', async () => {
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Thanks.') });
+  const { id } = await runtime.create();
+  const file = { id: 'doc', name: 'sample.pdf', mimeType: 'application/pdf', parts: [{ type: 'text' as const, text: 'extractedsecret' }] };
+  await runtime.submit(id, 'See my attachment', 'files', { ids: [file.id], prepare: async () => [file] }, [{ name: 'notes.txt', text: 'n'.repeat(600) + ' tailword' }]);
+  await settled(runtime, id);
+  expect(await runtime.search('extractedsecret')).toEqual([]);
+  expect(await runtime.search('notes')).toMatchObject([{ id }]);
+  expect((await runtime.search('nnnn'))[0].snippet?.length).toBeLessThanOrEqual(240);
+  expect((await runtime.search('tailword'))[0].snippet).toContain('tailword');
+});
+
+it('offers delegation and gated project actions only to direct model calls', async () => {
+  const { extension, developer, workspaceApproval } = workspaceTool();
+  const inspect = defineExtension({ name: 'test.inspect', tools: [defineTool({
+    name: 'inspect_tools', description: 'List the tools a script can call.', parameters: obj({}),
+    async execute(_args, api, ctx) {
+      const agent = await api.agent(ctx);
+      return { output: [{ type: 'text', text: JSON.stringify(agent.callable.map(tool => tool.name)) }] };
+    }
+  })] });
+  const runtime = await open({
+    extensions: [extension, inspect], workspaceApproval,
+    profiles: [{ ...developer, extensions: [extension.name, inspect.name], delegates: ['reviewer'] }, reviewer],
+    mockResponse: ctx => {
+      if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+      expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'delegate']));
+      return fauxAssistantMessage(fauxToolCall('inspect_tools', {}), { stopReason: 'toolUse' });
+    }
+  });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Inspect tools.', 'inspect');
+  const output = (await settled(runtime, id)).messages.find(msg => msg.role === 'tool')?.text ?? '';
+  expect(JSON.parse(output)).toContain('inspect_tools');
+  expect(JSON.parse(output)).not.toContain('bash');
+  expect(JSON.parse(output)).not.toContain('delegate');
+});
+
+it('requires a decision per workspace command and skips it only for the authorized chat and scope', async () => {
+  let calls = 0;
+  const extension = defineExtension({ name: 'test.workspace', tools: [defineTool({
+    name: 'bash', description: 'Run a command in the test workspace.', parameters: obj({}),
+    replay: 'unsafe',
+    async execute() { calls++; return {}; }
+  })] });
+  const options: Partial<RuntimeOptions> = {
+    extensions: [extension],
+    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    workspaceApproval: { scope: 'workspace-a', extensions: [extension.name] },
+    mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('bash', {}), { stopReason: 'toolUse' })
+  };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  const other = (await runtime.create({ yolo: true })).id;
+  await runtime.submit(id, 'Run a command.', 'ask');
+  const request = await approval(runtime, id);
+  expect(request.park).toBe(1);
+  expect(calls).toBe(0);
+  await expect(runtime.approveWorkspace(other, request.taskId, true, request.park)).rejects
+    .toMatchObject({ status: 409, message: 'This workspace action is no longer awaiting approval.' });
+  // A decision for a park the call does not sleep on, such as the bare key of an earlier build, decides nothing.
+  for (const park of [0, 2]) {
+    await expect(runtime.approveWorkspace(id, request.taskId, true, park)).rejects
+      .toMatchObject({ status: 409, message: 'This workspace request changed. Review the current request.' });
+  }
+  await expect(runtime.configure(id, { yolo: true })).rejects.toMatchObject({ status: 409 });
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await approval(runtime, id)).toEqual(request);
+  expect(calls).toBe(0);
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  expect((await settled(runtime, id)).status).toBe('idle');
+  expect(calls).toBe(1);
+
+  await runtime.submit(id, 'Run another command.', 'deny');
+  await decide(runtime, id, false);
+  expect((await settled(runtime, id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({ failed: true });
+  expect(calls).toBe(1);
+
+  await runtime.submit(other, 'Run a command.', 'yolo');
+  await settled(runtime, other);
+  expect(calls).toBe(2);
+  expect((await runtime.get(other)).yolo).toBe(true);
+  await runtime.close();
+
+  const reopened = await open({ ...options, dataDir: roots[0], workspaceApproval: { ...options.workspaceApproval!, scope: 'workspace-b' } });
+  expect((await reopened.get(other)).yolo).toBeUndefined();
+  await reopened.submit(other, 'Run in the replacement workspace.', 'new-scope');
+  await decide(reopened, other, false);
+  await settled(reopened, other);
+  expect(calls).toBe(2);
+}, 15_000);
+
+it('upgrades a saved chat at its next message, keeping its selection, adding grants and dropping ungranted workspace tools', async () => {
+  const keep = defineExtension({ name: 'test.keep', tools: [defineTool({ name: 'keep', description: 'Keep.', parameters: obj({}), execute: async () => ({}) })] });
+  const { extension: shell, workspaceApproval } = workspaceTool();
+  const profile = (id: string, instructions: string, extensions: string[], delegates?: string[]) =>
+    ({ id, name: id, model: 'faux/faux-1', instructions, extensions, ...(delegates && { delegates }) });
+  const old = await open({ extensions: [keep, shell], profiles: [
+    profile('chat', 'Old chat.', [keep.name], ['reviewer']), profile('reviewer', 'Review.', []), profile('sysadmin', 'Old admin.', [keep.name, shell.name])
+  ] });
+  const chat = (await old.create({ profile: 'chat' })).id;
+  const admin = (await old.create({ profile: 'sysadmin' })).id;
+  const edited = (await old.create({ profile: 'chat' })).id;
+  await old.close();
+  // An earlier build replaced a saved list with an edit of the empty host default.
+  await storeAgentChange(roots[0], edited, { extensions: { add: [webArtifactsExtension] } });
+  const offered = new Map<string, string[]>();
+  const prompts = new Map<string, string>();
+  const runtime = await open({
+    dataDir: roots[0], extensions: [keep, webArtifactsExtension, shell], workspaceApproval, profiles: [
+      profile('chat', 'New chat.', [keep.name, webArtifactsExtension.name], ['reviewer']), profile('reviewer', 'Review.', []),
+      profile('sysadmin', 'New admin.', [keep.name])
+    ],
+    mockResponse: ctx => {
+      const text = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
+      offered.set(text, getCurrentTools(ctx.messages).map(tool => tool.name).toSorted());
+      prompts.set(text, getCurrentSystemPrompt(ctx.messages));
+      return fauxAssistantMessage('ok');
+    }
+  });
+  for (const [id, text] of [[chat, 'first'], [chat, 'second'], [admin, 'admin'], [edited, 'edited']]) {
+    await runtime.submit(id, text, text);
+    await settled(runtime, id);
+  }
+  const chatTools = ['delegate', 'keep', 'publish_web_artifact', 'read_web_artifact'];
+  expect([offered.get('first'), offered.get('second'), offered.get('edited')]).toEqual([chatTools, chatTools, chatTools]);
+  expect(offered.get('admin')).toEqual(['keep']);
+  expect(prompts.get('first')).toContain('New chat.\n\nYou can delegate a self-contained task to these specialist profiles: reviewer.');
+  expect(prompts.get('admin')).toContain('New admin.');
+  expect(prompts.get('admin')).not.toContain('Old admin.');
+});
+
+it('pauses the run deadline while a workspace action waits for the user, also across a restart', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const clock = manualClock();
+  const options: Partial<RuntimeOptions> = {
+    extensions: [extension], profiles: [developer], workspaceApproval, clock, runTimeoutMs: 60_000, mockResponse: runScript
+  };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  const status = async () => (await runtime.get(id)).status;
+  // The deadline passes while the call waits, and its check leaves the call waiting.
+  await runtime.submit(id, 'quick', 'quick');
+  const quick = await approval(runtime, id);
+  await clock.advance(120_000);
+  expect(await runtime.get(id)).toMatchObject({ status: 'running', liveTools: [{ approval: { taskId: quick.taskId } }] });
+  await runtime.approveWorkspace(id, quick.taskId, true, quick.park);
+  expect((await settled(runtime, id)).status).toBe('idle');
+  // After the decision, the run has the time it had left when it asked, and then the deadline stops it.
+  await runtime.submit(id, 'slow', 'slow');
+  const slow = await approval(runtime, id);
+  await clock.advance(30_000);
+  await runtime.approveWorkspace(id, slow.taskId, true, slow.park);
+  await running(runtime, id);
+  await clock.advance(59_000);
+  expect(await status()).toBe('running');
+  await clock.advance(1_000);
+  expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  // The time Pipal was down counts as waiting.
+  await runtime.submit(id, 'restart', 'restart');
+  const parked = await approval(runtime, id);
+  const previousRun = (await runtime.get(id)).runId!;
+  await runtime.close();
+  await clock.advance(120_000);
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await runtime.get(id)).toMatchObject({ status: 'running', liveTools: [{ approval: { taskId: parked.taskId } }] });
+  await runtime.approveWorkspace(id, parked.taskId, true, parked.park);
+  expect((await settled(runtime, id)).status).toBe('idle');
+  // Stop ends a call that waits for the user.
+  await runtime.submit(id, 'stop', 'stop');
+  const stopped = await approval(runtime, id);
+  const currentRun = (await runtime.get(id)).runId!;
+  expect(currentRun).toBeTruthy();
+  expect(currentRun).not.toBe(previousRun);
+  await runtime.stop(id, previousRun);
+  expect(await runtime.get(id)).toMatchObject({ status: 'running', runId: currentRun, liveTools: [{ approval: stopped }] });
+  await runtime.stop(id, currentRun);
+  expect(await status()).toBe('stopped');
+  await expect(runtime.approveWorkspace(id, stopped.taskId, true, stopped.park)).rejects.toMatchObject({ status: 409 });
+  expect(calls).toEqual(['quick', 'slow', 'restart']);
+}, 15_000);
+
+it('leaves a run that waits for a workspace decision out of the concurrent run limit', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({
+    maxConcurrentRuns: 1, clock: manualClock(), extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript
+  });
+  const waiting = (await runtime.create()).id;
+  // The YOLO chat's command runs until it is stopped, so that chat holds the only run slot.
+  const busy = (await runtime.create({ yolo: true })).id;
+  const third = (await runtime.create()).id;
+  await runtime.submit(waiting, 'pwd', 'pwd');
+  const request = await approval(runtime, waiting);
+  await runtime.submit(busy, 'slow', 'slow');
+  await running(runtime, busy);
+  await expect(runtime.submit(third, 'hello', 'hello')).rejects.toMatchObject({ status: 429 });
+  await runtime.stop(busy);
+  await runtime.approveWorkspace(waiting, request.taskId, true, request.park);
+  expect((await settled(runtime, waiting)).status).toBe('idle');
+  expect(calls).toEqual(['slow', 'pwd']);
+}, 15_000);
+
+it('shows hidden and direction-changing characters as escapes and keeps reviewed arguments out of the result', async () => {
+  const { extension, developer, details, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
+  const { id } = await runtime.create();
+  const hidden = [0x202e, 0x2066, 0x2069, 0x200b, 0xa0, 0x2028, 0x3000, 0xfeff, 0x85, 0x7f];
+  const command = `npm test ${String.fromCharCode(...hidden)}# cleanup`;
+  await runtime.submit(id, command, 'hidden');
+  const request = await approval(runtime, id);
+  expect(request.hiddenCharacters).toBe(true);
+  expect(JSON.parse(request.arguments)).toEqual({ command });
+  expect(request.arguments).toMatch(/^[\x20-\x7e\n]*$/);
+  for (const code of hidden) expect(request.arguments).toContain('\\' + 'u' + code.toString(16).padStart(4, '0'));
+  await runtime.approveWorkspace(id, request.taskId, false, request.park);
+  await settled(runtime, id);
+  await runtime.submit(id, 'git status', 'plain');
+  const plain = await approval(runtime, id);
+  expect(plain).toEqual({ taskId: plain.taskId, park: 1, arguments: JSON.stringify({ command: 'git status' }, null, 2) });
+  await runtime.approveWorkspace(id, plain.taskId, true, plain.park);
+  await settled(runtime, id);
+  expect(details).toEqual([{}, {}]);
+}, 15_000);
+
+it('keeps a stale workspace approval decidable and asks again before it runs under a new workspace', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], workspaceApproval, clock: manualClock(), mockResponse: runScript };
+  let runtime = await open(options);
+  const ids: string[] = [];
+  for (const name of ['denied', 'approved', 'ungranted', 'offline']) {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'pwd', name);
+    await approval(runtime, id);
+    ids.push(id);
+  }
+  const [denied, approved, ungranted, offline] = ids;
+  await runtime.close();
+  const moved = { ...options, dataDir: roots[0], workspaceApproval: { ...workspaceApproval, scope: 'b' } };
+  runtime = await open(moved);
+  const old = await approval(runtime, denied);
+  expect(old).toMatchObject({ stale: true, arguments: JSON.stringify({ command: 'pwd' }, null, 2) });
+  await runtime.approveWorkspace(denied, old.taskId, false, old.park);
+  const tool = async (id: string) => (await settled(runtime, id)).messages.findLast(message => message.role === 'tool');
+  expect(await tool(denied)).toMatchObject({ failed: true, text: expect.stringContaining('denied') });
+  const stale = await approval(runtime, approved);
+  await runtime.approveWorkspace(approved, stale.taskId, true, stale.park);
+  const fresh = await approval(runtime, approved, request => !request.stale);
+  expect([fresh.taskId, fresh.park]).toEqual([stale.taskId, stale.park + 1]);
+  await expect(runtime.approveWorkspace(approved, stale.taskId, true, stale.park)).rejects
+    .toMatchObject({ status: 409, message: 'This workspace request changed. Review the current request.' });
+  expect(calls).toEqual([]);
+  await runtime.approveWorkspace(approved, fresh.taskId, true, fresh.park);
+  expect((await settled(runtime, approved)).status).toBe('idle');
+  expect(calls).toEqual(['pwd']);
+  await runtime.close();
+  // A profile that lost the tool fails the call when it is approved.
+  runtime = await open({ ...moved, profiles: [{ ...developer, extensions: [] }] });
+  const lost = await approval(runtime, ungranted);
+  expect(lost.stale).toBe(true);
+  await runtime.approveWorkspace(ungranted, lost.taskId, true, lost.park);
+  expect(await tool(ungranted)).toMatchObject({ failed: true, text: expect.stringContaining('does not permit') });
+  await runtime.close();
+  // Without an isolated project, the call can still be decided.
+  runtime = await open({ dataDir: roots[0], profiles: [{ ...developer, extensions: [] }], clock: options.clock, mockResponse: runScript });
+  const orphan = await approval(runtime, offline);
+  expect(orphan.stale).toBe(true);
+  await runtime.approveWorkspace(offline, orphan.taskId, false, orphan.park);
+  expect(await tool(offline)).toMatchObject({ failed: true });
+  expect(calls).toEqual(['pwd']);
+}, 15_000);
+
+it('asks again on a key of its own when the workspace changes back to one it already asked under', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], workspaceApproval, clock: manualClock(), mockResponse: runScript };
+  let runtime = await open(options);
+  const approved = (await runtime.create()).id;
+  const denied = (await runtime.create()).id;
+  for (const id of [approved, denied]) {
+    await runtime.submit(id, 'pwd', id);
+    await approval(runtime, id);
+  }
+  // Workspace a, then b, then a again: each stale approval makes the call ask under the current workspace.
+  for (const scope of ['b', 'a']) {
+    await runtime.close();
+    runtime = await open({ ...options, dataDir: roots[0], workspaceApproval: { ...workspaceApproval, scope } });
+    for (const id of [approved, denied]) {
+      const stale = await approval(runtime, id);
+      expect(stale.stale).toBe(true);
+      await runtime.approveWorkspace(id, stale.taskId, true, stale.park);
+      expect((await approval(runtime, id, request => !request.stale)).taskId).toBe(stale.taskId);
+    }
+  }
+  expect(calls).toEqual([]);
+  await decide(runtime, approved, true);
+  expect((await settled(runtime, approved)).status).toBe('idle');
+  await decide(runtime, denied, false);
+  expect((await settled(runtime, denied)).messages.findLast(message => message.role === 'tool'))
+    .toMatchObject({ failed: true, text: expect.stringContaining('denied') });
+  expect(calls).toEqual(['pwd']);
+}, 15_000);
+
+it('waits for a specialist workspace decision in the specialist chat, passes YOLO to new specialists and clears it on a profile switch', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] };
+  const plain = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [] };
+  const clock = manualClock();
+  // The specialist answers only when the test lets it, once its parent waits.
+  const answer = Promise.withResolvers<void>();
+  const runtime = await open({
+    maxConcurrentRuns: 1, clock, runTimeoutMs: 60_000, extensions: [extension], profiles: [chat, developer, plain], workspaceApproval,
+    mockResponse: async (ctx, ...rest) => {
+      if (getCurrentTools(ctx.messages).some(tool => tool.name === 'bash')) await answer.promise;
+      return runScript(ctx, ...rest);
+    }
+  });
+  const parent = (await runtime.create({ profile: 'chat' })).id;
+  // The parent chat's own stream shows the specialist's request, and the specialist's other progress does not resend it.
+  const stream = follow(runtime, parent);
+  await runtime.submit(parent, 'slow', 'ask');
+  const child = await stream.until('waiting delegation', state => state.liveTools.find(tool => tool.status === 'sleeping')?.delegation?.conversationId);
+  let sent = 0;
+  const shown = stream.until('specialist request', state => {
+    sent++;
+    return state.liveTools.find(tool => tool.delegation?.approvals)?.delegation;
+  });
+  answer.resolve();
+  const request = await approval(runtime, child);
+  expect(await shown).toEqual({ conversationId: child, profile: 'developer', approvals: [{ name: 'bash', approval: request }] });
+  expect(sent).toBe(1);
+  expect((await runtime.get(parent)).liveTools.some(tool => tool.approval)).toBe(false);
+  await expect(runtime.approveWorkspace(parent, request.taskId, true, request.park)).rejects.toMatchObject({ status: 409 });
+  // The waiting chat holds no run slot, and neither deadline counts the wait.
+  const other = (await runtime.create({ profile: 'plain' })).id;
+  await runtime.submit(other, 'hello', 'other');
+  await settled(runtime, other);
+  const statuses = async () => [(await runtime.get(parent)).status, (await runtime.get(child)).status];
+  await clock.advance(120_000);
+  expect(await statuses()).toEqual(['running', 'running']);
+  // The decision gives both runs the time they had left, and then their shared deadline stops both.
+  await runtime.approveWorkspace(child, request.taskId, true, request.park);
+  await running(runtime, child);
+  expect(await stream.until('decided request', state => state.liveTools.find(tool => tool.delegation && !tool.delegation.approvals)))
+    .toMatchObject({ status: 'sleeping' });
+  await stream.close();
+  await clock.advance(59_000);
+  expect(await statuses()).toEqual(['running', 'running']);
+  await clock.advance(1_000);
+  // The time limit ends the specialist's run with the parent's, and both report it.
+  for (const chat of [parent, child]) expect(await runtime.get(chat)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  // An approved specialist call completes the delegation.
+  await runtime.submit(parent, 'pwd', 'approve');
+  const second = await delegated(runtime, parent);
+  await decide(runtime, second, true);
+  expect((await settled(runtime, parent)).messages.at(-1)?.text).toBe('Done.');
+  expect((await runtime.get(second)).status).toBe('idle');
+  const [parentInfo, firstChild, secondChild] = await Promise.all([parent, child, second].map(id => runtime.sessionInfo(id)));
+  expect(firstChild.tokens.total).toBeGreaterThan(0);
+  expect(secondChild.cost).toBe(0.25);
+  expect(parentInfo.cost).toBe(0);
+  expect(parentInfo.specialists).toEqual({ count: 2, cost: firstChild.cost + secondChild.cost,
+    tokens: firstChild.tokens.total + secondChild.tokens.total });
+  expect(secondChild.specialists).toBeUndefined();
+  expect(calls).toEqual(['slow', 'pwd']);
+  await runtime.configure(parent, { yolo: true });
+  await runtime.submit(parent, 'ls', 'yolo');
+  expect((await settled(runtime, parent)).status).toBe('idle');
+  expect(calls).toEqual(['slow', 'pwd', 'ls']);
+  expect((await runtime.configure(parent, { profile: 'developer' })).yolo).toBeUndefined();
+  expect((await runtime.configure(parent, { profile: 'chat' })).yolo).toBeUndefined();
+}, 15_000);
+
+it('shows a waiting specialist request in the parent chat after a restart without the isolated project', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] };
+  const options: Partial<RuntimeOptions> = { clock: manualClock(), extensions: [extension], profiles: [chat, developer], workspaceApproval, mockResponse: runScript };
+  let runtime = await open(options);
+  const parent = (await runtime.create({ profile: 'chat' })).id;
+  await runtime.submit(parent, 'pwd', 'ask');
+  const child = await delegated(runtime, parent);
+  const request = await approval(runtime, child);
+  await runtime.close();
+  // Docker was unavailable at this start, so no profile has project access.
+  runtime = await open({ ...options, dataDir: roots[0], extensions: [], workspaceApproval: undefined, profiles: [chat, { ...developer, extensions: [] }] });
+  expect(runtime.profiles.some(profile => profile.workspace)).toBe(false);
+  expect((await runtime.waitingForApproval()).map(row => row.id)).toEqual([parent]);
+  expect(await until(runtime, parent, 'specialist request', state => state.liveTools.find(tool => tool.delegation)?.delegation?.approvals))
+    .toEqual([{ name: 'bash', approval: { ...request, stale: true } }]);
+  await runtime.approveWorkspace(child, request.taskId, false, request.park);
+  expect((await settled(runtime, parent)).messages.at(-1)?.text).toBe('Done.');
+  expect(await runtime.waitingForApproval()).toEqual([]);
+  expect(calls).toEqual([]);
+}, 15_000);
+
+it('shows artifacts a specialist published with its delegate result and shares them within the delegation', async () => {
+  expect(webArtifactsExtension.tools?.[0].description).toContain('The preview runs in a sandboxed frame that blocks fetches and external subresources, with no storage '
+    + '(localStorage, sessionStorage, IndexedDB, cookies), and no navigation or popups. Inline scripts and styles, eval, WebAssembly, '
+    + 'forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work.');
+  const grant = [webArtifactsExtension.name];
+  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: grant, delegates: ['developer'] };
+  const developer = { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: grant };
+  let artifact = '';
+  const results = new Map<string, { name: string; failed: boolean; text: string }>();
+  const runtime = await open({ extensions: [webArtifactsExtension], profiles: [chat, developer], mockResponse: ctx => {
+    const input = ctx.messages.findLastIndex(message => message.role === 'user');
+    const text = contentText(ctx.messages[input].content);
+    const result = ctx.messages.slice(input + 1).findLast(message => message.role === 'toolResult');
+    if (result) results.set(text, { name: result.toolName, failed: result.isError, text: contentText(result.content) });
+    const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+    if (text === 'Build a demo.') return result ? fauxAssistantMessage('Published.') : call('publish_web_artifact', { title: 'Child demo', html: '<p>CHILD</p>' });
+    if (text === 'Read the demo.' || text === 'peek') return result ? fauxAssistantMessage('Read.') : call('read_web_artifact', { id: artifact });
+    if (text !== 'revise') {
+      return result ? fauxAssistantMessage('Published.') : call('delegate', { profile: 'developer', task: text === 'make' ? 'Build a demo.' : 'Read the demo.' });
+    }
+    if (!result) return call('read_web_artifact', { id: artifact });
+    return result.toolName === 'read_web_artifact'
+      ? call('publish_web_artifact', { title: 'Parent revision', html: '<p>PARENT</p>', revises: artifact }) : fauxAssistantMessage('Revised.');
+  } });
+  const parent = (await runtime.create({ profile: 'chat' })).id;
+  await runtime.submit(parent, 'make', 'make');
+  const made = await settled(runtime, parent);
+  const delegation = made.messages.find(message => message.name === 'delegate')?.delegation;
+  artifact = delegation?.artifacts?.[0]?.id ?? '';
+  expect(delegation?.artifacts).toEqual([{ id: artifact, conversationId: delegation?.conversationId, title: 'Child demo' }]);
+  expect(results.get('make')?.text).toBe(`Published.\n\nWeb artifacts the specialist published, shown in this chat: ${artifact} (Child demo).`);
+  expect((await runtime.history(parent, Number.MAX_SAFE_INTEGER)).messages).toEqual(made.messages);
+  for (const id of [delegation!.conversationId, parent]) expect(await runtime.webArtifact(id, artifact)).toEqual({ title: 'Child demo', html: '<p>CHILD</p>' });
+  await runtime.submit(parent, 'revise', 'revise');
+  const revised = await settled(runtime, parent);
+  expect(revised.messages.find(message => message.artifact)?.artifact).toMatchObject({ conversationId: parent, title: 'Parent revision', revises: artifact });
+  // A later specialist of the same chat reads it too. Another chat does not.
+  await runtime.submit(parent, 'again', 'again');
+  await settled(runtime, parent);
+  expect(results.get('Read the demo.')).toEqual({ name: 'read_web_artifact', failed: false, text: '<p>CHILD</p>' });
+  const other = (await runtime.create({ profile: 'chat' })).id;
+  await runtime.submit(other, 'peek', 'peek');
+  await settled(runtime, other);
+  expect(results.get('peek')).toMatchObject({ name: 'read_web_artifact', failed: true });
+  await expect(runtime.webArtifact(other, artifact)).rejects.toMatchObject({ status: 404 });
+});
+
+it('keeps the document of a rejected publish call out of snapshots and history', async () => {
+  const marker = 'REJECTED_DOCUMENT_MARKER';
+  let seen = '';
+  const runtime = await open({
+    extensions: [webArtifactsExtension],
+    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name] }],
+    mockResponse: ctx => {
+      const result = ctx.messages.at(-1);
+      if (result?.role !== 'toolResult') {
+        return fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Bad', html: `<p>${marker}</p>`, revises: 'v1' }), { stopReason: 'toolUse' });
+      }
+      seen = contentText(result.content);
+      return fauxAssistantMessage('Done.');
+    }
+  });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Publish it.', 'bad');
+  const state = await settled(runtime, id);
+  expect(seen).toContain('revises');
+  expect(state.messages.find(message => message.name === 'publish_web_artifact')).toMatchObject({ failed: true, text: expect.stringContaining('revises') });
+  expect(JSON.stringify(state)).not.toContain(marker);
+  expect(JSON.stringify(await runtime.history(id, Number.MAX_SAFE_INTEGER))).not.toContain(marker);
+});
+
+it('runs a workspace read without approval and accepts YOLO only where a profile reaches the project', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const plain = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [] };
+  const runtime = await open({ extensions: [extension], profiles: [developer, plain], workspaceApproval, mockResponse: runScript });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'read notes.txt', 'read');
+  expect((await settled(runtime, id)).messages.find(message => message.name === 'read')).toMatchObject({ failed: false, text: 'contents' });
+  expect(calls).toEqual(['read notes.txt']);
+  await expect(runtime.create({ profile: 'plain', yolo: true })).rejects.toMatchObject({ status: 400 });
+  const other = (await runtime.create({ profile: 'plain' })).id;
+  await expect(runtime.configure(other, { yolo: true })).rejects.toMatchObject({ status: 400 });
+  expect((await runtime.configure(id, { yolo: true })).yolo).toBe(true);
+}, 15_000);
+
+it('resumes an overdue routine once, keeps its receipt and pauses the next alarm when archived', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:30Z'));
+  try {
+    let runtime = await open();
+    const chat = await runtime.create();
+    const definition = { name: 'Minute report', prompt: 'Report', schedule: { kind: 'cron' as const, expression: '* * * * *', timezone: 'UTC' } };
+    const routine = await runtime.routines.create(chat.id, definition);
+    expect(routine.nextRunAt).toBe(Date.parse('2027-01-01T00:01Z'));
+    await runtime.close();
+    clock.mockReturnValue(Date.parse('2027-01-05T11:40:15Z'));
+    runtime = await open({ dataDir: roots.at(-1)! });
+    const expected = {
+      id: routine.id, state: 'active', revision: 1, nextRunAt: Date.parse('2027-01-05T11:41Z'),
+      lastRun: { scheduledAt: Date.parse('2027-01-05T11:40Z'), status: 'completed' }
+    };
+    await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([expected]));
+    expect((await runtime.get(chat.id)).messages.map(m => [m.role, m.routineName])).toEqual([['user', routine.name], ['assistant', undefined]]);
+    await runtime.close();
+    runtime = await open({ dataDir: roots.at(-1)! });
+    expect(await runtime.routines.list(chat.id)).toMatchObject([expected]);
+    await runtime.configure(chat.id, { archived: true });
+    await runtime.configure(chat.id, { archived: false });
+    expect(await runtime.routines.list(chat.id)).toMatchObject([{ state: 'paused', revision: 2, nextRunAt: null, lastRun: expected.lastRun }]);
+  } finally { clock.mockRestore(); }
+});
+
+it('defers scheduled work at the global run limit and uses the chat’s workspace approval gate on dispatch', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript, maxConcurrentRuns: 1 });
+  const first = await runtime.create({ yolo: true });
+  const target = await runtime.create();
+  await runtime.submit(first.id, 'slow', 'occupy-slot');
+  await vi.waitFor(() => expect(calls).toContain('slow'));
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(target.id, { name: 'Check files', prompt: 'check', schedule: { kind: 'once', timezone: 'UTC', localTime } });
+  await delay(500);
+  expect((await runtime.get(target.id)).messages).toEqual([]);
+  await runtime.stop(first.id);
+  await vi.waitFor(async () => expect((await runtime.get(target.id)).liveTools[0]?.approval).toBeDefined(), { timeout: 9000 });
+  expect(calls).toEqual(['slow']);
+  expect(await runtime.routines.list(target.id)).toMatchObject([{ lastRun: { status: 'waiting' } }]);
+  expect(await runtime.routines.listAll()).toMatchObject([{ conversationId: target.id, routines: [{ lastRun: { status: 'waiting' } }] }]);
+  await runtime.stop(target.id);
+  await vi.waitFor(async () => expect(await runtime.routines.list(target.id)).toMatchObject([{ lastRun: { status: 'stopped' } }]));
+}, 15_000);
+
+it('rearms an edited schedule and discards paused and deleted occurrences across a restart', async () => {
+  const start = Date.parse('2027-02-03T00:00Z');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    let runtime = await open();
+    const { id } = await runtime.create();
+    const schedule = { kind: 'once' as const, localTime: '2027-02-03T01:00', timezone: 'UTC' };
+    const original = { name: 'Old name', prompt: 'Old prompt', schedule };
+    const [move, pause, remove] = await Promise.all(['Move', 'Pause', 'Remove'].map(name => runtime.routines.create(id, { ...original, name })));
+    expect(move.revision).toBe(1);
+    const updated = { name: 'Updated', prompt: 'Updated prompt', schedule: { ...schedule, localTime: '2027-02-03T02:00' } };
+    expect(await runtime.routines.edit(id, move.id, updated, 1)).toMatchObject({ ...updated, revision: 2 });
+    // An editor that loaded an earlier revision is refused, and the routine keeps the change.
+    await expect(runtime.routines.edit(id, move.id, original, 1)).rejects
+      .toMatchObject({ status: 409, message: 'This routine changed since you opened it. Reload it and try again.' });
+    expect(await runtime.routines.setPaused(id, pause.id, true)).toMatchObject({ state: 'paused', revision: 2 });
+    expect(await runtime.routines.setPaused(id, pause.id, true)).toMatchObject({ state: 'paused', revision: 2 });
+    await runtime.routines.remove(id, remove.id);
+    // Stopping a foreground run leaves this chat's background alarm armed.
+    await runtime.submit(id, 'a'.repeat(4000), 'manual');
+    await runtime.stop(id);
+    await runtime.close();
+    clock.mockReturnValue(start + 3 * 3600_000);
+    runtime = await open({ dataDir: roots.at(-1)! });
+    await vi.waitFor(async () => expect((await runtime.routines.list(id)).find(item => item.id === move.id))
+      .toMatchObject({ ...updated, state: 'finished', revision: 3, lastRun: { status: 'completed', scheduledAt: start + 2 * 3600_000 } }));
+    const delivered = (await runtime.get(id)).messages.filter(message => message.routineName);
+    expect(delivered.map(message => [message.routineName, message.text])).toEqual([['Updated', 'Updated prompt']]);
+    await expect(runtime.routines.setPaused(id, pause.id, false)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Edit its time/) });
+    expect((await runtime.routines.list(id)).find(item => item.id === pause.id)).toMatchObject({ state: 'paused', revision: 2, lastRun: null });
+  } finally { clock.mockRestore(); }
+});
+
+it('keeps a chat’s other routines when the calendar cannot place an occurrence', async () => {
+  // Lord Howe Island turns its clocks back 30 minutes at 15:00 UTC, and the parser cannot place the hour after 14:00.
+  const real = Date.now.bind(Date);
+  let offset = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
+  try {
+    const runtime = await open();
+    const chat = await runtime.create();
+    offset = Date.parse('2027-04-03T13:59:59Z') - real();
+    const hourly = await runtime.routines.create(chat.id, {
+      name: 'Hourly', prompt: 'Hourly prompt', schedule: { kind: 'cron', expression: '0 * * * *', timezone: 'Australia/Lord_Howe' }
+    });
+    await runtime.routines.create(chat.id, { name: 'Once', prompt: 'Once prompt', schedule: { kind: 'once', localTime: '2027-04-03T14:00:01.500', timezone: 'UTC' } });
+    await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([
+      { id: hourly.id, state: 'paused', revision: 2, nextRunAt: null, lastRun: {
+        scheduledAt: Date.parse('2027-04-03T14:00Z'), status: 'failed', reason: 'Pipal could not calculate the run times of this schedule.'
+      } },
+      { state: 'finished', revision: 2, lastRun: { status: 'completed' } }
+    ]), { timeout: 8000 });
+    expect((await runtime.get(chat.id)).messages.map(m => m.routineName ?? m.text)).toEqual(['Once', 'Local echo: Once prompt']);
+  } finally { clock.mockRestore(); }
+}, 15_000);
+
+it('runs a routine that comes due during its chat’s run as soon as the run ends', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
+  const chat = await runtime.create({ yolo: true });
+  // Only the scheduler submits under a routine request ID.
+  await expect(runtime.submit(chat.id, 'slow', 'routine:claimed')).rejects.toMatchObject({ status: 400 });
+  await runtime.submit(chat.id, 'slow', 'occupy-chat');
+  await vi.waitFor(() => expect(calls).toContain('slow'));
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(chat.id, { name: 'Follow-up', prompt: 'after', schedule: { kind: 'once', timezone: 'UTC', localTime } });
+  await delay(500);
+  expect(await runtime.routines.list(chat.id)).toMatchObject([{ state: 'active', lastRun: null }]);
+  await runtime.stop(chat.id);
+  // The alarm waits for the run's task rather than polling, so the prompt follows at once.
+  await vi.waitFor(() => expect(calls).toEqual(['slow', 'after']), { timeout: 2000 });
+  await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([{ state: 'finished', lastRun: { status: 'completed' } }]));
+}, 15_000);
+
+it('lists, archives and restores a chat without routines without writing a routines document', async () => {
+  const runtime = await open();
+  const { id } = await runtime.create();
+  expect(await runtime.routines.list(id)).toEqual([]);
+  expect(await runtime.routines.listAll()).toEqual([]);
+  await expect(runtime.routines.setPaused(id, crypto.randomUUID(), true)).rejects.toMatchObject({ status: 404 });
+  await runtime.configure(id, { archived: true });
+  await runtime.configure(id, { archived: false });
+  await runtime.close();
+  const providers = modelRegistry({ dataDir: roots[0] });
+  const harness = await Harness.open(await openNodeSqliteStorage(join(roots[0], 'durable.sqlite')), {
+    models: providers.models, registry: createRegistry()
+  }, BACKGROUND_CONTEXT);
+  try {
+    const Routines = defineDoc({
+      kind: 'pipal.routines', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true
+    });
+    expect(await harness.snapshot(Routines, Number(id) as ConversationId, BACKGROUND_CONTEXT)).toBeUndefined();
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+    await providers.close();
+  }
+});

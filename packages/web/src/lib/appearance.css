@@ -1,0 +1,42 @@
+/* Low-specificity defaults leave every token open to theme stylesheets. */
+:where(:root, [data-palette]) {
+  --palette-bg:#fff;
+  --palette-fg:#242527;
+  --palette-accent:var(--palette-fg);
+  --palette-on:var(--palette-bg);
+  --palette-red:#a53232;
+  --palette-blue:var(--palette-fg);
+  --palette-green:var(--palette-fg);
+  --palette-gold:var(--palette-fg);
+}
+:where([data-scheme="dark"]) {
+  --palette-bg:#191a1c;
+  --palette-fg:#edeef0;
+  --palette-red:#f1a4a4;
+}
+:where(:root) {
+  --pipal-background:var(--palette-bg);
+  --pipal-foreground:var(--palette-fg);
+  --pipal-accent:var(--palette-accent);
+  --pipal-font:system-ui, sans-serif;
+  --pipal-font-mono:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --line:color-mix(in srgb, var(--palette-fg) 18%, var(--palette-bg));
+  --surface:color-mix(in srgb, var(--palette-fg) 2%, var(--palette-bg));
+  --sidebar:color-mix(in srgb, var(--palette-fg) 3%, var(--palette-bg));
+  --muted:color-mix(in srgb, var(--palette-fg) 74%, var(--palette-bg));
+  --tint:var(--palette-selection, color-mix(in srgb, var(--pipal-accent) 10%, var(--palette-bg)));
+  --sidebar-accent:var(--pipal-accent);
+  --sidebar-selection:var(--tint);
+  --danger:color-mix(in srgb, var(--palette-red) 80%, var(--palette-fg));
+  --control-border:color-mix(in srgb, var(--pipal-foreground) 40%, var(--pipal-background));
+  --inactive:color-mix(in srgb, var(--sidebar) 80%, var(--line));
+  --syntax-blue:color-mix(in srgb, var(--palette-blue) 80%, var(--palette-fg));
+  --syntax-green:color-mix(in srgb, var(--palette-green) 60%, var(--palette-fg));
+  --syntax-gold:color-mix(in srgb, var(--palette-gold) 55%, var(--palette-fg));
+  --overlay:rgb(0 0 0 / 42%);
+  --radius:0px; --radius-sm:0px;
+  --brand-mark:url('/brand/logo.svg');
+  color-scheme:light;
+}
+:where(:root[data-scheme="dark"]) { --brand-mark:url('/brand/logo-dark.svg'); color-scheme:dark; }
+:root[data-corners="rounded"] { --radius:6px; --radius-sm:4px; }

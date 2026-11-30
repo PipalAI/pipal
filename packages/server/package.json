@@ -1,0 +1,23 @@
+{
+  "name": "@pipal/server",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "cd ../.. && node --watch packages/server/src/start.mjs",
+    "check": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-codemode": "catalog:",
+    "@earendil-works/pi-durable": "catalog:",
+    "@earendil-works/pi-schema": "catalog:",
+    "@hono/node-server": "2.1.11",
+    "@napi-rs/canvas": "1.2.1",
+    "@pipal/core": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
+    "hono": "4.13.23",
+    "image-size": "2.2.0",
+    "pdfjs-dist": "6.5.438",
+    "smol-toml": "1.9.1"
+  }
+}

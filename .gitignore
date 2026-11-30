@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+build/
+dist/
+data/
+config.toml
+.env
+test-results/
+playwright-report/
+*.tsbuildinfo
+/packages/web/src/.pipal-ui/
+/packages/web/src/.pipal-ui-active/*.js

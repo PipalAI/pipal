@@ -1,0 +1,7 @@
+[data-scheme="dark"][data-palette="pipal"] {
+  --palette-bg:#191a1c;
+  --palette-fg:#edeef0;
+  --palette-accent:#d8dadd;
+  --sidebar-accent:#bad1bc;
+  --sidebar-selection:var(--palette-selection,#2b392f);
+}

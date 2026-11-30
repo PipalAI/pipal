@@ -1,0 +1,1003 @@
+<script lang="ts">
+  import { getAbortSignal, onMount, tick, untrack } from 'svelte';
+  import { MediaQuery, SvelteSet } from 'svelte/reactivity';
+  import { conversationHeartbeatMs, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
+  import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, ProfileInfo, ThinkingLevel } from '@pipal/core/contracts';
+  import type { ProviderStatus } from './lib/ChatGPTLogin.svelte';
+  import ContextMeter from './lib/ContextMeter.svelte';
+  import type CommandSwitcher from './lib/CommandSwitcher.svelte';
+  import type { SwitcherItem } from './lib/CommandSwitcher.svelte';
+  import ComposerInput from './lib/ComposerInput.svelte';
+  import SidebarChatActions from './lib/SidebarChatActions.svelte';
+  import SidebarResizer from './lib/SidebarResizer.svelte';
+  import AppearancePicker from './lib/AppearancePicker.svelte';
+  import type { AccessMode } from './lib/passkey';
+  import Mark from './lib/Mark.svelte';
+  import ProfileChoices from './lib/ProfileChoices.svelte';
+  import ExtensionSlot from './lib/ExtensionSlot.svelte';
+  import { installedModules, loadUiExtensions, type UiRegistry } from './lib/load-ui-extensions';
+  import { readDisabledExtensions } from './lib/extension-preferences';
+  import { isUiCommandAvailable, type UiContext } from './lib/ui-extensions';
+  import WorkspaceApproval from './lib/WorkspaceApproval.svelte';
+  import DelegateApprovals from './lib/DelegateApprovals.svelte';
+  import WebArtifact from './lib/WebArtifact.svelte';
+  import RuntimePicker from './lib/RuntimePicker.svelte';
+  import Icon from './lib/Icon.svelte';
+  import Markdown from './lib/Markdown.svelte';
+  import SearchActivity from './lib/SearchActivity.svelte';
+  import ToolActivity from './lib/ToolActivity.svelte';
+  import ChatEntry from './lib/ChatEntry.svelte';
+  import DelegateTranscript from './lib/DelegateTranscript.svelte';
+  import { Transcript } from './lib/transcript.svelte';
+  import { watchConversation } from './lib/watch-conversation';
+  import { api, ApiError, request } from './lib/api';
+  import { describeRunError } from './lib/status-text';
+  import { draftTextFiles, readAttachment, uploadAttachments, validateDraft, type Draft, type DraftSettings } from './lib/attachments';
+  import { Drafts, messageDigest } from './lib/drafts';
+  import { lazyDialog } from './lib/lazy-dialog';
+  import './workspace.css';
+
+  const loadSettings = lazyDialog(() => import('./lib/Settings.svelte'));
+  const loadCommandSwitcher = lazyDialog(() => import('./lib/CommandSwitcher.svelte'));
+  const loadSessionDetails = lazyDialog(() => import('./lib/SessionDetails.svelte'));
+  const loadRoutines = lazyDialog(() => import('./lib/Routines.svelte'));
+  const loadAccess = lazyDialog(() => import('./lib/Access.svelte'));
+  const loadChatGPTLogin = lazyDialog(() => import('./lib/ChatGPTLogin.svelte'));
+
+  let stage = $state<'loading'|'locked'|'ready'|'unavailable'>('loading');
+  let error = $state('');
+  let passkeyMode = $state(false);
+  let provider = $state<ProviderStatus>({enabled:false,connected:false,model:''});
+  let showLogin = $state(false);
+  let panel = $state<'settings' | 'session' | 'switcher' | 'all-routines' | 'routines' | 'schedule' | null>(null);
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
+  let switcher = $state<ReturnType<typeof CommandSwitcher>>();
+  let appearancePicker = $state<ReturnType<typeof AppearancePicker>>();
+  let runtimePicker = $state<ReturnType<typeof RuntimePicker>>();
+  function openProvider() {
+    showLogin = true;
+  }
+  const expandedDelegates = new SvelteSet<string>();
+  function defaultFor(profileId:string) {
+    return profiles.find(p => p.id === profileId)?.model ?? '';
+  }
+  async function providerChanged(next:ProviderStatus) {
+    const wasDefault = model === defaultFor(profile);
+    [catalog, profiles] = await Promise.all([api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles')]);
+    provider = next;
+    if (!selected && (wasDefault || !catalog.some(m => m.id === model))) await change({ profile });
+  }
+  let catalog = $state.raw<ModelInfo[]>([]);
+  let profiles = $state.raw<ProfileInfo[]>([]);
+  let rows = $state<ConversationSummary[]>([]);
+  let chat = $state.raw(new Transcript());
+  let current = $derived(chat.snapshot);
+  let selected = $state('');
+  let draftSettings = $state<DraftSettings>({
+    profile: '', model: '', thinkingLevel: null
+  });
+  let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
+  let { profile, model, thinkingLevel, yolo } = $derived(rowsById.get(selected) ?? draftSettings);
+  let activeModel = $derived(catalog.find(item => item.id === model));
+  let archived = $state(false);
+  let chatSearch = $state('');
+  let drawer = $state(false);
+  const mobileSidebar = new MediaQuery('(max-width: 760px)');
+  let visibility = $state<DocumentVisibilityState>();
+  const waiting = new SvelteSet<string>();
+  let sidebarWidth = $state(260);
+  let renaming = $state(false);
+  let title = $state('');
+  const drafts = new Drafts();
+  let draft: Draft = $derived(drafts.get(selected) ?? { text: '', attachments: [] });
+  let loadingFiles = $state(false);
+  let uploading = $state(false);
+  let hasBinary = $derived(draft.attachments.some(file => file.kind === 'upload'));
+  let needsVision = $derived(!activeModel?.supportsImages && draft.attachments.some(file =>
+    file.kind === 'upload' && file.mimeType.startsWith('image/')));
+  let textFiles = $derived(draftTextFiles(draft));
+  let outgoing = $derived(formatMessageText(draft.text.trim(), textFiles));
+  let busy = $state(false);
+  let connection = $state('Connecting');
+  let follow = $state(true);
+  let transcript = $state<HTMLDivElement>(null!);
+  let composer = $state<HTMLTextAreaElement>(null!);
+  let sidebar = $state<HTMLElement>(null!);
+  let menuButton = $state<HTMLButtonElement>(null!);
+  let closeButton = $state<HTMLButtonElement>(null!);
+  let titleInput = $state<HTMLInputElement>(null!);
+  let heading = $state<HTMLHeadingElement>(null!);
+  let stopWatching: (() => void) | undefined;
+  let epoch = $state(0);
+  // Resolves when the selected chat's first snapshot arrives.
+  let shown = Promise.withResolvers<void>();
+  let chatQuery = $derived(chatSearch.trim());
+  let today = $state(new Date().setHours(0, 0, 0, 0));
+  let searchResults = $state.raw<ConversationSearchResult[]>([]);
+  let searchStatus = $state<'loading' | 'ready' | 'error'>('loading');
+  let searchRevision = $state(0);
+  let previousSearch = '';
+  let lastSearchableEntry = $derived(current?.messages.at(-1)?.id);
+  let currentTitle = $derived(current?.title);
+  let visible: (ConversationSummary & { snippet?: string | null })[] = $derived(
+    chatQuery ? searchResults : rows.filter(row => row.archived === archived)
+  );
+  let historyGroups = $derived.by(() => {
+    if (chatQuery || archived) return [{ label: chatQuery ? 'Search results' : 'Archived', rows: visible }];
+    return Array.from(Map.groupBy(visible, row => row.createdAt >= today ? 'Today' : 'Earlier'),
+      ([label, rows]) => ({ label, rows }));
+  });
+  let chatsByTitle = $derived(Map.groupBy(visible, row => row.title));
+  $effect(() => {
+    if (stage !== 'ready' || visibility !== 'visible' || (mobileSidebar.current && !drawer)) return;
+    const signal = getAbortSignal();
+    let timer: number;
+    async function refresh() {
+      try {
+        const list = await request<ConversationSummary[]>('conversations/awaiting-approval', { signal });
+        if (signal.aborted) return;
+        waiting.clear();
+        for (const row of list) {
+          waiting.add(row.id);
+          if (!rowsById.has(row.id)) remember(row);
+        }
+      } catch (e) {
+        if (!signal.aborted && e instanceof ApiError && e.status === 401) report(e);
+      }
+      if (!signal.aborted) timer = window.setTimeout(refresh, conversationHeartbeatMs);
+    }
+    void refresh();
+    return () => window.clearTimeout(timer);
+  });
+  $effect(() => {
+    const query = chatQuery;
+    const key = (archived ? 'archived:' : 'recent:') + query;
+    const changed = key !== previousSearch;
+    previousSearch = key;
+    if (changed) {
+      searchResults = [];
+      searchStatus = 'loading';
+    }
+    if (!query || stage !== 'ready') return;
+    // Refresh an open search after a persisted entry or rename, including changes received over SSE.
+    void searchRevision;
+    void lastSearchableEntry;
+    void currentTitle;
+    if (!changed && selected && currentTitle === undefined) return;
+    const params = new URLSearchParams({ q: query, archived: String(archived) });
+    const signal = getAbortSignal();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await request<{ results: ConversationSearchResult[] }>('conversations/search?' + params, { signal });
+        if (!signal.aborted) {
+          searchResults = response.results;
+          searchStatus = 'ready';
+        }
+      } catch (e) {
+        if (signal.aborted) return;
+        searchStatus = 'error';
+        if (e instanceof ApiError && e.status === 401) report(e);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  });
+  let running = $derived(current?.status === 'running');
+  let hasConversation = $derived(!!current);
+  let chatArchived = $derived(!!current?.archived);
+  // A delegate call carries the requests that its specialist waits on.
+  let approvalNotice = $derived((current?.liveTools ?? []).flatMap(({ name, approval, delegation }) => {
+    if (!delegation) return approval ? [`Approval needed for ${name}.`] : [];
+    const names = delegation.approvals?.map(item => item.name).join(', ');
+    return names ? [`${profileName(delegation.profile)} needs approval for ${names}.`] : [];
+  }).join(' '));
+  let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
+    current?.status === 'failed' && !current.error ? 'Response failed' : '');
+  // A run that reached its time limit failed with an error. A run the user stopped has none.
+  let runError = $derived(current?.error ? describeRunError(current.error) : '');
+  let controlsDisabled = $derived(busy || running || (!!selected && !current));
+  let missingFiles = $derived(draft.attachments.some(file => file.kind === 'missing'));
+  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
+
+  type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
+  let uiContext: UiContext = $derived.by(() => {
+    const stamp = epoch;
+    return {
+      uiExtensions: uiRegistry.ids,
+      conversationId: selected || null, profile, model, thinkingLevel, draft: draft.text,
+      canEditDraft: stage === 'ready' && !busy && !chatArchived && (!selected || hasConversation),
+      setDraft(text) {
+        if (stamp !== epoch || !uiContext.canEditDraft) return;
+        updateDraft({ ...draft, text });
+        composer?.focus({ preventScroll: true });
+      }
+    };
+  });
+  let builtInActions: Action[] = $derived([
+    { label: 'New chat', command: '/new', available: !busy, run: newChat },
+    { label: 'Open settings', command: '/settings', run: () => { panel = 'settings'; } },
+    { label: 'Open appearance', run: () => appearancePicker?.open() },
+    { label: 'Focus message box', available: !chatArchived && !busy, run: () => composer.focus() },
+    { label: 'Choose model', command: '/model', available: !controlsDisabled, run: () => runtimePicker?.open('model') },
+    { label: 'Choose reasoning effort', command: '/effort', available: !!activeModel?.reasoning && !controlsDisabled, run: () => runtimePicker?.open('thinking') },
+    { label: 'Show session info', command: '/session', run: () => { panel = 'session'; } },
+    { label: 'Manage routines', command: '/routines', available: hasConversation, run: () => { panel = 'routines'; } },
+    { label: 'Schedule message', command: '/schedule', available: hasConversation && !chatArchived, run: () => { panel = 'schedule'; } },
+    { label: 'ChatGPT connection', command: '/login', run: openProvider },
+    { label: 'Rename conversation', command: '/rename', available: hasConversation && !busy && !renaming, run: startRename },
+    { label: chatArchived ? 'Restore conversation' : 'Archive conversation', command: '/archive',
+      available: hasConversation && !busy && !running, run: () => change({ archived: !chatArchived }) },
+    { label: 'Stop response', available: running, run: stop }
+  ]);
+  const uiModules = installedModules();
+  const installedExtensions = Object.keys(uiModules).sort();
+  const initialPreferences = document.documentElement.dataset.disabledExtensions;
+  const disabledAtLoad = initialPreferences ? new Set<string>(JSON.parse(initialPreferences)) : readDisabledExtensions(installedExtensions);
+  const extensionsLoading = loadUiExtensions(
+    untrack(() => builtInActions.flatMap(action => action.command ? [action.command] : [])), uiModules, disabledAtLoad
+  );
+  let uiRegistry = $state.raw<UiRegistry>({ ids: [], search: [], sidebar: [], headerActions: [], appearance: [], commands: [], newConversation: [], composerActions: [], errors: [] });
+  let actions: Action[] = $derived([...builtInActions, ...uiRegistry.commands.map(entry => ({
+    label: entry.label, command: entry.command, available: isUiCommandAvailable(entry, uiContext),
+    run: async () => {
+      const stamp = epoch;
+      try { await entry.run(uiContext); }
+      catch (e) { if (stamp === epoch) report(e); }
+    }
+  }))]);
+  let slashCommands = $derived(actions.flatMap(action => action.command && action.available !== false
+    ? [{ command: action.command, label: action.label, run: () => executeCommand(action) }] : [])
+    .sort((a, b) => a.command.localeCompare(b.command)));
+  const chatDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const chatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  let switcherItems = $derived.by(() => {
+    const items: SwitcherItem[] = [];
+    if (!busy) {
+      for (const row of rows) {
+        items.push({ id: 'chat:' + row.id, group: 'Chats', label: row.title,
+          detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt), row.profile].filter(Boolean).join(' · '),
+          run: () => choose(row) });
+      }
+    }
+    if (!controlsDisabled) {
+      for (const item of profiles) {
+        items.push({ id: 'profile:' + item.id, group: 'Profiles', label: item.name,
+          detail: item.id === profile ? 'Current profile' : 'Switch profile', keywords: 'agent ' + item.id,
+          run: () => { if (item.id !== profile) return change({ profile: item.id, model: defaultFor(item.id) }); } });
+      }
+    }
+    for (const action of actions) {
+      if (action.available === false) continue;
+      items.push({ id: 'action:' + (action.command ?? action.label), group: 'Actions',
+        label: action.label, detail: action.command, run: action.run });
+    }
+    return items;
+  });
+  async function searchExtensions(query: string): Promise<SwitcherItem[]> {
+    const results = await Promise.all(uiRegistry.search.map(async ({ id, search }) => {
+      try {
+        return (await search(query, uiContext)).map(item => ({
+          ...item, id: id + ':' + item.id, group: 'Extensions' as const
+        }));
+      } catch (error) {
+        console.error('Could not search extension ' + id, error);
+        return [];
+      }
+    }));
+    return results.flat();
+  }
+
+  async function launch(item: SwitcherItem) {
+    drawer = false;
+    await tick();
+    if (stage === 'ready') await item.run();
+  }
+
+  function reset() {
+    if (current && selected) {
+      if (approvalNotice) waiting.add(selected);
+      else waiting.delete(selected);
+    }
+    ++epoch;
+    shown.resolve();
+    loadingFiles = false;
+    expandedDelegates.clear();
+    stopWatching?.();
+    stopWatching = undefined;
+    chat = new Transcript();
+    selected = '';
+    renaming = false;
+    drawer = false;
+    showLogin = false;
+    panel = null;
+    follow = true;
+  }
+  function lock() {
+    reset();
+    chatSearch = '';
+    drafts.clear();
+    waiting.clear();
+    rows = [];
+    stage = 'locked';
+  }
+  function report(e: unknown) {
+    if (e instanceof ApiError && e.status === 401) lock();
+    error = e instanceof Error ? e.message : 'Could not reach Pipal.';
+  }
+  function remember(s: ConversationSummary) {
+    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo} = s;
+    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo};
+    const row = rowsById.get(id);
+    if (row) Object.assign(row, summary);
+    else rows = [summary, ...rows].sort((a,b) => b.createdAt - a.createdAt);
+  }
+  async function bootstrap() {
+    error = '';
+    try {
+      const [models, availableProfiles, conversations, providerStatus, access] = await Promise.all([
+        api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles'), api<ConversationSummary[]>('conversations'),
+        api<ProviderStatus>('providers/openai/status'), api<AccessMode>('access')
+      ]);
+      [catalog, profiles, rows, provider] = [models, availableProfiles, conversations, providerStatus];
+      passkeyMode = access.mode === 'passkey';
+      uiRegistry = await extensionsLoading;
+      drafts.restore();
+      stage = 'ready';
+      restoreLocation(true);
+      const prefetch = () => {
+        void Promise.allSettled([loadSettings(), loadCommandSwitcher(), loadRoutines(), loadSessionDetails()]);
+      };
+      if ('requestIdleCallback' in window) window.requestIdleCallback(prefetch);
+      else setTimeout(prefetch, 0);
+    } catch (e) {
+      stage = 'unavailable'; report(e);
+      if (e instanceof ApiError && e.status === 401) error = '';
+    }
+  }
+  onMount(() => {
+    void bootstrap();
+    const dayTimer = window.setInterval(() => { today = new Date().setHours(0, 0, 0, 0); }, 60_000);
+    return () => {
+      window.clearInterval(dayTimer);
+      ++epoch;
+      stopWatching?.();
+    };
+  });
+  async function login(token:string) {
+    try { await api('session','POST',{token:token.trim()}); await bootstrap(); } catch(e) { report(e); }
+  }
+  async function logout() {
+    try {
+      await api('session','DELETE');
+    } catch(e) {
+      if (!(e instanceof ApiError && e.status === 401)) throw e;
+    }
+    lock(); error = '';
+  }
+  async function openDrawer() {
+    drawer = true;
+    await tick();
+    closeButton?.focus();
+  }
+  async function closeDrawer() {
+    drawer = false;
+    await tick();
+    menuButton?.focus();
+  }
+  function workspaceKeys(event: KeyboardEvent) {
+    if (stage !== 'ready' || showLogin || (panel && panel !== 'switcher') || event.isComposing || event.keyCode === 229) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (panel === 'switcher') {
+          if (switcher) switcher.dismiss();
+          else panel = null;
+        }
+        else panel = 'switcher';
+      }
+      return;
+    }
+    if (panel === 'switcher') {
+      if (!switcher && event.key === 'Escape') {
+        event.preventDefault();
+        panel = null;
+      }
+      return;
+    }
+    if (!drawer) {
+      if (renaming && !busy && event.key === 'Escape'
+        && event.target instanceof HTMLElement && event.target.closest('form.rename')) {
+        event.preventDefault();
+        void cancelRename();
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (sidebar.querySelector(':popover-open')) return;
+      event.preventDefault();
+      void closeDrawer();
+    } else if (event.key === 'Tab') {
+      const stops = Array.from(sidebar.querySelectorAll<HTMLElement>('button:enabled, input:enabled, a[href]:not([aria-disabled="true"])'))
+        .filter(el => el.getClientRects().length);
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault(); first.focus();
+      }
+    }
+  }
+  async function startRename() {
+    if (!current || busy) return;
+    title = current.title;
+    renaming = true;
+    await tick();
+    titleInput.focus();
+    titleInput.select();
+  }
+  async function cancelRename() {
+    renaming = false;
+    await tick();
+    heading?.focus();
+  }
+  const basePath = import.meta.env.BASE_URL;
+  const chatsPath = basePath + 'chats/';
+  function chatPath(id: string) {
+    return chatsPath + (id ? encodeURIComponent(id) : 'new');
+  }
+  function writeLocation(id: string, view: boolean, replace = false) {
+    const defaultView = rowsById.get(id)?.archived ?? false;
+    let path = chatPath(id);
+    if (view !== defaultView) path += view ? '?view=archived' : '?view=recent';
+    if (location.pathname + location.search === path) return;
+    if (replace) window.history.replaceState(null, '', path);
+    else window.history.pushState(null, '', path);
+  }
+  function restoreLocation(initial = false) {
+    if (stage !== 'ready') return;
+    const path = location.pathname.replace(/\/$/, '');
+    const home = path === basePath.slice(0, -1) || path === basePath + 'index.html';
+    let row: ConversationSummary | undefined;
+    if (home) {
+      let saved: string | null = null;
+      try { saved = sessionStorage.getItem('pipal.current'); } catch { /* Storage is optional. */ }
+      row = rowsById.get(saved ?? '') ?? rows.find(item => !item.archived);
+    } else {
+      row = path.startsWith(chatsPath) ? rowsById.get(path.slice(chatsPath.length)) : undefined;
+    }
+    const missing = !home && path !== chatPath('') && !row;
+    const view = new URLSearchParams(location.search).get('view');
+    const filter = !missing && (view === 'archived' || (view !== 'recent' && !!row?.archived));
+    const id = row?.id ?? '';
+    if (initial || selected !== id || missing) {
+      if (id) select(id);
+      else openDraft();
+    }
+    drawer = false;
+    showLogin = false;
+    panel = null;
+    archived = filter;
+    writeLocation(id, filter, true);
+    if (missing) error = 'Conversation not found.';
+  }
+  function setFilter(view: boolean) {
+    archived = view;
+    writeLocation(selected, view);
+  }
+  async function choose(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+    const fromDrawer = drawer;
+    archived = row.archived;
+    writeLocation(row.id, archived);
+    if (row.id !== selected) select(row.id);
+    else drawer = false;
+    await tick();
+    if (fromDrawer || row.archived) heading?.focus({ preventScroll: true });
+    else composer?.focus({ preventScroll: true });
+  }
+  function openChatLink(event: MouseEvent, row: ConversationSummary) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (!busy) void choose(row);
+  }
+  async function returnToComposer(id: string, trigger: Element | null) {
+    await tick();
+    if (id === selected && !drawer && stage === 'ready'
+      && (document.activeElement === document.body || document.activeElement === trigger)) {
+      composer?.focus({ preventScroll: true });
+    }
+  }
+  function profileName(id: string) {
+    return profiles.find(item => item.id === id)?.name ?? id;
+  }
+  function compatibleLevel(modelId: string, level?: ThinkingLevel | null) {
+    return level && catalog.find(item => item.id === modelId)?.thinkingLevels?.includes(level) ? level : null;
+  }
+  function selectDraftProfile(id: string) {
+    const model = defaultFor(id);
+    draftSettings = { profile: id, model, thinkingLevel: compatibleLevel(model, profiles.find(p => p.id === id)?.thinkingLevel) };
+  }
+  function openDraft() {
+    reset(); archived = false; error = '';
+    chatSearch = '';
+    const saved = drafts.get('')?.settings;
+    if (saved) draftSettings = { ...saved };
+    else selectDraftProfile(profiles[0]?.id ?? '');
+    try { sessionStorage.removeItem('pipal.current'); } catch { /* Storage is optional. */ }
+  }
+  function newChat() {
+    writeLocation('', false);
+    openDraft();
+    void tick().then(() => composer?.focus({ preventScroll: true }));
+  }
+  function select(id:string, initial?:ConversationSnapshot) {
+    reset(); const stamp = epoch;
+    selected = id; error = ''; connection = 'Connecting';
+    try { sessionStorage.setItem('pipal.current',id); } catch { /* Storage is optional. */ }
+    const first = shown = Promise.withResolvers();
+    function apply(s:ConversationSnapshot) {
+      chat.apply(s, !follow); remember(s); first.resolve();
+      if (follow) void tick().then(() => { if (transcript) transcript.scrollTop = transcript.scrollHeight; });
+    }
+    if (initial) apply(initial);
+    stopWatching = watchConversation(id, next => {
+      if (connection === 'Reconnecting') refreshProfiles(stamp);
+      connection = 'Connected';
+      apply(next);
+    }, () => {
+      connection = 'Reconnecting';
+      refreshProfiles(stamp);
+    }, () => { error = 'Reload to use this server version.'; });
+  }
+  // A restarted host can give profiles other project access. A 401 tells an ended session from a lost stream.
+  function refreshProfiles(stamp: number) {
+    void api<ProfileInfo[]>('profiles').then(list => { if (stamp === epoch) profiles = list; },
+      e => { if (stamp === epoch && e instanceof ApiError && e.status === 401) report(e); });
+  }
+  async function executeCommand(action: Action) {
+    if (action.available === false) { error = action.command + ' is unavailable here.'; return; }
+    drafts.delete(selected);
+    error = '';
+    await action.run();
+  }
+  function updateDraft(next: Draft) {
+    drafts.set(selected, selected ? next : { ...next, settings: { ...draftSettings } });
+  }
+  async function attachFiles(files: File[]) {
+    if (!files.length || loadingFiles || busy || current?.archived) return;
+    const stamp = epoch;
+    loadingFiles = true; error = '';
+    const attachments = [...draft.attachments];
+    try {
+      for (const file of files) {
+        const added = await readAttachment(file);
+        if (stamp !== epoch) return;
+        const missing = attachments.findIndex(item => item.kind === 'missing' && item.name === file.name);
+        if (missing >= 0) attachments[missing] = added;
+        else attachments.push(added);
+        validateDraft({ ...draft, attachments });
+      }
+      updateDraft({ ...draft, attachments });
+    } catch (e) { if (stamp === epoch) report(e); }
+    finally { if (stamp === epoch) loadingFiles = false; }
+  }
+  async function send(event?:SubmitEvent) {
+    event?.preventDefault();
+    if (loadingFiles) return;
+    let pending = draft;
+    const text = pending.text.trim();
+    const files = textFiles;
+    const action = !draft.attachments.length && actions.find(item => item.command === text);
+    if (action) return executeCommand(action);
+    if (!canSend) return;
+    busy = true; error = '';
+    const trigger = document.activeElement;
+    let id = selected;
+    const stamp = epoch;
+    try {
+      if (!id) {
+        const title = (text || pending.attachments[0].name).split(/\r?\n/,1)[0].slice(0,72);
+        const settings = { ...draftSettings };
+        const creation = pending.creation ?? { ...settings, title, requestId: crypto.randomUUID() };
+        pending = { ...pending, creation };
+        drafts.set('', pending);
+        let result = await api<ConversationSnapshot>('conversations','POST',creation);
+        if (drafts.get('') !== pending) return;
+        id = result.id;
+        // A lost create reply still names the original chat if the user changes their selections before retrying.
+        if (creation.profile !== settings.profile || creation.model !== settings.model ||
+          creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo) {
+          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', { ...settings, yolo: !!settings.yolo });
+          if (drafts.get('') !== pending) return;
+        }
+        pending = { text: pending.text, attachments: pending.attachments };
+        drafts.set(id, pending); drafts.delete('');
+        if (stamp === epoch) {
+          archived = false;
+          writeLocation(id, false, true);
+          select(id, result);
+        } else remember(result);
+      }
+      let ids: string[] = [];
+      if (pending.attachments.some(file => file.kind === 'upload')) {
+        uploading = true;
+        ids = await uploadAttachments(pending.attachments, () => {
+          if (drafts.get(id) === pending) drafts.set(id, pending);
+        });
+        uploading = false;
+      }
+      const message = { text, ...(files.length && { textFiles: files }), ...(ids.length && { attachmentIds: ids }) };
+      const digest = await messageDigest(message);
+      if (drafts.get(id) !== pending) return;
+      const attempt = pending.attempt?.digest === digest ? pending.attempt : { digest, requestId: crypto.randomUUID() };
+      pending = { ...pending, attempt };
+      drafts.set(id, pending);
+      await api('conversations/'+id+'/messages','POST',{ ...message, requestId: attempt.requestId });
+      if (drafts.get(id) === pending) drafts.delete(id);
+      if (selected === id) follow = true;
+    } catch(e) {
+      if (!id && e instanceof ApiError && e.status === 400 && drafts.get('') === pending) {
+        drafts.set('', { ...pending, creation: undefined });
+      }
+      report(e);
+    } finally { uploading = false; busy = false; await returnToComposer(id, trigger); }
+  }
+  async function change(patch:ConversationPatch) {
+    if (!selected) {
+      if (patch.profile) selectDraftProfile(patch.profile);
+      else if (patch.model) {
+        draftSettings.model = patch.model;
+        draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
+      } else if (patch.thinkingLevel !== undefined) draftSettings.thinkingLevel = patch.thinkingLevel;
+      else if (patch.yolo !== undefined) draftSettings.yolo = patch.yolo ? true : undefined;
+      if (drafts.has('')) updateDraft(draft);
+      return;
+    }
+    await saveConversation(selected, patch);
+  }
+  async function saveConversation(id: string, patch: ConversationPatch) {
+    const editingHeader = renaming && id === selected && patch.title !== undefined;
+    busy = true; error = '';
+    try {
+      const result = await api<ConversationSnapshot>('conversations/'+id,'PATCH',patch);
+      remember(result);
+      if (id === selected) {
+        if (patch.archived !== undefined) {
+          archived = result.archived;
+          writeLocation(id, archived, true);
+        }
+        if (editingHeader) renaming = false;
+      } else if (chatQuery) {
+        searchRevision++;
+      }
+      return true;
+    } catch(e) { report(e); return false; } finally {
+      busy = false;
+      if (editingHeader && id === selected && !drawer) {
+        await tick();
+        if (renaming) titleInput?.focus();
+        else heading?.focus();
+      }
+    }
+  }
+  async function loadOlder() {
+    const cursor = chat.before;
+    if (!cursor || busy) return;
+    const stamp = epoch;
+    const id = selected; busy = true;
+    try {
+      const page = await chat.fetchEarlier(id, cursor);
+      if (stamp !== epoch) return;
+      const height = transcript.scrollHeight;
+      chat.prepend(page, cursor);
+      await tick(); transcript.scrollTop += transcript.scrollHeight-height;
+    } catch(e) { report(e); } finally { busy = false; }
+  }
+  async function openChatRoutines(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+    await choose(row);
+    panel = 'routines';
+  }
+  // A routine's run waits for a workspace decision. The request shows at the end of its chat, on the tool that made it
+  // or on the delegate call of the specialist that waits.
+  async function openRoutineApproval(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+    panel = null;
+    const chosen = choose(row);
+    const stamp = epoch;
+    const opened = shown.promise;
+    await chosen;
+    await opened;
+    await tick();
+    if (stamp !== epoch) return;
+    follow = true;
+    transcript.scrollTop = transcript.scrollHeight;
+    // The dialog that held the focused button is gone, so focus moves to the request.
+    const card = transcript.querySelector<HTMLElement>('section[aria-label="Workspace approval"]');
+    if (!card) return;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+  }
+  // Schedule message takes the composer's text, which should then not be sent as well.
+  function clearScheduledDraft(id: string, text: string) {
+    const saved = drafts.get(id);
+    if (saved?.text === text) drafts.set(id, { ...saved, text: '' });
+  }
+  async function viewRoutineMessage(id: string) {
+    const stamp = epoch;
+    const opened = shown.promise;
+    panel = null; follow = false;
+    // The chat can still be opening, as after Manage routines for another chat.
+    await opened;
+    await tick();
+    const anchor = () => document.getElementById('message-' + id);
+    while (stamp === epoch && !anchor() && chat.before) {
+      const before = chat.before;
+      await loadOlder();
+      if (before === chat.before) break;
+    }
+    if (stamp !== epoch) return;
+    const target = anchor();
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      // The dialog that held the focused link is gone, so focus moves to the message.
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    } else {
+      follow = true;
+      transcript.scrollTop = transcript.scrollHeight;
+      error = 'Could not show that message. Load earlier messages to find it.';
+      composer?.focus({ preventScroll: true });
+    }
+  }
+  async function stop() {
+    if (current?.status !== 'running') return;
+    const id = selected;
+    const trigger = document.activeElement;
+    const run = current?.runId;
+    try { await api('conversations/'+id+'/stop' + (run ? '?runId=' + encodeURIComponent(run) : ''),'POST',{}); }
+    catch(e) { report(e); }
+    finally { await returnToComposer(id, trigger); }
+  }
+</script>
+
+{#snippet delegateActivity(child: Delegation, status: string, live: boolean, result: string)}
+  {@const name = profileName(child.profile)}
+  {@const expanded = expandedDelegates.has(child.conversationId)}
+  {@const waiting = live && !!child.approvals?.length}
+  <div class="delegation">
+    <button type="button" aria-expanded={expanded} onclick={() => {
+      if (expanded) expandedDelegates.delete(child.conversationId);
+      else expandedDelegates.add(child.conversationId);
+    }}><span class="disclosure"><Icon name="chevron"/></span>{name} transcript <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
+    {#if expanded}
+      {#key child.conversationId}
+        <DelegateTranscript id={child.conversationId} {name} {live} {result} failed={status === 'failed'} unauthorized={report}/>
+      {/key}
+    {:else if waiting}
+      <DelegateApprovals delegation={child} unauthorized={report}/>
+    {/if}
+  </div>
+  {#each child.artifacts ?? [] as artifact (artifact.id)}<WebArtifact {artifact}/>{/each}
+{/snippet}
+
+<svelte:window onpopstate={() => restoreLocation()} onkeydown={workspaceKeys} onresize={() => {
+  if (drawer && !menuButton?.getClientRects().length) drawer = false;
+}} />
+<svelte:document bind:visibilityState={visibility} />
+<svelte:head><title>{currentTitle === undefined ? 'Pipal · A minimal, durable AI harness.' : currentTitle + ' · Pipal'}</title></svelte:head>
+
+{#if stage === 'locked'}
+  {#await loadAccess() then Access}
+    <Access {login} unlocked={bootstrap} {error} />
+  {:catch}
+    <p role="alert">Pipal was updated. Reload to continue.</p>
+  {/await}
+{:else if stage !== 'ready'}
+  <main class="waiting"><Mark /><p>{stage === 'loading' ? 'Opening workspace…' : error}</p>
+  {#if stage === 'unavailable'}<button onclick={bootstrap}>Retry connection</button>{/if}</main>
+{:else}
+  <div class="shell" style:--sidebar-width={sidebarWidth + 'px'}>
+    {#if drawer}<button class="scrim" aria-hidden="true" tabindex="-1" onclick={closeDrawer}></button>{/if}
+    <aside data-pipal-region="sidebar" id="workspace-navigation" bind:this={sidebar} class:open={drawer}
+      role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label="Workspace navigation">
+      <div class="sidebar-head">
+        <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
+        <button class="sidebar-new" onclick={newChat} disabled={busy}><Icon name="plus" /> New chat</button>
+        <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={closeDrawer}><Icon name="close" /></button>
+      </div>
+      <button class="sidebar-routines" aria-label="All routines" aria-haspopup="dialog" disabled={busy}
+        onclick={() => { drawer = false; panel = 'all-routines'; }}><Icon name="calendar"/> Routines</button>
+      <label class="chat-search">
+        <Icon name="search" />
+        <input type="search" aria-label="Search chats" title="Search titles and messages"
+          placeholder="Search chats" maxlength={searchQueryLimit} bind:value={chatSearch}
+          onkeydown={event => {
+            if (event.key === 'Escape' && chatSearch && !event.isComposing) {
+              event.preventDefault(); event.stopPropagation(); chatSearch = '';
+            }
+          }}/>
+      </label>
+      <nav id="sidebar-conversations" aria-label="Conversations" aria-busy={chatQuery && searchStatus === 'loading' ? true : undefined}>
+        {#each historyGroups as group (group.label)}
+          <h2 class="list-heading">{group.label}</h2>
+          {#each group.rows as row (row.id)}
+            <div class="chat-row">
+              <a href={chatPath(row.id)} title={row.title} aria-current={row.id === selected ? 'page' : undefined}
+                aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row)}>
+                <span class="nav-title">{row.title}</span>
+                {#if row.id === selected && current ? approvalNotice : waiting.has(row.id)}
+                  <span class="nav-approval">Needs approval</span>
+                {/if}
+                {#if (chatsByTitle.get(row.title)?.length ?? 0) > 1}
+                  <time class="nav-time" datetime={new Date(row.createdAt).toISOString()}>{chatTimestamp.format(row.createdAt)}</time>
+                {/if}
+                {#if row.snippet}<span class="nav-snippet">{row.snippet}</span>{/if}
+              </a>
+              <SidebarChatActions {row} {busy} running={row.id === selected && running}
+                routines={() => openChatRoutines(row)}
+                save={patch => saveConversation(row.id, patch)} />
+            </div>
+          {/each}
+        {/each}
+        {#if chatQuery}
+          <p role="status" class:visually-hidden={visible.length > 0} class="nav-empty">
+            {searchStatus === 'loading' ? 'Searching…' : searchStatus === 'error' ? 'Could not search chats.'
+              : !visible.length ? 'No matching chats.' : visible.length === 1 ? '1 matching chat.' : visible.length + ' matching chats shown.'}
+          </p>
+        {:else if !visible.length}
+          <p class="nav-empty">{archived ? 'No archived conversations yet.' : 'No conversations yet.'}</p>
+        {/if}
+      </nav>
+      <ExtensionSlot extensions={uiRegistry.sidebar} context={uiContext} />
+      <div class="sidebar-foot">
+        <button aria-controls="sidebar-conversations" onclick={() => setFilter(!archived)}>{archived ? 'Back to recent' : 'Archived'}</button>
+        <button aria-haspopup="dialog" onclick={() => panel = 'settings'}>Settings</button>
+        <button class="sidebar-switcher" aria-haspopup="dialog" aria-label="Open quick switcher" title={'Quick switcher (' + shortcut + ')'}
+          aria-keyshortcuts="Meta+K Control+K" onclick={() => panel = 'switcher'}><kbd>{shortcut}</kbd></button>
+      </div>
+      <SidebarResizer resize={width => { sidebarWidth = width; }} />
+    </aside>
+    <main class="work" class:new-conversation={!selected} inert={drawer}>
+      <header data-pipal-region="header">
+        <button class="menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={drawer} bind:this={menuButton} onclick={openDrawer}><Icon name="menu" /></button>
+        {#if renaming}
+          <form class="rename" onsubmit={(e) => { e.preventDefault(); void change({title}); }}>
+            <input aria-label="Conversation title" maxlength="160" required bind:this={titleInput} bind:value={title} readonly={busy}/>
+            <button disabled={busy || !title.trim()}>Save</button><button type="button" disabled={busy} onclick={cancelRename}>Cancel</button>
+          </form>
+        {:else if selected}
+          <h1 tabindex="-1" bind:this={heading} title={currentTitle === undefined ? undefined : currentTitle + ' · Double-click to rename'}
+            ondblclick={startRename}>{currentTitle ?? 'Opening conversation…'}</h1>
+        {/if}
+        <ExtensionSlot extensions={uiRegistry.headerActions} context={uiContext} />
+        <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />
+      </header>
+      <div class="thread-area">
+        <div data-pipal-region="transcript" class="transcript" bind:this={transcript} onscroll={() => follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight < 72}>
+          {#if !selected}
+            <div data-pipal-region="welcome" class="welcome">
+              <h1 class="welcome-title"><Mark size={38} />New conversation</h1>
+              <ExtensionSlot extensions={uiRegistry.newConversation} context={uiContext} />
+            </div>
+          {:else}
+            <div class="thread transcript-flow">
+              {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
+              {#each chat.messages as msg (msg.id)}
+                {#if msg.role === 'tool' && msg.delegation}
+                  {@render delegateActivity(msg.delegation, msg.failed ? 'failed' : 'completed', false, msg.text)}
+                {:else}
+                  <ChatEntry {msg} anchor/>
+                {/if}
+              {/each}
+              {#if current?.liveSearches?.length}<SearchActivity searches={current.liveSearches} live/>{/if}
+              {#if running && !current?.partial && !current?.liveSearches?.length && !current?.liveTools.length}
+                <div class="waiting-response" role="status"><Mark size={20} /> Waiting for response…</div>
+              {/if}
+              {#if current?.partial}<article><div class="speaker"><Mark size={20} /> Pipal · generating</div><Markdown text={current.partial}/></article>{/if}
+              {#each current?.liveTools ?? [] as tool}
+                {#if tool.delegation}
+                  {@render delegateActivity(tool.delegation, tool.status, true, '')}
+                {:else if tool.approval && current}
+                  {#key tool.approval.taskId}
+                    <WorkspaceApproval id={current.id} name={tool.name} approval={tool.approval} unauthorized={report}/>
+                  {/key}
+                {:else}
+                  <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>
+                {/if}
+              {/each}
+            </div>
+          {/if}
+        </div>
+        {#if selected && !follow}
+          <button class="jump" onclick={() => { transcript.scrollTop = transcript.scrollHeight; follow = true; }}>↓ Latest message</button>
+        {/if}
+      </div>
+      <footer class="dock"><div class="dock-inner">
+        {#if selected}
+          <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
+            {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening')) : connection + '…'}
+          </p>
+        {/if}
+        {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
+        {#if !busy && !error && draft.attempt}<p role="status">Delivery is unconfirmed. Check this chat before retrying.</p>{/if}
+        {#if drafts.unsaved.has(selected)}<p role="status">This browser could not save your draft for reload.</p>{/if}
+        {#if outgoing.length > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
+        {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
+        <form data-pipal-region="composer" class="composer" onsubmit={send}
+          ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+          ondrop={event => {
+            if (!event.dataTransfer?.types.includes('Files')) return;
+            event.preventDefault();
+            void attachFiles(Array.from(event.dataTransfer.files));
+          }}>
+          {#if !selected && profiles.length > 1}
+            <ProfileChoices {profiles} {profile} disabled={controlsDisabled} onselect={profile => change({ profile })}/>
+          {/if}
+          <ComposerInput bind:element={composer} value={draft.text} update={text => updateDraft({ ...draft, text })}
+            attachments={draft.attachments} {loadingFiles} {uploading} supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles}
+            onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
+            commands={slashCommands} {send} {busy} archived={!!current?.archived}>
+            <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
+              {yolo} onyolo={(yolo) => change({yolo})}
+              usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
+              onprofile={(profile) => change({profile, model:defaultFor(profile)})}
+              onmodel={(model) => change({model})} onthinking={(thinkingLevel) => change({thinkingLevel})}/>
+            <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
+            <div class="send-controls">
+              {#if current?.contextWindow}
+                <ContextMeter window={current.contextWindow} model={current.model} openStats={() => panel = 'session'}/>
+              {/if}
+              {#if running}<button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop</button>
+              {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
+            </div>
+          </ComposerInput>
+        </form>
+        {#if !selected && model === 'faux/faux-1'}
+          <p class="echo-hint">Local echo repeats your message for testing.
+            {#if provider.enabled && !provider.connected}<button type="button" onclick={openProvider}>Connect ChatGPT</button>{/if}
+          </p>
+        {/if}
+      </div></footer>
+    </main>
+    <p class="visually-hidden" role="status">{approvalNotice}</p>
+  </div>
+  {#if panel === 'settings'}
+    {#await loadSettings() then Settings}
+      <Settings {installedExtensions} {disabledAtLoad} extensionErrors={uiRegistry.errors} unsavedDrafts={drafts.unsaved.size > 0}
+        reattachFiles={[...drafts.values()].some(item => item.attachments.some(file => file.kind === 'text' || (file.kind === 'upload' && !file.uploadId)))}
+        {provider} {busy} {passkeyMode} unauthorized={report}
+        {logout} {openProvider} close={() => panel = null}/>
+    {:catch}
+      <p role="alert">Pipal was updated. Reload to continue.</p>
+    {/await}
+  {:else if panel === 'switcher'}
+    {#await loadCommandSwitcher() then CommandSwitcher}
+      <CommandSwitcher bind:this={switcher} items={switcherItems} {searchExtensions} {shortcut} select={launch} close={() => panel = null}/>
+    {:catch}
+      <p role="alert">Pipal was updated. Reload to continue.</p>
+    {/await}
+  {:else if panel === 'session'}
+    {#await loadSessionDetails() then SessionDetails}
+      <SessionDetails id={selected} window={current?.contextWindow} {model} unauthorized={report} close={() => panel = null}/>
+    {:catch}
+      <p role="alert">Pipal was updated. Reload to continue.</p>
+    {/await}
+  {:else if panel === 'all-routines' || ((panel === 'routines' || panel === 'schedule') && selected)}
+    {#key panel}
+      {#await loadRoutines() then Routines}
+        <Routines id={panel === 'all-routines' ? '' : selected} title={rowsById.get(selected)?.title ?? ''} archived={!!rowsById.get(selected)?.archived}
+          manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
+          openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
+          once={panel === 'schedule'} draft={draft.text} scheduled={text => clearScheduledDraft(selected, text)}
+          unauthorized={report} viewMessage={viewRoutineMessage} close={() => panel = null}/>
+      {:catch}
+        <p role="alert">Pipal was updated. Reload to continue.</p>
+      {/await}
+    {/key}
+  {/if}
+  {#if showLogin}
+    {#await loadChatGPTLogin() then ChatGPTLogin}
+      <ChatGPTLogin initial={provider} updated={providerChanged} unauthorized={report} close={() => showLogin = false}/>
+    {:catch}
+      <p role="alert">Pipal was updated. Reload to continue.</p>
+    {/await}
+  {/if}
+{/if}

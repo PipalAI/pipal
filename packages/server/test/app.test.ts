@@ -1,0 +1,672 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
+import { createRuntime, type ConversationSnapshot, type PipalRuntime, type WorkspaceApprovalRequest } from '@pipal/core';
+import { webArtifactsExtension } from '@pipal/core/web-artifacts';
+import { createApp } from '../src/app.ts';
+
+const origin = 'https://pipal.example';
+const token = 'test-only-login-key';
+const prefix = origin + '/api/v1';
+let dir: string, runtime: PipalRuntime, app: ReturnType<typeof createApp>, cookie: string;
+
+async function request(method: string, path: string, payload?: unknown, headers?: Record<string, string>) {
+  return app.request(prefix + path, {
+    method,
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json', ...headers },
+    body: payload === undefined ? undefined : JSON.stringify(payload)
+  });
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pipal-api-'));
+  runtime = await createRuntime({ dataDir: dir });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = '';
+  const login = await request('POST', '/session', { token });
+  expect(login.status).toBe(200);
+  const header = login.headers.get('set-cookie')!;
+  expect(header).toMatch(/HttpOnly/);
+  expect(header).toMatch(/Secure/);
+  expect(header).toMatch(/SameSite=Strict/i);
+  cookie = header.split(';')[0];
+});
+afterEach(async () => {
+  await runtime.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+it.each(['', '/ai'])('serves chat deep links and caches assets at base path %j', async basePath => {
+  const webRoot = join(dir, 'web');
+  await mkdir(join(webRoot, 'assets'), { recursive: true });
+  await writeFile(join(webRoot, 'index.html'), '<title>Pipal</title>');
+  await writeFile(join(webRoot, 'assets', 'index-B53QdsUw.js'), 'export {};');
+  await writeFile(join(webRoot, 'favicon.ico'), '');
+  const host = createApp({ dataDir: dir, runtime, origin, token, webRoot, basePath });
+  const baseUrl = origin + basePath;
+  if (basePath) {
+    const redirect = await host.request(baseUrl + '?view=archived');
+    expect(redirect.status).toBe(308);
+    expect(redirect.headers.get('Location')).toBe(basePath + '/?view=archived');
+    expect((await host.request(origin + '/index.html')).status).toBe(404);
+    expect((await host.request(baseUrl + '-other/index.html')).status).toBe(404);
+  }
+  for (const path of ['/', '/index.html', '/favicon.ico']) {
+    const response = await host.request(baseUrl + path, { method: 'HEAD' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-cache');
+  }
+  for (const path of ['/chats/new', '/chats/example-id?view=archived']) {
+    const page = await host.request(baseUrl + path);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('Content-Type')).toContain('text/html');
+    expect(page.headers.get('Cache-Control')).toBe('no-cache');
+    expect(await page.text()).toBe('<title>Pipal</title>');
+  }
+  const bundle = await host.request(baseUrl + '/assets/index-B53QdsUw.js');
+  expect(bundle.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+  expect(await bundle.text()).toBe('export {};');
+  const missing = await host.request(baseUrl + '/assets/missing.js');
+  expect(missing.status).toBe(404);
+  expect(missing.headers.has('Cache-Control')).toBe(false);
+});
+
+it.each(['', '/ai'])('negotiates static sidecars at base path %j', async basePath => {
+  const webRoot = join(dir, 'web');
+  await mkdir(join(webRoot, 'assets'), { recursive: true });
+  const html = '<title>Pipal</title>';
+  const js = 'export {};';
+  const br = brotliCompressSync(js);
+  const gzip = gzipSync(js);
+  const index = brotliCompressSync(html);
+  await Promise.all([
+    writeFile(join(webRoot, 'index.html'), html),
+    writeFile(join(webRoot, 'index.html.br'), index),
+    writeFile(join(webRoot, 'assets/main.js'), js),
+    writeFile(join(webRoot, 'assets/main.js.br'), br),
+    writeFile(join(webRoot, 'assets/main.js.gz'), gzip)
+  ]);
+  const host = createApp({ dataDir: dir, runtime, origin, token, webRoot, basePath });
+  const asset = origin + basePath + '/assets/main.js';
+  for (const [accept, encoding, body] of [
+    ['gzip, zstd, br', 'br', br],
+    ['gzip', 'gzip', gzip],
+    ['zstd', null, Buffer.from(js)],
+    [null, null, Buffer.from(js)]
+  ] as const) {
+    const response = await host.request(asset, { headers: accept ? { 'Accept-Encoding': accept } : {} });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Encoding')).toBe(encoding);
+    expect(response.headers.get('Content-Length')).toBe(String(body.length));
+    expect(response.headers.get('Content-Type')).toContain('javascript');
+    expect(response.headers.get('Vary')).toBe('Accept-Encoding');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  }
+  const headers = { 'Accept-Encoding': 'br' };
+  const head = await host.request(asset, { method: 'HEAD', headers });
+  expect(head.status).toBe(200);
+  expect(head.headers.get('Content-Encoding')).toBe('br');
+  expect(head.headers.get('Content-Length')).toBe(String(br.length));
+  expect(await head.text()).toBe('');
+  for (const path of ['/', '/chats/example']) {
+    const page = await host.request(origin + basePath + path, { headers });
+    expect(page.status).toBe(200);
+    expect(page.headers.get('Content-Encoding')).toBe('br');
+    expect(page.headers.get('Content-Type')).toContain('text/html');
+    expect(page.headers.get('Cache-Control')).toBe('no-cache');
+    expect(Buffer.from(await page.arrayBuffer())).toEqual(index);
+  }
+});
+
+it('scopes the API and session cookie to the mount path while checking the HTTPS origin', async () => {
+  const host = createApp({ dataDir: dir, runtime, origin, token, basePath: '/ai' });
+  const api = origin + '/ai/api/v1';
+  expect((await host.request(origin + '/ai/healthz')).status).toBe(200);
+  expect((await host.request(origin + '/healthz')).status).toBe(404);
+  expect((await host.request(prefix + '/access')).status).toBe(404);
+  expect(await (await host.request(api + '/access')).json()).toEqual({ mode: 'token' });
+  expect((await host.request(api + '/models')).status).toBe(401);
+  const login = (from: string) => host.request(api + '/session', {
+    method: 'POST', headers: { Origin: from, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
+  });
+  expect((await login(origin + '/ai')).status).toBe(403);
+  const signedIn = await login(origin);
+  expect(signedIn.status).toBe(200);
+  const cookie = signedIn.headers.get('Set-Cookie')!;
+  expect(cookie).toContain('Path=/ai/api/v1;');
+  expect(cookie).toContain('Secure');
+  const headers = { Cookie: cookie.split(';')[0], Origin: origin };
+  expect((await host.request(api + '/models', { headers })).status).toBe(200);
+  const logout = await host.request(api + '/session', { method: 'DELETE', headers });
+  expect(logout.status).toBe(200);
+  expect(logout.headers.get('Set-Cookie')).toContain('Path=/ai/api/v1;');
+  expect((await host.request(api + '/models', { headers })).status).toBe(401);
+});
+
+it('checks trimmed names, strict patches and unique RFC UUIDs', async () => {
+  const title = '🦊'.repeat(80);
+  const created = await request('POST', '/conversations', { title: `  ${title}  `, profile: ' chat ', model: ' faux/faux-1 ' });
+  expect(created.status).toBe(201);
+  const { id } = await created.json();
+  const path = '/conversations/' + id;
+  expect((await (await request('GET', path)).json()).title).toBe(title);
+  for (const input of [{}, { title: '  ' }, { title: title + 'x' }, { title: 'valid', extra: true }]) {
+    const rejected = await request('PATCH', path, input);
+    expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
+  }
+  const uuid = '00000000-0000-4000-8000-000000000000';
+  for (const attachmentIds of [[uuid, uuid], ['00000000-0000-4000-7000-000000000000']]) {
+    const rejected = await request('POST', path + '/messages', { text: 'hello', requestId: 'test', attachmentIds });
+    expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
+  }
+});
+
+it('requires authentication and the configured origin, filters fields and bounds request bytes', async () => {
+  expect((await app.request(origin + '/healthz')).status).toBe(200);
+  expect((await app.request('http://other.example/healthz')).status).toBe(403);
+  expect((await app.request(prefix + '/models')).status).toBe(401);
+  expect((await request('POST', '/conversations', {}, { Origin: 'https://other.example' })).status).toBe(403);
+  expect((await app.request(prefix + '/conversations', { method: 'POST', headers: { Cookie: cookie } })).status).toBe(403);
+  expect((await request('POST', '/conversations', { instructions: 'invalid override' })).status).toBe(400);
+  expect((await request('POST', '/conversations', {}, { 'Content-Type': 'text/plain' })).status).toBe(415);
+  expect((await request('POST', '/conversations', { title: 'x'.repeat(131073) })).status).toBe(413);
+  expect(await (await request('GET', '/profiles')).json()).toEqual([{ id: 'chat', name: 'Chat', model: 'faux/faux-1' }]);
+  expect(Object.keys((await (await request('GET', '/models')).json())[0]).sort()).toEqual(['id', 'name', 'provider', 'reasoning', 'supportsImages', 'thinkingLevels']);
+  expect((await request('POST', '/conversations', { model: 'missing' })).status).toBe(400);
+  expect((await request('POST', '/conversations', { thinkingLevel: 'unknown' })).status).toBe(400);
+  expect((await request('POST', '/conversations', { thinkingLevel: 'medium' })).status).toBe(400);
+  const configured = await (await request('POST', '/conversations', { thinkingLevel: 'off' })).json();
+  expect(configured.thinkingLevel).toBe('off');
+  expect((await (await request('PATCH', '/conversations/' + configured.id, { thinkingLevel: null })).json()).thinkingLevel).toBeNull();
+  expect((await request('GET', '/conversations/missing')).status).toBe(404);
+  expect((await request('GET', '/conversations/missing/session-info')).status).toBe(404);
+  expect((await app.request(prefix + '/conversations/' + configured.id + '/session-info')).status).toBe(401);
+  const missingStream = await request('GET', '/conversations/missing/events');
+  expect(missingStream.status).toBe(404);
+  expect(missingStream.headers.get('Content-Type')).toContain('application/json');
+  expect(await missingStream.json()).toEqual({ error: 'Conversation not found.' });
+  expect((await request('DELETE', '/session')).status).toBe(200);
+  expect((await request('GET', '/models')).status).toBe(401);
+});
+
+it('authenticates chat searches and validates the query and archive filter', async () => {
+  const path = '/conversations/search';
+  expect((await app.request(prefix + path + '?q=backup')).status).toBe(401);
+  for (const query of ['', '?q=%20', '?q=' + 'a'.repeat(257), '?q=backup&archived=all']) {
+    expect((await request('GET', path + query)).status).toBe(400);
+  }
+  const chat = await runtime.create({ title: 'Backup checklist' });
+  const active = await request('GET', path + '?q=backup');
+  expect(active.status).toBe(200);
+  expect(await active.json()).toMatchObject({ results: [{ id: chat.id, title: chat.title, snippet: null }] });
+  expect(await (await request('GET', path + '?q=backup&archived=true')).json()).toEqual({ results: [] });
+});
+
+async function snapshots(path: string) {
+  const res = await app.request(prefix + path, { headers: { Cookie: cookie, 'Last-Event-ID': 'stale' } });
+  expect(res.status).toBe(200);
+  expect(res.headers.get('Content-Type')).toContain('text/event-stream');
+  const reader = res.body!.getReader();
+  return {
+    cancel: () => reader.cancel(),
+    next: async (): Promise<ConversationSnapshot> => {
+      while (true) {
+        const chunk = await reader.read();
+        if (!chunk.value) throw new Error('Stream ended early.');
+        const frame = new TextDecoder().decode(chunk.value);
+        if (frame.startsWith(':')) continue;
+        expect(frame).toMatch(/^event: snapshot\n/);
+        const data = JSON.parse(frame.split('\ndata: ')[1]);
+        expect(data.version).toBe(1);
+        expect(frame).not.toContain(token);
+        return data.snapshot;
+      }
+    }
+  };
+}
+
+it('resynchronizes mid-run, preserves committed messages and handles repeat submissions', async () => {
+  const created = await request('POST', '/conversations', { title: 'Test chat' });
+  expect(created.status).toBe(201);
+  const { id } = await created.json();
+  const path = '/conversations/' + id;
+  const stream = await snapshots(path + '/events');
+  expect((await stream.next()).messages).toEqual([]);
+  const payload = { requestId: 'same-request', text: 'hello '.repeat(15) + '\r\n\nevent: resync\ndata: hello' };
+  const receipt = await request('POST', path + '/messages', payload);
+  expect(receipt.status).toBe(202);
+  expect(await (await request('POST', path + '/messages', payload)).json()).toEqual(await receipt.json());
+  expect((await request('POST', path + '/messages', { ...payload, text: 'different' })).status).toBe(409);
+  while ((await stream.next()).status !== 'running') { /* Wait for the upstream run view. */ }
+  await stream.cancel();
+  const reconnected = await snapshots(path + '/events');
+  let view = await reconnected.next();
+  while (view.status !== 'idle' || !view.messages.some(m => m.role === 'assistant')) view = await reconnected.next();
+  await reconnected.cancel();
+  expect(view.messages.map(m => m.role)).toEqual(['user', 'assistant']);
+  expect(view.messages[0].text).toBe(payload.text);
+  expect(view.messages[1].text).toContain('Local echo:');
+  expect((await (await request('GET', path)).json()).messages).toEqual(view.messages);
+  expect((await request('GET', path + '/history?before=-1')).status).toBe(400);
+  expect((await request('PATCH', path, { title: 'Saved', archived: true })).status).toBe(200);
+  const info = await request('GET', path + '/session-info');
+  expect(info.status).toBe(200);
+  expect(await info.json()).toMatchObject({
+    id, messages: { total: 3, user: 1, assistant: 1, toolCalls: 0, toolResults: 0 }
+  });
+  expect((await (await request('GET', '/conversations')).json())[0]).toMatchObject({ title: 'Saved', archived: true });
+  expect((await request('POST', path + '/messages', { ...payload, requestId: 'archived' })).status).toBe(409);
+});
+
+it('cancels explicitly and exposes the resulting run status', async () => {
+  const { id } = await (await request('POST', '/conversations', {})).json();
+  const path = '/conversations/' + id;
+  const stream = await snapshots(path + '/events');
+  await stream.next();
+  await request('POST', path + '/messages', { requestId: 'cancel', text: 'wait '.repeat(200) });
+  let view = await stream.next();
+  while (view.status !== 'running') view = await stream.next();
+  expect(view.runId).toMatch(/^[1-9]\d*$/);
+  expect((await request('POST', path + '/stop?runId=invalid', {})).status).toBe(400);
+  expect((await request('POST', path + '/stop?runId=' + view.runId, {})).status).toBe(202);
+  view = await stream.next();
+  while (view.status === 'running') view = await stream.next();
+  await stream.cancel();
+  expect(view.status).toBe('stopped');
+  expect(view.runId).toBeUndefined();
+});
+
+it('preserves text file boundaries while sending the full contents to the model', async () => {
+  const { id } = await runtime.create();
+  const path = '/conversations/' + id;
+  const submit = (text: string, textFiles?: {name: string; text: string}[]) =>
+    request('POST', path + '/messages', { requestId: 'text-files', text, textFiles });
+  const files = [{ name: 'README.md', text: 'First line\n\nFile: inside.txt\nLast line' }, { name: 'empty.diff', text: '' }];
+  expect((await submit('', [{ name: 'a.txt', text: 'x'.repeat(32768) }])).status).toBe(400);
+  const receipt = await submit('', files);
+  expect(receipt.status).toBe(202);
+  expect(await (await submit('', files)).json()).toEqual(await receipt.json());
+  const modelText = 'File: README.md\nFirst line\n\nFile: inside.txt\nLast line\n\nFile: empty.diff\n';
+  expect((await submit(modelText)).status).toBe(409);
+  expect((await submit('', [files[1], files[0]])).status).toBe(409);
+  for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
+    if (state.status !== 'idle') continue;
+    expect(state.messages[0]).toMatchObject({ role: 'user', text: '', textFiles: files });
+    expect(state.messages[1].text).toBe('Local echo: ' + modelText);
+    break;
+  }
+  const history = await (await request('GET', path + '/history?before=999')).json();
+  expect(history.messages[0]).toMatchObject({ text: '', textFiles: files });
+});
+
+it('returns event stream headers without subscribing on HEAD', async () => {
+  const { id } = await runtime.create();
+  const watch = vi.spyOn(runtime, 'watch');
+  const path = '/conversations/' + id + '/events';
+  expect((await app.request(prefix + path, { method: 'HEAD' })).status).toBe(401);
+  expect((await request('HEAD', '/conversations/missing/events')).status).toBe(404);
+  const response = await request('HEAD', path);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+  expect(response.body).toBeNull();
+  expect(watch).not.toHaveBeenCalled();
+});
+
+it('closes an open SSE subscription when its session signs out', async () => {
+  const { id } = await (await request('POST', '/conversations', {})).json();
+  const res = await request('GET', '/conversations/' + id + '/events');
+  const reader = res.body!.getReader();
+  expect((await reader.read()).done).toBe(false);
+  await request('DELETE', '/session');
+  expect((await reader.read()).done).toBe(true);
+});
+
+it('protects uploaded originals and enforces content, reference, and size limits', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ9sAAAAASUVORK5CYII=', 'base64');
+  const upload = (data: Buffer, headers?: Record<string, string>) => app.request(prefix + '/uploads', {
+    method: 'POST', body: new Uint8Array(data),
+    headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('Résumé.png'), ...headers }
+  });
+  expect((await upload(png, { Cookie: '' })).status).toBe(401);
+  expect((await upload(png, { Origin: 'https://other.example' })).status).toBe(403);
+  expect((await upload(png, { 'Content-Type': 'application/pdf' })).status).toBe(415);
+  expect((await upload(png, { 'X-Filename': '%2Fescape' })).status).toBe(400);
+  expect((await upload(Buffer.alloc(10 * 1024 * 1024 + 1))).status).toBe(413);
+  const receipt = await upload(png);
+  expect(receipt.status).toBe(201);
+  const info = await receipt.json();
+  expect(info).toMatchObject({ name: 'Résumé.png', mimeType: 'image/png', size: png.length });
+  const path = '/uploads/' + info.id;
+  expect((await app.request(prefix + path)).status).toBe(401);
+  const fetched = await request('GET', path);
+  expect(fetched.headers.get('Content-Type')).toBe('image/png');
+  expect(fetched.headers.get('Content-Disposition')).toContain(encodeURIComponent('Résumé.png'));
+  expect(Buffer.from(await fetched.arrayBuffer())).toEqual(png);
+  expect((await request('HEAD', path)).body).toBeNull();
+
+  const chat = await runtime.create();
+  const submit = (attachmentIds: string[]) => request('POST', '/conversations/' + chat.id + '/messages', { requestId: 'file', text: '', attachmentIds });
+  expect((await submit([])).status).toBe(400);
+  expect((await submit([info.id, info.id])).status).toBe(400);
+  expect((await submit([crypto.randomUUID()])).status).toBe(404);
+  expect((await submit(Array.from({ length: 5 }, () => crypto.randomUUID()))).status).toBe(400);
+});
+
+it('frames artifact previews under the sandbox policy and downloads them under their titles', async () => {
+  const html = '<!doctype html><p>Preview</p>';
+  const titles = ['Interactive counter', 'Café calculator', '日本語のデモ', 'Конвертер валют', 'Café "demo"\r\nX-Evil: 1'];
+  await runtime.close();
+  runtime = await createRuntime({
+    dataDir: dir, extensions: [webArtifactsExtension],
+    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name] }],
+    mockResponse: ctx => {
+      const title = titles[ctx.messages.filter(message => message.role === 'toolResult').length];
+      return title ? fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title, html }), { stopReason: 'toolUse' })
+        : fauxAssistantMessage('Published.');
+    }
+  });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
+  const [{ id }, other] = [await runtime.create(), await runtime.create()];
+  await runtime.submit(id, 'Publish the demos.', 'artifacts');
+  let ids: string[] = [];
+  for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+    if (view.status === 'running') continue;
+    ids = view.messages.flatMap(message => message.artifact ? [message.artifact.id] : []);
+    break;
+  }
+  expect(ids).toHaveLength(titles.length);
+  const route = (artifact: string, kind: string, chat = id) => `/conversations/${chat}/artifacts/${artifact}/${kind}`;
+  const frame = { 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Site': 'same-origin' };
+  const preview = await request('GET', route(ids[0], 'preview'), undefined, frame);
+  expect(preview.status).toBe(200);
+  expect(Object.fromEntries(['Content-Security-Policy', 'X-Frame-Options', 'Content-Type', 'X-Content-Type-Options',
+    'Referrer-Policy', 'X-DNS-Prefetch-Control', 'Cache-Control'].map(name => [name, preview.headers.get(name)]))).toEqual({
+    'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+    'X-Frame-Options': 'SAMEORIGIN', 'Content-Type': 'text/html; charset=UTF-8', 'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer', 'X-DNS-Prefetch-Control': 'off', 'Cache-Control': 'no-store'
+  });
+  expect(await preview.text()).toBe(html);
+  // Only the conversation's own frame loads a preview: not a top-level navigation, and not another site's frame.
+  for (const headers of [{}, { ...frame, 'Sec-Fetch-Dest': 'document' }, { ...frame, 'Sec-Fetch-Site': 'same-site' }, { ...frame, 'Sec-Fetch-Site': 'cross-site' }]) {
+    const refused = await request('GET', route(ids[0], 'preview'), undefined, headers);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(refused.headers.has('Content-Security-Policy')).toBe(false);
+  }
+  expect((await app.request(prefix + route(ids[0], 'preview'), { headers: frame })).status).toBe(401);
+  expect((await app.request(prefix + route(ids[0], 'download'))).status).toBe(401);
+  for (const path of [route(ids[0], 'preview', other.id), route(ids[0], 'download', other.id), route('999', 'download')]) {
+    expect((await request('GET', path, undefined, frame)).status).toBe(404);
+  }
+  const dispositions = [];
+  for (const artifact of ids) {
+    const download = await request('GET', route(artifact, 'download'));
+    expect(download.status).toBe(200);
+    expect(download.headers.get('Content-Type')).toBe('text/plain; charset=UTF-8');
+    expect(await download.text()).toBe(html);
+    dispositions.push(download.headers.get('Content-Disposition'));
+  }
+  // filename* keeps letters in any script. The plain filename is an ASCII fallback, and neither can break the header.
+  expect(dispositions).toEqual([
+    `attachment; filename="Interactive-counter.html"; filename*=UTF-8''Interactive-counter.html`,
+    `attachment; filename="Cafe-calculator.html"; filename*=UTF-8''Caf%C3%A9-calculator.html`,
+    `attachment; filename="web-artifact.html"; filename*=UTF-8''${encodeURIComponent('日本語のデモ')}.html`,
+    `attachment; filename="web-artifact.html"; filename*=UTF-8''${encodeURIComponent('Конвертер-валют')}.html`,
+    `attachment; filename="Cafe-demo-X-Evil-1.html"; filename*=UTF-8''Caf%C3%A9-demo-X-Evil-1.html`
+  ]);
+});
+
+it('dispatches extension requests behind the workspace session and origin checks at a custom base', async () => {
+  const handle = vi.fn(async (req: Request, path: string) =>
+    Response.json({ path, body: await req.json(), query: new URL(req.url).search }));
+  const enabledExtensions = ['pipal.delegate', 'example.clock', 'example'];
+  const host = createApp({ runtime, dataDir: dir, token, origin, basePath: '/ai', enabledExtensions,
+    extensionRoutes: new Map([['example', handle]]) });
+  const api = origin + '/ai/api/v1';
+  const post = (path: string, cookie = '', from = origin, payload = '{}') => host.request(api + path, {
+    method: 'POST', body: payload, headers: { Cookie: cookie, Origin: from, 'Content-Type': 'application/json' }
+  });
+  const path = '/extensions/example/notes/123?q=abc';
+  expect((await host.request(api + '/extensions')).status).toBe(401);
+  expect((await post(path)).status).toBe(401);
+  const login = await post('/session', '', origin, JSON.stringify({ token }));
+  const auth = login.headers.get('set-cookie')!.split(';')[0];
+  const inventory = await host.request(api + '/extensions', { headers: { Cookie: auth } });
+  expect(inventory.status).toBe(200);
+  expect(await inventory.json()).toEqual(['pipal.delegate', 'example.clock', 'example']);
+  expect((await post(path, auth, 'https://other.invalid')).status).toBe(403);
+  expect((await post('/extensions/unknown/notes', auth)).status).toBe(404);
+  expect(handle).not.toHaveBeenCalled();
+  const result = await post(path, auth);
+  expect(await result.json()).toEqual({ path: '/notes/123', body: {}, query: '?q=abc' });
+  expect(handle.mock.calls[0][0].headers.has('Cookie')).toBe(false);
+  expect(result.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'");
+  expect(result.headers.get('Cache-Control')).toBe('no-store');
+});
+
+it('manages routines in their owning chat with authenticated, same-origin writes', async () => {
+  const { id } = await runtime.create();
+  const other = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const definition = { name: 'Weekday report', prompt: 'Report the current status.',
+    schedule: { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'Asia/Kolkata' } };
+  expect((await request('GET', '/routines', undefined, { Cookie: '' })).status).toBe(401);
+  expect(await (await request('GET', '/routines')).json()).toEqual([]);
+  expect((await request('GET', routes, undefined, { Cookie: '' })).status).toBe(401);
+  expect((await request('POST', routes, definition, { Origin: 'https://other.example' })).status).toBe(403);
+  const preview = await request('POST', '/routines/preview', definition.schedule);
+  expect(preview.status).toBe(200);
+  expect((await preview.json()).nextRunAt).toBeGreaterThan(Date.now());
+  expect((await request('POST', routes, { ...definition, schedule: { ...definition.schedule, timezone: 'unknown' } })).status).toBe(400);
+  expect((await request('POST', routes, { ...definition, prompt: '   ' })).status).toBe(400);
+  const input = { ...definition, id: crypto.randomUUID() };
+  const [first, duplicate] = await Promise.all([request('POST', routes, input), request('POST', routes, input)]);
+  expect(first.status).toBe(201);
+  expect(await duplicate.json()).toEqual(await first.json());
+  const route = routes + '/' + input.id;
+  expect((await request('POST', routes, { ...input, prompt: 'changed' })).status).toBe(409);
+  expect(await (await request('GET', routes)).json()).toHaveLength(1);
+  expect((await request('PATCH', '/conversations/' + other.id + '/routines/' + input.id, { paused: true })).status).toBe(404);
+  expect(await (await request('PUT', route, { ...definition, prompt: 'New prompt' })).json()).toMatchObject({ prompt: 'New prompt' });
+  expect(await (await request('PATCH', route, { paused: true })).json()).toMatchObject({ state: 'paused', nextRunAt: null });
+  expect(await (await request('PATCH', route, { paused: false })).json()).toMatchObject({ state: 'active' });
+  await request('PATCH', '/conversations/' + id, { archived: true });
+  expect(await (await request('GET', '/routines')).json()).toMatchObject([
+    { conversationId: id, archived: true, routines: [{ id:input.id, state:'paused' }] }
+  ]);
+  expect((await request('PATCH', route, { paused: false })).status).toBe(409);
+  expect((await request('POST', routes, definition)).status).toBe(409);
+  expect((await request('DELETE', route)).status).toBe(200);
+  expect(await (await request('GET', routes)).json()).toEqual([]);
+});
+
+it('rejects malformed, unknown and conflicting routine requests with their documented statuses', async () => {
+  const { id } = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const schedule = { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' };
+  const definition = { name: 'Report', prompt: 'Report.', schedule };
+  const created = await (await request('POST', routes, definition)).json();
+  const route = routes + '/' + created.id;
+  const unknown = routes + '/' + crypto.randomUUID();
+  const cases: [string, string, unknown, number, Record<string, string>?][] = [
+    ['PUT', route, definition, 403, { Origin: 'https://other.example' }],
+    ['PATCH', route, { paused: true }, 403, { Origin: 'https://other.example' }],
+    ['DELETE', route, undefined, 403, { Origin: 'https://other.example' }],
+    ['POST', '/routines/preview', schedule, 403, { Origin: 'https://other.example' }],
+    ['GET', '/conversations/999999/routines', undefined, 404],
+    ['POST', '/conversations/999999/routines', definition, 404],
+    ['PUT', unknown, definition, 404],
+    ['PATCH', unknown, { paused: true }, 404],
+    ['DELETE', unknown, undefined, 404],
+    ['POST', routes, { ...definition, id: 'not-a-uuid' }, 400],
+    ['POST', routes, { ...definition, color: 'blue' }, 400],
+    ['POST', routes, { ...definition, prompt: 'a'.repeat(32_769) }, 400],
+    ['POST', routes, { ...definition, schedule: { expression: '0 9 * * *', timezone: 'UTC' } }, 400],
+    ['POST', routes, { ...definition, schedule: { ...schedule, kind: 'weekly' } }, 400],
+    ['PUT', route, { ...definition, id: created.id }, 400],
+    ['PATCH', route, { paused: 'yes' }, 400],
+    ['POST', '/routines/preview', { ...schedule, expression: '0 9 * *' }, 400],
+    ['POST', '/routines/preview', { kind: 'once', localTime: '2020-01-01T09:00', timezone: 'UTC' }, 400],
+    // Intl would read BST as Asia/Dhaka.
+    ['POST', '/routines/preview', { ...schedule, timezone: 'BST' }, 400],
+    ['POST', routes, { ...definition, schedule: { ...schedule, timezone: 'BST' } }, 400]
+  ];
+  for (const [method, path, payload, status, headers] of cases) {
+    expect([method, path, (await request(method, path, payload, headers)).status]).toEqual([method, path, status]);
+  }
+  expect(await (await request('POST', '/routines/preview', { ...schedule, timezone: ' Asia/Kolkata ' })).json())
+    .toEqual({ nextRunAt: expect.any(Number) });
+  expect(await (await request('GET', routes)).json()).toMatchObject([{ id: created.id, name: 'Report', state: 'active' }]);
+});
+
+it('replaces a routine only from the revision its editor loaded', async () => {
+  const { id } = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const definition = { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } };
+  const created = await (await request('POST', routes, definition)).json();
+  expect(created.revision).toBe(1);
+  const route = routes + '/' + created.id;
+  for (const revision of ['1', 0, -1, 1.5, null]) expect([revision, (await request('PUT', route, { ...definition, revision })).status]).toEqual([revision, 400]);
+  expect((await request('PUT', routes + '/' + crypto.randomUUID(), { ...definition, revision: 1 })).status).toBe(404);
+  const first = await (await request('PUT', route, { ...definition, prompt: 'First editor.', revision: created.revision })).json();
+  expect(first).toMatchObject({ prompt: 'First editor.', revision: expect.any(Number) });
+  expect(first.revision).toBeGreaterThan(created.revision);
+  // A second editor loaded the routine before that change. It is told to reload, and the routine keeps the first edit.
+  const second = await request('PUT', route, { ...definition, prompt: 'Second editor.', revision: created.revision });
+  expect([second.status, await second.json()]).toEqual([409, { code: 'routine_revision_conflict', error: 'This routine changed since you opened it. Reload it and try again.' }]);
+  // Pausing changes the revision too.
+  const paused = await (await request('PATCH', route, { paused: true })).json();
+  expect(paused.revision).toBeGreaterThan(first.revision);
+  expect((await request('PUT', route, { ...definition, revision: first.revision })).status).toBe(409);
+  expect(await (await request('GET', routes)).json()).toEqual([paused]);
+  expect(await (await request('PUT', route, { ...definition, prompt: 'Reloaded.', revision: paused.revision })).json())
+    .toMatchObject({ prompt: 'Reloaded.', state: 'paused' });
+  // Without a revision, the request replaces the current routine.
+  expect(await (await request('PUT', route, { ...definition, prompt: 'Unconditional.' })).json()).toMatchObject({ prompt: 'Unconditional.' });
+});
+
+it('treats routine IDs without regard to case and limits a chat to 50 routines', async () => {
+  const { id } = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const definition = { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } };
+  const upper = 'A0000000-0000-4000-8000-00000000000F';
+  const first = await request('POST', routes, { ...definition, id: upper });
+  expect(first.status).toBe(201);
+  const retry = await request('POST', routes, { ...definition, id: upper.toLowerCase() });
+  expect(await retry.json()).toEqual(await first.json());
+  expect((await request('PATCH', routes + '/' + upper, { paused: true })).status).toBe(200);
+  for (let count = 1; count < 50; count++) expect((await request('POST', routes, definition)).status).toBe(201);
+  const full = await request('POST', routes, definition);
+  expect([full.status, (await full.json()).error]).toEqual([409, 'A chat can have 50 routines. Delete one to add another.']);
+  expect((await request('POST', routes, { ...definition, id: upper })).status).toBe(201);
+});
+
+it('asks for a new time when a paused one-off resumes after its time', async () => {
+  const { id } = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const localTime = new Date(Date.now() + 3600_000).toISOString().slice(0, 16);
+  const created = await (await request('POST', routes, { name: 'Once', prompt: 'Once.', schedule: { kind: 'once', localTime, timezone: 'UTC' } })).json();
+  expect((await request('PATCH', routes + '/' + created.id, { paused: true })).status).toBe(200);
+  const real = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 2 * 3600_000);
+  try {
+    const resumed = await request('PATCH', routes + '/' + created.id, { paused: false });
+    expect([resumed.status, (await resumed.json()).error]).toEqual([409, 'This one-off time has passed. Edit its time to schedule it again.']);
+  } finally { clock.mockRestore(); }
+});
+
+it('lists no routines for a delegated child and refuses to manage them there', async () => {
+  await runtime.close();
+  const reviewer = { id: 'reviewer', name: 'Reviewer', model: 'faux/faux-1', instructions: '', extensions: [] };
+  runtime = await createRuntime({
+    dataDir: dir, profiles: [{ ...reviewer, id: 'developer', name: 'Developer', delegates: ['reviewer'] }, reviewer], delegationEnabled: true,
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult' || (m.role === 'user' && JSON.stringify(m.content).includes('Review this.')))
+      ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'reviewer', task: 'Review this.' }), { stopReason: 'toolUse' })
+  });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
+  const parent = await runtime.create({ profile: 'developer' });
+  await runtime.submit(parent.id, 'Delegate a review.', 'delegate');
+  let child: string | undefined;
+  await vi.waitFor(async () => {
+    child = (await runtime.get(parent.id)).messages.find(m => m.delegation)?.delegation?.conversationId;
+    expect(child).toBeDefined();
+  });
+  const routes = '/conversations/' + child + '/routines';
+  expect(await (await request('GET', routes)).json()).toEqual([]);
+  const created = await request('POST', routes, { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } });
+  expect([created.status, (await created.json()).error]).toEqual([409, 'Use the parent conversation to manage this delegated task.']);
+});
+
+it('decides a workspace request only for the park its card showed', async () => {
+  await runtime.close();
+  let calls = 0;
+  const extension = defineExtension({ name: 'test.workspace', tools: [defineTool({
+    name: 'bash', description: 'Run a command in the test workspace.', parameters: obj({}), replay: 'unsafe',
+    async execute() { calls++; return {}; }
+  })] });
+  runtime = await createRuntime({
+    dataDir: dir, extensions: [extension],
+    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    workspaceApproval: { scope: 'workspace-a', extensions: [extension.name] },
+    mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('bash', {}), { stopReason: 'toolUse' })
+  });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Run a command.', 'ask');
+  let approval: WorkspaceApprovalRequest | undefined;
+  for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+    approval = view.liveTools.find(tool => tool.approval)?.approval;
+    if (approval) break;
+  }
+  const { taskId, park } = approval!;
+  expect(park).toBeGreaterThan(0);
+  expect(await (await request('GET', '/conversations/awaiting-approval')).json()).toMatchObject([{ id }]);
+  const route = `/conversations/${id}/workspace-approvals/${taskId}`;
+  expect((await request('POST', route, { allow: true, park }, { Origin: 'https://other.example' })).status).toBe(403);
+  // The body names the park of the card the user acted on, so a client that leaves it out is refused.
+  for (const payload of [{ allow: true }, { park }, { allow: 'yes', park }, { allow: true, park: String(park) }, { allow: true, park: -1 },
+    { allow: true, park: 1.5 }, { allow: true, park: null }, { allow: true, park, scope: 'workspace-a' }]) {
+    expect([payload, (await request('POST', route, payload)).status]).toEqual([payload, 400]);
+  }
+  // A park the task does not sleep on, including the legacy park 0, decides nothing.
+  for (const other of [0, park + 1]) {
+    const refused = await request('POST', route, { allow: true, park: other });
+    expect([other, refused.status, await refused.json()]).toEqual([other, 409, { error: 'This workspace request changed. Review the current request.' }]);
+  }
+  expect((await runtime.get(id)).liveTools).toMatchObject([{ status: 'sleeping', approval: { taskId, park } }]);
+  expect(calls).toBe(0);
+  const decided = await request('POST', route, { allow: true, park });
+  expect([decided.status, await decided.json()]).toEqual([200, { ok: true }]);
+  for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) if (view.status !== 'running') break;
+  expect(calls).toBe(1);
+  expect(await (await request('GET', '/conversations/awaiting-approval')).json()).toEqual([]);
+  expect((await request('POST', route, { allow: true, park })).status).toBe(409);
+});
+
+it('sends the full window at connection start and omits unchanged messages on compact updates', async () => {
+  const { id } = await runtime.create();
+  const first = await runtime.get(id);
+  vi.spyOn(runtime, 'watch').mockImplementation(async function* () {
+    yield first;
+    yield { ...first, partial: 'Streaming' };
+    yield { ...first, messages: [...first.messages] };
+  });
+  const response = await request('GET', '/conversations/' + id + '/events?compact=1');
+  const frames = (await response.text()).trim().split('\n\n');
+  expect(frames.map(frame => frame.split('\n')[0])).toEqual(['event: snapshot', 'event: update', 'event: snapshot']);
+  const bodies = frames.map(frame => JSON.parse(frame.split('\ndata: ')[1]).snapshot);
+  expect(bodies[0]).toHaveProperty('messages', []);
+  expect(bodies[1]).not.toHaveProperty('messages');
+  expect(bodies[2]).toHaveProperty('messages', []);
+});

@@ -1,0 +1,134 @@
+import { readFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
+import { dirname, resolve } from 'node:path';
+import { arr, compile, int, map, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { formats } from '@earendil-works/pi-schema/formats';
+import { parse } from 'smol-toml';
+import { hostedSearchExtensionName } from '@pipal/core/contracts';
+import { webArtifactsExtension } from '@pipal/core/web-artifacts';
+import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
+
+const pathString = str({ pattern: '\\S' });
+const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
+const settings = compile(obj({
+  server: opt(obj({
+    host: opt(oneOf(['127.0.0.1', '::1'])),
+    port: opt(int({ minimum: 1, maximum: 65535 })),
+    origin: opt(str({ format: 'url' })),
+    auth: opt(oneOf(['token', 'passkey']))
+  })),
+  storage: opt(obj({ data_dir: opt(pathString) })),
+  runtime: opt(obj({
+    max_concurrent_runs: opt(int({ minimum: 1, maximum: 16 })),
+    max_turns: opt(int({ minimum: 1, maximum: 100 })),
+    run_timeout_ms: opt(int({ minimum: 1000, maximum: 3_600_000 })),
+    openai_model: opt(pathString),
+    deepseek_model: opt(pathString)
+  })),
+  profiles: opt(obj({ dir: opt(pathString) })),
+  extensions: opt(obj({
+    enabled: opt(arr(pathString, { uniqueItems: true })),
+    modules: opt({ ...map(pathString), propertyNames: pathString }),
+    workspace_root: opt(pathString),
+    coding_root: opt(pathString),
+    project_shell: opt(obj({
+      image: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$' }),
+      volume: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$' })
+    }))
+  }))
+}), { formats: { ...formats, url: value => URL.canParse(value) } });
+
+export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
+  const path = resolve(filename ?? 'config.toml');
+  let source = '';
+  try {
+    source = await readFile(path, 'utf8');
+  } catch (error) {
+    if (filename !== undefined || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = parse(source);
+  } catch {
+    throw new Error(`Invalid TOML in ${path}.`);
+  }
+  const invalid = (issues: string) => new Error(`Invalid Pipal configuration in ${path}: ${issues}`);
+  if (!settings.check(parsed)) {
+    throw invalid(settings.errors(parsed).map(({ path, message }) =>
+      path.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~')).join('.') + ' ' + message
+    ).join(', '));
+  }
+
+  const host = parsed.server?.host ?? '127.0.0.1';
+  const port = parsed.server?.port ?? 8080;
+  const localOrigin = `http://${host === '::1' ? '[::1]' : host}:${port}`;
+  const origin = new URL(parsed.server?.origin ?? localOrigin);
+  if (origin.username || origin.password || origin.search || origin.hash || origin.pathname !== '/'
+      || (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)))) {
+    throw new Error('server.origin must be an HTTPS origin or a local HTTP origin, without a path or credentials.');
+  }
+  const authMode = parsed.server?.auth ?? 'token';
+  if (authMode === 'passkey' && (isIP(origin.hostname) || origin.hostname.startsWith('[') || origin.hostname.endsWith('.'))) {
+    throw new Error('Passkeys require server.origin to use localhost or an HTTPS hostname.');
+  }
+  const root = dirname(path);
+  const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
+    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name
+  ];
+  if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
+  const modules = new Map(Object.entries(parsed.extensions?.modules ?? {}).map(([name, file]) => [name.trim(), file.trim()]));
+  const builtins = new Set([
+    'pipal.workspace', 'pipal.delegate', 'pipal.system-diagnostics', codemodeExtensionName,
+    projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
+  ]);
+  for (const name of modules.keys()) {
+    if (builtins.has(name)) throw new Error(`Cannot replace built-in extension ${name}.`);
+  }
+  const projectShell = parsed.extensions?.project_shell;
+  const enabledExtensions = [...new Set(enabled.flatMap(name => {
+    if (name === 'pipal.powershell') {
+      console.warn('Ignored pipal.powershell: host shells are no longer supported. Use the Docker project tools, pipal.coding and pipal.bash with extensions.project_shell.');
+      return [];
+    }
+    const extension = name === 'pipal.project-shell' ? projectShellName : name;
+    if (workspaceExtensions.includes(extension) && !projectShell) {
+      console.warn(`Disabled ${name}: configure an isolated Docker project in extensions.project_shell.`);
+      return [];
+    }
+    return [extension];
+  }))];
+  const projectToolsEnabled = enabledExtensions.some(name => workspaceExtensions.includes(name));
+  if (projectShell && !projectToolsEnabled) {
+    console.warn('Ignored extensions.project_shell: add "pipal.coding" or "pipal.bash" to extensions.enabled to use the Docker project.');
+  }
+  const extensionModules = enabledExtensions.flatMap(name => {
+    if (builtins.has(name)) return [];
+    const file = modules.get(name);
+    if (!file) throw new Error(`Unknown extension ${name}. Set its path in extensions.modules.`);
+    return [{ name, file: resolve(root, file) }];
+  });
+  const workspaceEnabled = enabled.includes('pipal.workspace');
+  const workspace = parsed.extensions?.workspace_root?.trim();
+  if (workspaceEnabled && !workspace) throw new Error('Set extensions.workspace_root when enabling pipal.workspace.');
+  const project = parsed.extensions?.coding_root?.trim();
+  if (enabledExtensions.includes(projectReadExtensionName) && !project) {
+    throw new Error('Set extensions.coding_root when enabling pipal.project-read.');
+  }
+  return {
+    host, port, origin: origin.origin, localOrigin, authMode,
+    dataDir: resolve(root, parsed.storage?.data_dir?.trim() ?? 'data'),
+    profilesDir: resolve(root, parsed.profiles?.dir?.trim() ?? 'agents'),
+    enabledExtensions,
+    extensionModules,
+    hostedSearchEnabled: enabledExtensions.includes(hostedSearchExtensionName),
+    delegationEnabled: enabled.includes('pipal.delegate'),
+    codingRoot: project ? resolve(root, project) : undefined,
+    projectShell: projectToolsEnabled ? projectShell : undefined,
+    workspaceRoot: workspaceEnabled && workspace ? resolve(root, workspace) : undefined,
+    maxTurns: parsed.runtime?.max_turns,
+    maxConcurrentRuns: parsed.runtime?.max_concurrent_runs,
+    runTimeoutMs: parsed.runtime?.run_timeout_ms,
+    openaiModel: parsed.runtime?.openai_model?.trim(),
+    deepseekModel: parsed.runtime?.deepseek_model?.trim()
+  };
+}

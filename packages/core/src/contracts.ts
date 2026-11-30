@@ -1,0 +1,197 @@
+// These JSON types are shared with the browser. Provider and runtime objects stay server-side.
+export const hostedSearchExtensionName = 'pipal.web-search';
+export const messageLimit = 32_768;
+export const conversationHeartbeatMs = 15_000;
+export const searchQueryLimit = 256;
+export const attachmentCount = 4;
+export const uploadLimit = 10 * 1024 * 1024;
+export const attachmentBatchLimit = 20 * 1024 * 1024;
+
+export type ApiErrorCode = 'routine_revision_conflict';
+export const timeLimitError = 'time limit reached';
+
+export type TextFile = { name: string; text: string };
+
+export type RoutineSchedule =
+  | { kind: 'once'; localTime: string; timezone: string }
+  | { kind: 'cron'; expression: string; timezone: string };
+export type RoutineInput = { name: string; prompt: string; schedule: RoutineSchedule };
+export type RoutineRun = {
+  scheduledAt: number;
+  /** 'waiting' while the run waits for a workspace decision. A run that reached its time limit is 'failed'. */
+  status: 'running' | 'waiting' | 'completed' | 'stopped' | 'failed';
+  reason?: string;
+  messageId?: string;
+};
+export type Routine = RoutineInput & {
+  id: string;
+  /** Increases with every change. Send it back when replacing the routine so a concurrent edit is refused. */
+  revision: number;
+  state: 'active' | 'paused' | 'finished';
+  nextRunAt: number | null;
+  lastRun: RoutineRun | null;
+};
+export type RoutineGroup = {
+  conversationId: string; title: string; archived: boolean; routines: Routine[];
+};
+/** Whether two schedules name the same times in the same timezone. */
+export function sameSchedule(a: RoutineSchedule, b: RoutineSchedule) {
+  return a.timezone === b.timezone && (a.kind === 'once'
+    ? b.kind === 'once' && a.localTime === b.localTime : b.kind === 'cron' && a.expression === b.expression);
+}
+
+export function formatMessageText(text: string, textFiles: readonly TextFile[] = []) {
+  if (!textFiles.length) return text;
+  const files = textFiles.map(file => `File: ${file.name}\n${file.text}`);
+  return [text, ...files].filter(Boolean).join('\n\n');
+}
+
+export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ThinkingLevel = typeof thinkingLevels[number];
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  reasoning: boolean;
+  supportsImages: boolean;
+  thinkingLevels: ThinkingLevel[];
+}
+export interface ProfileInfo {
+  id: string;
+  name: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+  workspace?: true;
+}
+export interface Profile extends Omit<ProfileInfo, 'model'> {
+  /** Omit to use the host default, or the parent model for a delegated task. */
+  model?: string;
+  instructions: string;
+  extensions: string[];
+  delegates?: string[];
+  maxTurns?: number;
+}
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  archived: boolean;
+  profile: string;
+  model: string;
+  thinkingLevel: ThinkingLevel | null;
+  createdAt: number;
+  yolo?: true;
+}
+export interface ConversationSearchResult extends ConversationSummary {
+  snippet: string | null;
+}
+export interface WebSearchActivity {
+  id: string;
+  status: 'running' | 'completed' | 'failed' | 'interrupted';
+  action?: string;
+  query?: string;
+  queries?: string[];
+  url?: string;
+  pattern?: string;
+}
+export interface WebSource {
+  url: string;
+  title?: string;
+}
+export interface HostedSearchMetadata {
+  searches?: WebSearchActivity[];
+  sources?: WebSource[];
+}
+export interface Delegation {
+  conversationId: string;
+  profile: string;
+  /** Web artifacts the specialist published, on the parent's completed delegate result. */
+  artifacts?: WebArtifactRef[];
+  /** On the parent's live delegate call: the workspace actions the specialist waits on, which belong to its conversation. */
+  approvals?: { name: string; approval: WorkspaceApprovalRequest }[];
+}
+/** A workspace action waiting for the user's decision in the conversation that owns `taskId`. */
+export interface WorkspaceApprovalRequest {
+  taskId: string;
+  /** Which request of the task this is. A decision names it, so a request the user has not seen is never decided. */
+  park: number;
+  /** Tool arguments as JSON text, with invisible and direction-changing characters shown as \u escapes. */
+  arguments: string;
+  /** The arguments contained characters that were escaped for display. */
+  hiddenCharacters?: true;
+  /** Requested under a previous workspace or grant. Deny ends it; approving asks again under the current workspace. */
+  stale?: true;
+}
+export interface WebArtifactRef {
+  id: string;
+  conversationId: string;
+  title: string;
+  revises?: string;
+}
+export type AttachmentInfo = {
+  id: string;
+  name: string;
+  mimeType: string;
+  mode?: string;
+};
+export interface ChatMessage extends HostedSearchMetadata {
+  id: string;
+  role: 'user' | 'assistant' | 'tool' | 'system';
+  text: string;
+  routineName?: string;
+  textFiles?: TextFile[];
+  attachments?: AttachmentInfo[];
+  timestamp?: number;
+  name?: string;
+  delegation?: Delegation;
+  artifact?: WebArtifactRef;
+  calls?: { id: string; name: string; arguments: string }[];
+  failed?: boolean;
+}
+export interface ConversationSnapshot extends ConversationSummary {
+  contextWindow: { used: number; limit: number | null; source: 'reported' | 'estimated' };
+  messages: ChatMessage[];
+  status: 'idle' | 'running' | 'failed' | 'stopped';
+  runId?: string;
+  partial: string;
+  liveSearches?: WebSearchActivity[];
+  liveTools: {
+    name: string; status: string; output: string; delegation?: Delegation;
+    approval?: WorkspaceApprovalRequest;
+  }[];
+  error?: string;
+  before?: number;
+}
+export interface SessionInfo {
+  id: string;
+  storage: string;
+  messages: { total: number; user: number; assistant: number; toolCalls: number; toolResults: number };
+  timing: { modelMs: number | null; toolMs: number | null };
+  tokens: { input: number; cached: number; uncached: number; output: number; total: number };
+  cost: number;
+  specialists?: { count: number; tokens: number; cost: number };
+  models: { model: string; input: number; cached: number; cacheWrite: number; output: number; cost: number }[];
+  cacheRebilled: { tokens: number; misses: number; cost: number | null };
+}
+export interface ConversationInput {
+  title?: string;
+  profile?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel | null;
+  yolo?: boolean;
+}
+export interface ConversationPatch extends ConversationInput { archived?: boolean }
+
+// Format characters (bidi controls, zero-width characters), line and paragraph separators,
+// non-ASCII whitespace, and controls other than newline and tab.
+const hiddenCharacters = /[\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]|[^\P{Cc}\n\t]/gu;
+
+/**
+ * JSON text with the characters that can hide or reorder what a reader sees replaced by \u escapes.
+ * They occur only inside JSON strings, so the text keeps its meaning.
+ */
+export function visibleArguments(text: string) {
+  const shown = text.replace(hiddenCharacters, character =>
+    character.split('').map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
+  return { arguments: shown, ...(shown !== text && { hiddenCharacters: true as const }) };
+}

@@ -1,0 +1,47 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+# Set this to the exact HTTPS origin when using a reverse proxy.
+# origin = "https://home.example.com"
+# To serve the app under /ai/, run pnpm build --base=/ai/.
+# Optional passkey sign-in. Set origin to localhost for local HTTP, or an HTTPS hostname.
+# auth = "passkey"
+
+[storage]
+data_dir = "./data"
+
+[profiles]
+dir = "./agents"
+
+[runtime]
+max_concurrent_runs = 2
+max_turns = 20
+# Counted from each message and shared with delegated specialists. Time spent waiting
+# for a workspace approval doesn't count, and a waiting run holds no concurrent-run slot.
+# A run that reaches the limit fails with "time limit reached".
+run_timeout_ms = 120000
+# Set OPENAI_API_KEY in the server environment before enabling a catalog model.
+# openai_model = "gpt-4.1-mini"
+# Set DEEPSEEK_API_KEY in the server environment to enable a DeepSeek model.
+# deepseek_model = "deepseek-flash"
+
+[extensions]
+# Omit enabled to use the default tool extensions. An explicit list replaces them.
+# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts"]
+# Add "pipal.web-search" to let Chat search the public web through a compatible model provider.
+# Add "codemode" to enabled to let Sysadmin combine and filter diagnostics.
+# Relative paths are resolved from this configuration file.
+# Add "pipal.project-read" and set coding_root to the directory Code reviewer may inspect.
+# coding_root = "./my-project"
+# For an additional read-only directory, add "pipal.workspace" to enabled and set workspace_root.
+# workspace_root = "./workspace"
+# To grant edits and commands in an isolated Docker project, add "pipal.coding" and "pipal.bash" to enabled.
+# The service account needs Docker engine access, which is root-equivalent on a rootful engine.
+# Docker sets no size limit on the volume. Keep the engine's data root on a dedicated
+# filesystem or quota, apart from data_dir, and monitor its free space.
+# [extensions.project_shell]
+# image = "pipal-project:local"
+# volume = "pipal-project"
+# To load a custom tool, list its name in enabled and in the profile's extensions.
+# [extensions.modules]
+# "example.clock" = "./examples/tools/clock.mjs"

@@ -1,0 +1,11 @@
+home.example.com {
+	header Strict-Transport-Security "max-age=31536000"
+	@pipal path /ai /ai/*
+	handle @pipal {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		respond 404
+	}
+}

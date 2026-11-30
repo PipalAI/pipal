@@ -1,0 +1,36 @@
+[Unit]
+Description=Pipal AI workspace
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=pipal
+Group=pipal
+WorkingDirectory=/opt/pipal
+Environment=NODE_ENV=production
+Environment=NODE_COMPILE_CACHE=/var/cache/pipal
+Environment=PIPAL_CONFIG=/etc/pipal/config.toml
+EnvironmentFile=-/etc/pipal/environment
+ExecStart=/usr/local/bin/node packages/server/src/main.ts
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+StateDirectory=pipal
+StateDirectoryMode=0700
+CacheDirectory=pipal
+CacheDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

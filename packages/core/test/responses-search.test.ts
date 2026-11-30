@@ -1,0 +1,171 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable';
+import { Chat } from '../src/view.ts';
+import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
+import { modelRegistry } from '../src/models.ts';
+
+const modelId = 'gpt-5.5';
+const context = { messages: [
+  { role: 'system' as const, content: '', timestamp: 0, toolsAdded: [
+    { name: 'local_read', description: 'Read a file', parameters: { type: 'object', properties: {} } }
+  ] },
+  { role: 'user' as const, content: 'Search for Pipal', timestamp: 1 }
+] };
+
+let dir: string;
+let registry: ReturnType<typeof modelRegistry>;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pipal-search-'));
+  await writeFile(join(dir, 'chatgpt-auth.json'), JSON.stringify({
+    deviceId: '11111111-2222-3333-4444-555555555555',
+    credential: { type: 'oauth', access: 'test-only', refresh: 'test-only', expires: Date.now() + 3_600_000,
+      pipalModels: [{ id: modelId, name: 'Test' }] }
+  }), { mode: 0o600 });
+  registry = modelRegistry({ hostedSearchEnabled: true, dataDir: dir });
+});
+
+afterEach(async () => {
+  await registry.close();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await rm(dir, { recursive: true, force: true });
+});
+
+function transport(events: unknown[], request: (body: Record<string, unknown>) => void = () => {}) {
+  const intercept: typeof fetch = async (_input, init) => {
+    request(JSON.parse(String(init?.body)));
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
+      headers: { 'content-type': 'text/event-stream' }
+    });
+  };
+  return intercept;
+}
+
+it('merges progress, terminal-only searches and URL citations while preserving local tools', async () => {
+  const secondCall = { type: 'web_search_call', id: 'ws_2', status: 'failed',
+    action: { type: 'find', url: 'https://example.org/', pattern: 'durable' } };
+  const model = registry.models.getModel('openai', modelId)!;
+  const request = vi.fn();
+  const result = await registry.models.completeSimple(model, context, { onPayload: hostedSearchPayload, fetch: transport([
+    // Some progress events identify a slot before the provider supplies a call ID.
+    { type: 'response.web_search_call.in_progress', output_index: 0 },
+    { type: 'response.output_item.done', output_index: 0, item: { type: 'web_search_call', id: 'ws_1',
+      status: 'completed', action: { type: 'search', queries: ['pipal', 'durable'] } } },
+    { type: 'response.output_text.annotation.added', annotation: { type: 'url_citation', url: 'https://example.org/' } },
+    { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [
+      secondCall, { type: 'message', content: [{ type: 'output_text', annotations: [
+        { type: 'url_citation', url: 'https://example.org/', title: 'Example' },
+        { type: 'url_citation', url: 'javascript:alert(1)' }
+      ] }] }
+    ] } }
+  ], request) });
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    tools: [{ type: 'web_search' }, expect.objectContaining({ type: 'function', name: 'local_read' })]
+  }));
+  expect(result).toMatchObject({
+    stopReason: 'stop', content: [],
+    pipal: {
+      version: 1,
+      searches: [
+        { id: 'ws_1', status: 'completed', queries: ['pipal', 'durable'] },
+        { id: 'ws_2', status: 'failed', action: 'find', url: 'https://example.org/', pattern: 'durable' }
+      ],
+      sources: [{ url: 'https://example.org/', title: 'Example' }]
+    }
+  });
+});
+
+it('keeps an unfinished hosted call in the record when the provider stream breaks', async () => {
+  const model = registry.models.getModel('openai', modelId)!;
+  const result = await registry.models.complete(model, context, { onPayload: hostedSearchPayload, fetch: transport([
+    { type: 'response.output_item.added', output_index: 0,
+      item: { type: 'web_search_call', id: 'ws_interrupted', status: 'in_progress' } }
+  ]) });
+  expect(result).toMatchObject({
+    stopReason: 'error', pipal: { version: 1, searches: [{ id: 'ws_interrupted', status: 'running' }] }
+  });
+});
+
+it.each([
+  { id: 'gpt-5.5', supportsSearch: true },
+  { id: 'gpt-6.1-sol-healthcare', supportsSearch: false },
+  { id: 'gpt-5', reasoning: 'minimal' as const, supportsSearch: false }
+])('uses supported tools for API-key requests with $id', async ({ id, reasoning, supportsSearch }) => {
+  await registry.close();
+  vi.stubEnv('OPENAI_API_KEY', 'sk-test-only');
+  registry = modelRegistry({ hostedSearchEnabled: true, dataDir: dir, openaiModel: id });
+  const model = registry.models.getModel('openai', id)!;
+  const request = vi.fn();
+  const result = await registry.models.completeSimple(model, context, { onPayload: hostedSearchPayload, reasoning, maxTokens: 128, fetch: transport([
+    { type: 'response.completed', response: { status: 'completed', output: [] } }
+  ], request) });
+  expect(result.stopReason).toBe('stop');
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    max_output_tokens: 128,
+    tools: [...(supportsSearch ? [{ type: 'web_search' }] : []), expect.objectContaining({ type: 'function', name: 'local_read' })]
+  }));
+});
+
+it('retains the required local function list on an API-key request', async () => {
+  await registry.close();
+  vi.stubEnv('OPENAI_API_KEY', 'sk-test-only');
+  registry = modelRegistry({ hostedSearchEnabled: true, dataDir: dir, openaiModel: modelId });
+  const model = registry.models.getModel('openai', modelId)!;
+  const request = vi.fn();
+  await registry.models.complete(model, context, { onPayload: hostedSearchPayload, toolChoice: 'required', fetch: transport([
+    { type: 'response.completed', response: { status: 'completed', output: [] } }
+  ], request) });
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    tool_choice: 'required', tools: [expect.objectContaining({ type: 'function', name: 'local_read' })]
+  }));
+});
+
+it.each(['web_search', 'web_search_2025_08_26', 'web_search_preview'])(
+  'preserves an existing %s declaration without adding a second search tool', async type => {
+    const model = registry.models.getModel('openai', modelId)!;
+    const tool = { type, search_context_size: 'low' };
+    const request = vi.fn();
+    await registry.models.completeSimple(model, context, {
+      onPayload: payload => hostedSearchPayload({ ...payload as object, tools: [tool] }, model),
+      fetch: transport([{ type: 'response.completed', response: { status: 'completed', output: [] } }], request)
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tools: [tool] }));
+  }
+);
+
+it('keeps hosted search out of Pi compaction requests even in a granted conversation', async () => {
+  const profile = { id: 'research', name: 'Research', instructions: '', extensions: ['pipal.web-search'] };
+  const extension = createHostedSearchExtension(new Map([[profile.id, profile]]));
+  const extensions = createRegistry();
+  extensions.install(extension);
+  const harness = await Harness.open(new MemoryStorage(), {
+    models: registry.models, registry: extensions,
+    settings: { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 1000 } }
+  }, ctx);
+  const request = vi.fn();
+  const item = { id: 'summary', type: 'message', role: 'assistant', status: 'completed' };
+  const answer = { ...item, content: [{ type: 'output_text', text: 'Research summary.', annotations: [] }] };
+  vi.stubGlobal('fetch', transport([
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+    { type: 'response.output_text.delta', output_index: 0, delta: 'Research summary.' },
+    { type: 'response.output_item.done', output_index: 0, item: answer },
+    { type: 'response.completed', response: { id: 'resp_summary', status: 'completed', output: [answer] } }
+  ], request));
+  try {
+    const conv = await harness.root(ctx, {
+      agent: { extensions: [extension], model: { provider: 'openai', modelId } },
+      init: async (tx, id) => { (await tx.doc(Chat, id)).profile = profile.id; }
+    });
+    for (const content of ['Earlier research.', 'Latest question.']) {
+      await conv.submit({ type: 'write', entry: { kind: 'test.history', model: [{ role: 'user', content, timestamp: 1 }] } }, ctx);
+    }
+    await harness.waitForTask(await conv.compact(undefined, ctx), ctx);
+    expect((await conv.context(ctx)).head?.kind).toBe('pi.compaction');
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0].tools ?? []).not.toContainEqual({ type: 'web_search' });
+  } finally { await harness.close(ctx); }
+});

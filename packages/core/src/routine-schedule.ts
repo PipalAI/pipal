@@ -1,0 +1,76 @@
+/// <reference lib="esnext.temporal" />
+import { CronExpressionParser } from 'cron-parser';
+import type { RoutineSchedule } from './contracts.ts';
+import { RuntimeError } from './errors.ts';
+
+function cron(expression: string, timezone: string, now: number) {
+  // Five deterministic, numeric fields. In particular, a fresh parse must never choose a random minute.
+  if (expression.length > 128 || !/^[\d*/,\-]+(?: +[\d*/,\-]+){4}$/.test(expression)) {
+    throw new RuntimeError(400, 'Use five numeric cron fields: minute, hour, day of month, month, day of week.');
+  }
+  return CronExpressionParser.parse(expression, { currentDate: now, tz: timezone });
+}
+
+export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
+  try {
+    // Temporal takes only IANA names. Intl also accepts ICU's legacy IDs, such as BST for Asia/Dhaka.
+    if (/^[+-]/.test(schedule.timezone)) throw new RangeError();
+    new Temporal.ZonedDateTime(0n, schedule.timezone);
+  } catch { throw new RuntimeError(400, 'Choose an IANA timezone such as Asia/Kolkata or UTC.'); }
+  if (schedule.kind === 'once') {
+    let at: number;
+    try {
+      if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?$/.test(schedule.localTime)) throw new RangeError();
+      at = Temporal.PlainDateTime.from(schedule.localTime).toZonedDateTime(schedule.timezone, { disambiguation: 'reject' }).epochMilliseconds;
+    } catch { throw new RuntimeError(400, 'Choose an unambiguous local date and time in this timezone.'); }
+    if (at <= now) throw new RuntimeError(400, 'Choose a time in the future.');
+    return at;
+  }
+  let at = NaN;
+  try { at = cron(schedule.expression, schedule.timezone, now).next().getTime(); }
+  catch (error) { if (error instanceof RuntimeError) throw error; }
+  // The parser can also loop or step back at a half-hour daylight-saving change, as on Lord Howe Island.
+  if (!(at > now)) throw new RuntimeError(400, 'Enter a valid cron expression with a future occurrence.');
+  return at;
+}
+
+/** Coalesce overdue occurrences without iterating through the entire outage. */
+export function dueOccurrence(schedule: RoutineSchedule, due: number, now: number) {
+  if (schedule.kind === 'once') return { scheduledAt: due, nextRunAt: null };
+  let scheduledAt = due;
+  let nextRunAt = NaN;
+  try {
+    const dates = cron(schedule.expression, schedule.timezone, due);
+    nextRunAt = dates.next().getTime();
+    if (nextRunAt <= now) {
+      // The iterator excludes its starting second. Include a match at the beginning of this minute.
+      dates.reset(new Date(Math.floor(now / 1000) * 1000 + 1000));
+      // A reverse search can skip a spring-forward match. Walk forward from its result so
+      // catch-up uses the same sequence as a continuously running routine through a clock change.
+      scheduledAt = Math.max(due, dates.prev().getTime());
+      dates.reset(new Date(scheduledAt));
+      for (nextRunAt = dates.next().getTime(); nextRunAt <= now && nextRunAt > scheduledAt; nextRunAt = dates.next().getTime()) {
+        scheduledAt = nextRunAt;
+      }
+    }
+  } catch { /* Checked below. */ }
+  // As in nextOccurrence(), a half-hour daylight-saving change can defeat the parser.
+  if (!(scheduledAt <= now && nextRunAt > now)) throw new RuntimeError(400, 'Pipal could not calculate the run times of this schedule.');
+  return { scheduledAt, nextRunAt };
+}
+
+/**
+ * Pi's sleeps end on the wall clock, but Node's timers count monotonic time, which stops while the machine sleeps.
+ * Check the wall clock at least once a minute, so work that came due during a suspend runs soon after it.
+ */
+export function wallClockTimer(callback: () => void, delayMs: number, { background }: { readonly background: boolean }) {
+  const due = Date.now() + delayMs;
+  let timer: ReturnType<typeof setTimeout>;
+  const arm = (left: number) => {
+    const wait = Math.max(0, Math.min(left, 60_000));
+    timer = setTimeout(() => left > wait && Date.now() < due ? arm(left - wait) : callback(), wait);
+    if (background) timer.unref();
+  };
+  arm(delayMs);
+  return () => clearTimeout(timer);
+}

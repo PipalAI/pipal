@@ -1,0 +1,258 @@
+# Running Pipal
+
+From the repository root, run `pnpm build` followed by `pnpm start`. Open the `url` printed by the server (default `http://127.0.0.1:8080/`). At first startup Pipal generates a 256-bit access token in `data/access-token`. Read it locally and paste it into the sign-in field. The startup log gives the file path. Treat the token as a password.
+
+The web build writes Brotli and gzip sidecar files for JavaScript, CSS and HTML assets of at least 1 KiB. The server negotiates precompressed files when available. Hashed assets are cached as immutable, and other static files use `no-cache`. API and event stream responses are unchanged.
+
+## Startup cache
+
+On supported POSIX hosts other than macOS, `pnpm start` and the local development watcher enable Node’s compile cache in `~/.cache/pipal-node` before loading the server. Pipal checks the directory ancestry and requires the cache and version directories to have mode `0700` and belong to the effective user. Existing files in each version directory must be singly linked regular files owned by the effective user, with group and other write permissions disabled. Pipal starts without the automatic cache if these checks fail or the path is unavailable.
+
+macOS skips the automatic cache because directory modes alone cannot establish write access when extended ACLs are present. On any host, set `NODE_COMPILE_CACHE` to an operator-provisioned directory to let Node use it directly. Set `NODE_DISABLE_COMPILE_CACHE=1` to disable caching. You can delete the cache while the server is stopped.
+
+`node packages/server/src/main.ts` starts the server directly and uses Node’s normal environment settings. The packaged systemd unit supplies its own cache directory. [Linux deployment](deployment.md)
+
+## Sign in with a passkey
+
+Enable passkey mode in `config.toml`:
+
+```toml
+[server]
+auth = "passkey"
+origin = "http://localhost:8080"
+```
+
+Set `origin` to the HTTPS origin for remote access, such as `https://home.example.com`. Local HTTP requires the `localhost` hostname. Keep the hostname stable because it determines where your passkeys can be used. The access token is accepted only with `server.auth = "token"`, the default mode.
+
+1. Start Pipal and open the workspace URL. Read the setup code from `data/passkeys/setup-code` on the host. The startup log prints the file path. The code expires ten minutes after startup and enrolls one passkey. Restart to generate a fresh setup code if it expired before enrollment.
+2. Enter the code, name the passkey, and approve creation in your browser or password manager. Each sign-in requires user verification by the authenticator, such as a fingerprint or PIN.
+3. Open **Settings → Passkeys** and add a backup using a separate password manager or security key. Adding or removing a passkey requires a fresh check with an enrolled key. Pipal prevents removal of the last passkey. Removing a key ends any sessions created with it.
+
+To recover when you lose access to every passkey, stop Pipal and start it once with `PIPAL_PASSKEY_RECOVERY=1 pnpm start`. Open the workspace URL in a signed-out browser and choose **Recover with a code**. Read `data/passkeys/recovery-code` on the host and use it within ten minutes to enroll a new key. Successful recovery ends all existing sessions. Remove lost keys in Settings, then start Pipal normally without the recovery setting. [Recovery under systemd](deployment.md#enable-https-and-sign-in)
+
+Keep `data/passkeys/` private and back it up with the data directory. Credentials and their public keys live in `data/passkeys/auth.sqlite`. Browser sessions expire after 12 hours or on restart. To move to a different hostname, stop Pipal, move `data/passkeys/` to a private backup location, update `server.origin` and start Pipal to enroll a new key for that hostname.
+
+## Connect ChatGPT
+
+1. Unlock your Pipal workspace. Open **Settings** in the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Start sign-in and follow the link to OpenAI.
+2. Choose your ChatGPT account and workspace and review the request to use your plan. OpenAI handles authentication and consent.
+3. If the new tab says **Authentication successful**, return to Pipal. If it says **This site can’t be reached**, copy the entire address from the address bar. In the original Pipal tab, paste it into **Return link**. Pipal finishes sign-in automatically. The link contains a one-time code for that workspace. If the attempt has expired, start again and use the new link.
+4. Once Pipal shows **Connected**, the bundled profiles in a new chat use the connected model automatically. In an existing conversation, select it in the composer. Usage is subject to the account’s plan limits and workspace policy. [ChatGPT usage settings](https://chatgpt.com/settings/usage)
+
+The model picker includes the visible chat models that your ChatGPT account and the installed [Pi](https://github.com/earendil-works/pi) catalog both support. [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+
+[Pi AI](https://github.com/earendil-works/pi/tree/fb0fe823539f6d04850f6e34748c01f01f212e1f/packages/ai)’s OpenAI provider runs the browser authorization flow on the Pipal host and refreshes the saved credential as needed. For a browser on that machine, OpenAI redirects to Pi’s temporary listener at `http://127.0.0.1:1455/auth/callback`. If another application already owns port 1455, finish its login or release the port and retry. [Pi AI OAuth providers](https://github.com/earendil-works/pi/blob/fb0fe823539f6d04850f6e34748c01f01f212e1f/packages/ai/README.md#oauth-providers)
+
+To remove the host’s saved credential, open the ChatGPT connection and choose **Disconnect from Pipal**. To revoke the grant at OpenAI, remove Pipal from the login connections in your ChatGPT settings.
+
+Pipal sign-in controls access to your workspace. Connecting ChatGPT authorizes model requests for this single-user server. Anyone with workspace access can use the connected account’s allowance. OpenAI handles eligibility and lets you review or revoke Pipal’s access in ChatGPT settings. [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)
+
+## Configuration
+
+Copy `config.example.toml` to `config.toml` to override the defaults. Set `PIPAL_CONFIG` to select a different file. Relative paths resolve from the configuration directory. An explicitly selected missing configuration file is an error. Restart to apply changes.
+
+Profile frontmatter accepts `extensions` for required tools and `optional_extensions` for tools granted only when enabled by the host. An explicit `extensions.enabled` list replaces the defaults.
+
+Developer and Code reviewer use `pipal.workspace` when it is enabled with a dedicated `extensions.workspace_root`. Any profile granted this extension can list a directory, search recursively for case-sensitive literal text, and read individual UTF-8 files up to 16 KiB. Listing and search skip dotfiles, dot directories and any file the reader rejects, such as one over 16 KiB or a binary file. They report when a scan or its results were truncated. Supply a narrower relative directory to focus the scan.
+
+Sysadmin's `top_processes` ranks up to ten visible processes by resident memory or CPU on macOS, Linux, and Windows. `system_overview` reports physical memory, CPU count, uptime, and root volume capacity. `service_status` looks up a named launchd job on macOS or a systemd unit on Linux. `listening_port` checks one local TCP port and reports the process owners visible to the server account. It uses `lsof` on macOS, `ss` on Linux, and PowerShell on Windows. Use `service_logs` with a systemd unit on Linux or an executable name for the last five minutes of unified logs on macOS. Log results enter the model context and chat history.
+
+Add `"codemode"` alongside `"pipal.system-diagnostics"` in `extensions.enabled` to let Sysadmin combine diagnostics and filter results in sandboxed JavaScript. With the other default extensions enabled, use:
+
+```toml
+[extensions]
+enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "codemode"]
+```
+
+Restart, choose Sysadmin with a tool-capable model, and ask for overall memory and the three processes using the most RAM. The direct diagnostics tools are also available. Existing conversations pick up their current profile grants on the next message. Remove `"codemode"` and restart to turn it off. The bundled Sysadmin profile is the only profile that requests it. Pi exposes approval-gated project actions and delegation only as direct model calls.
+
+For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. A profile selects it by setting `provider: openai` and `model` to the catalog ID. Keep secrets out of profiles and TOML.
+
+Provider-hosted web search is off by default. To enable it, add `"pipal.web-search"` to `extensions.enabled`. The bundled Chat profile requests this grant. To allow a custom profile to search, include it in that profile’s `optional_extensions`. The provider receives the search queries. Compaction runs without this grant.
+
+To use DeepSeek, set `deepseek_model = "deepseek-flash"` under `[runtime]` and supply `DEEPSEEK_API_KEY` in the host process environment. After restarting, select DeepSeek in the composer or set `provider: deepseek` and `model: deepseek-flash` in a profile. This configuration works alongside ChatGPT sign-in or an OpenAI API-key model. DeepSeek Flash supports hosted web search through Pi’s Chat Completions adapter. Pipal also accepts `deepseek-v4-pro` for chat, with hosted search disabled on that model. [DeepSeek web tools](https://api-docs.deepseek.com/guides/web_tools/)
+
+The server listens on IPv4 or IPv6 loopback. For a public HTTPS URL, use a reverse proxy and set `server.origin` to the exact HTTPS origin. Run `pnpm build --base=/ai/` to mount the UI and API under `/ai/`, and have the proxy preserve that path. Forwarded identity and protocol headers have no role in application authentication. [Linux deployment with Caddy and systemd](deployment.md)
+
+For access over a tailnet, keep the loopback listener, restrict access through your tailnet policy and run Tailscale Serve on the same host. For the default port and a root build, the proxy target is `tailscale serve --bg http://127.0.0.1:8080`. Set `server.origin` to the exact HTTPS origin from Serve and restart Pipal before signing in there. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+### Automatic delegation
+
+The bundled Chat profile lets a tool-capable model choose Sysadmin, Developer, or Code reviewer based on the request. A profile's `delegates` list names the specialists it can call, and its Markdown instructions tell the model when to call them. Pipal enables `pipal.delegate` by default. If you set `extensions.enabled` explicitly, include `"pipal.delegate"` to keep delegation available. Live host measurements through Sysadmin also require `"pipal.system-diagnostics"`.
+
+Restart after editing the configuration or profiles. On its next accepted message, a saved conversation adopts its profile’s current instructions and enabled tool grants while keeping its selected model, thinking level, and turn limit. A retired profile keeps its saved instructions and loses its tool grants. Reapplying a profile also resets the model, thinking level, and turn limit to its defaults. [Customize a profile](customization.md#extend-what-the-model-can-do)
+
+Each specialist receives a self-contained assignment and uses its own instructions and tool grants. It runs with its configured model. Specialists that omit `provider` and `model` inherit the parent’s selected model. Top-level chats using those profiles choose the first connected ChatGPT model, then a configured OpenAI or DeepSeek API-key model, and finally Local echo. Delegation runs one level deep, within the parent's deadline, and returns one answer per call. Time that either conversation spends waiting for a workspace approval extends that deadline. When the deadline ends the run, the chat and the specialist it stopped both report a failure with the error `time limit reached`, while **Stop** reports a stopped run.
+
+## Web artifacts
+
+Chat and Developer can publish a self-contained HTML document up to 64 KiB. Ask for a widget or interactive demo using a tool-capable model. Select **Open preview** to run its inline JavaScript and CSS in a sandboxed iframe with an opaque origin. **Download HTML** saves the original source under the artifact's title, with an ASCII fallback name for browsers that need one. Asking for a revision publishes a new version with a reference to the previous artifact.
+
+The preview has no storage (localStorage, sessionStorage, IndexedDB, cookies) and no navigation or popups, and its Content Security Policy blocks fetch, XHR, WebSocket, beacons and external subresources. Inline scripts and styles, eval, WebAssembly, forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work. The policy cannot stop WebRTC, so a preview's scripts can still open STUN or TURN connections to any host. Such a connection can carry data from the artifact, or text typed into the preview, and reveals the browser's IP address to that host.
+
+A delegated specialist's artifacts appear with its result in the parent conversation. Every conversation in that delegation tree, the top-level chat and the specialists it delegated to, can read and revise them. Other conversations get not found.
+
+Add `"pipal.web-artifacts"` if you maintain an explicit `extensions.enabled` list. It is on by default for local and remote origins. Saved Chat and Developer conversations gain the tools on their next message after restart. Published versions are entries in `durable.sqlite` and are included in a quiesced backup.
+
+## Project tools and shells
+
+Project files are opt-in. Enable `pipal.project-read` and set `extensions.coding_root` to the project you want Code reviewer to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. Code reviewer reads this host directory, never Developer's Docker project, so Developer includes the relevant diff, surrounding code, and behavior to verify when it delegates a review.
+
+To give Developer `read`, `edit`, `write`, and `bash`, enable `pipal.coding` and `pipal.bash` with the Docker settings below. Use a trusted Linux image already available on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the project's build tools. Prepare an existing plain local Docker volume with the project files and write permissions for UID and GID 1000.
+
+```toml
+[extensions]
+enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+
+[extensions.project_shell]
+image = "pipal-project:local"
+volume = "pipal-project"
+```
+
+Pipal runs the `docker` CLI as its service account, with the server's environment, so a variable such as `DOCKER_HOST` selects the engine. The account needs access to that engine, and on a rootful engine that access is equivalent to root: Pipal and every in-process host module could start a privileged container that controls the host. Use rootless Docker for the service account, or a dedicated engine or VM that holds only the project. [Docker rootless mode](https://docs.docker.com/engine/security/rootless/) · [Docker daemon attack surface](https://docs.docker.com/engine/security/#docker-daemon-attack-surface)
+
+Restart the server and use a Developer chat with a tool-capable model. At startup Pipal checks the engine, the volume, and the image. The first project call then removes project containers that an earlier Pipal process left behind. If any of them is unavailable or unsuitable, Pipal starts without the project tools and their YOLO control, and logs a warning that names the cause, such as `Disabled pipal.coding and pipal.bash until Pipal restarts: …`. Fix the cause and restart. Pipal also pins the image and the volume at startup, so restart after rebuilding the image or recreating the volume. Until then, calls keep using the old image, and they fail with a request to restart once that image is removed or the volume is recreated.
+
+The configuration loader warns and leaves the tools disabled when `pipal.coding` or `pipal.bash` is enabled without `[extensions.project_shell]`, and warns when that table is set but neither tool is enabled. Pipal no longer runs shells on the host: `pipal.powershell` is ignored with a warning, and `pipal.bash` now names the Docker shell, which Sysadmin does not get.
+
+Each file operation or command runs in a fresh container labeled `pipal.project=<volume>`, with a read-only root filesystem, no network, the project volume mounted at `/workspace`, at most 2 CPUs or the engine's CPU count if lower, 1 GiB of memory, 128 processes, and a 256 MiB `/tmp`. Calls for the project run one at a time across all conversations, in the order they arrive. A queued call waits for its turn, and **Stop** cancels it.
+
+Docker's local volume driver sets no size limit, so files that the project's commands write, such as dependencies, build output, or a runaway log, can grow until they fill the filesystem that holds the engine's data root. That is `/var/lib/docker` by default, or `~/.local/share/docker` for rootless Docker, and it is often the same disk as Pipal's data directory. On a full disk SQLite cannot commit, and a failed commit makes Pipal exit with a failure status. The supplied systemd unit restarts it. Free disk space before retrying. Set the engine's `data-root` to a dedicated filesystem, or give it a filesystem quota, and monitor its free space, for example with `df -h` and `docker system df -v`. [Docker daemon configuration](https://docs.docker.com/engine/daemon/)
+
+`read` returns text, up to 2,000 lines or 50 KiB per call with a note on how to continue with `offset`, or a supported image. An offset past the end of the file is an error. `edit` and `write` change UTF-8 text. All three accept files up to 512 KiB and refuse paths inside `.git`, symbolic links, and files with several hard links. Bash also handles larger files and the project's normal build commands. A `working_dir` must already exist in the project, or the call fails with “No such project directory” and creates nothing. Errors from Docker or the file tools include the engine's or the container's message.
+
+Edits, writes, and Bash calls wait for approval by default, while `read` never does. Review the proposed arguments in the transcript and choose **Approve** or **Deny**. Invisible and direction-changing characters in the arguments, such as bidirectional controls, zero-width characters, and non-ASCII spaces, appear as `\uXXXX` escapes, and the card warns when it shows any. A delegated specialist's request also appears in the parent chat, and the specialist's transcript row reads “waiting for approval”. A decision applies only to the request on the card you used. If the call has asked again since, for example after you approved a request made under an earlier project, Pipal refuses the decision with “This workspace request changed. Review the current request.” and the transcript shows the current request.
+
+A request waits until you decide or stop the run. The wait doesn't count toward `runtime.run_timeout_ms`, for the chat or its specialist, and a waiting run doesn't hold a `runtime.max_concurrent_runs` slot. **Stop** cancels a waiting request at once. A request made under an earlier project, for example before a restart with a rebuilt image or a recreated volume, or by a profile that has since lost the grant, stays visible with a note that it's out of date. Deny fails the call. Approve never runs it in the current project without a fresh approval: the call asks again for the current project, or fails if its profile no longer has the grant.
+
+Under **Runtime → Workspace approvals**, choose **YOLO in this chat** to approve these actions automatically in the configured project, and the composer shows a **YOLO** badge while it applies. The setting applies to eligible specialists delegated by that chat. Changing to a different profile or a different project, which includes a rebuilt image or a recreated volume, requires a fresh opt-in.
+
+The project shell streams combined stdout and stderr into the transcript and reports the exit code. The chat retains the last 50 KiB or 2,000 lines, whichever limit is reached first. Commands default to a 60-second timeout, up to 3,600 seconds, within the run deadline. Pipal detects a timeout from the elapsed time, so a command that exits with code 124 on its own reports that exit code. **Stop** interrupts the command and keeps its recorded output. Pi reports an interrupted command after a server restart, with any retained output.
+
+## Custom tool extensions
+
+A host extension adds tools that a model can call. Use the [UTC clock module](../examples/tools/clock.mjs) as a starting point. Its default export has a stable `name` and a `tools` array. Each tool supplies a name, description, JSON Schema `parameters`, and an async `execute(args, api, context)` function. Pi validates model arguments against the schema before calling the function. Return `{ output: [{ type: 'text', text: 'your result' }] }` for a text result. A module that stores data can default-export a function that receives its own directory under the data directory. [Give a host tool its own database](customization.md#give-a-host-tool-its-own-database)
+
+1. Register the local module in your TOML file and include it in the host's enabled list. An explicit list replaces the defaults, so the following configuration lists them too.
+
+   ```toml
+   [extensions]
+   enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "example.clock"]
+
+   [extensions.modules]
+   "example.clock" = "./examples/tools/clock.mjs"
+   ```
+
+2. Add `example.clock` to the `extensions` list in a profile's YAML frontmatter, for example `extensions: [example.clock]`.
+3. Restart Pipal and use a new or existing conversation with that profile. Select a tool-capable model and ask for the current UTC time.
+
+The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. Removing the tool from a profile's grants takes effect on restart, including when a saved tool call resumes. To disable a module host-wide, remove it from profile grants and from `extensions.enabled`.
+
+## Routines
+
+A routine sends a named text prompt to an existing top-level conversation. For example, post the following definition to `/api/v1/conversations/:id/routines` to run a weekday report at 9 AM in Kolkata.
+
+```json
+{
+  "name": "Morning system report",
+  "prompt": "Summarize disk and memory usage.",
+  "schedule": { "kind": "cron", "expression": "0 9 * * 1-5", "timezone": "Asia/Kolkata" }
+}
+```
+
+For a one-off, use a schedule such as `{"kind":"once","localTime":"2027-06-04T09:00","timezone":"Europe/London"}`. The local time must be in the future and identify one instant in the named timezone. The preview rejects a missing or repeated one-off time during a daylight-saving change. Cron schedules use five numeric fields in minute, hour, day-of-month, month, day-of-week order. They support wildcards, lists, ranges and steps. The timezone must be an IANA name such as `Asia/Kolkata` or `UTC`. An ID outside the IANA database, such as `BST`, gets HTTP 400. Calendar calculations use the routine's timezone on the server. A name takes 1–160 characters and a prompt up to 32,768. An expression or timezone takes up to 128. A chat holds up to 50 routines.
+
+Pi Durable wakes a background task when a routine is due. The host checks the wall clock at least once a minute, so a prompt that came due while the host machine slept runs soon after it wakes. If the host was offline or the chat was busy for several occurrences, it sends the most recent due prompt once. A routine that comes due while its chat runs waits for that run to end. One that finds the host at its concurrent-run limit tries again every 5 seconds. A run that waits for a workspace approval keeps its chat busy until the decision. A dispatched prompt has the same profile, model, tool grants, workspace approval gate and deadline as a manual message. **Stop** applies to the current reply. Pause or delete a routine to cancel future occurrences. Archiving pauses all active routines in that chat. A restored chat needs an explicit resume. A paused one-off whose time has passed cannot resume, so edit its time instead.
+
+The response gives the routine's `revision`, `state`, `nextRunAt` in Unix milliseconds, and `lastRun`. A one-off becomes `finished` when dispatched or when admission fails permanently. Its last run reports `running`, `waiting`, `completed`, `stopped`, or `failed`, with a transcript message ID when available. `waiting` means that the run waits for a workspace approval, in the chat or in a specialist it delegated to. Pipal reads it from the chat's live state each time it lists the routine, so it returns to `running` after the decision. **Stop** reports `stopped`. A run that reaches its time limit reports `failed` with the reason `time limit reached`, as the chat's status does. Otherwise `reason` holds Pi's code for a run that ended without an answer, such as `model_error`, or a sentence for an occurrence that Pipal could not send. Near a half-hour daylight-saving change, such as Lord Howe Island's, the server can fail to calculate an occurrence. That occurrence then fails, and the routine moves on to its next occurrence, or pauses when Pipal cannot calculate that either. The transcript keeps each scheduled prompt's routine name even after a rename or deletion.
+
+`revision` is 1 when the routine is created. It increases when the routine is replaced, paused, or resumed, and when the scheduler finishes it or pauses it after an error, but not when only `nextRunAt` or `lastRun` changes. To replace a routine only if nothing changed it since you read it, send that `revision` with the PUT. If the routine's revision differs, the request gets HTTP 409 with `code: "routine_revision_conflict"` and a human-readable `error` message. A PUT without `revision` replaces the current definition. The bundled editor sends the revision it loaded, and on a revision conflict it keeps your changes and offers to reload the routine.
+
+## HTTP interface
+
+`GET /healthz` returns `{"ok":true}`. The following routes use the prefix `/api/v1`. When the build uses a base like `/ai/`, prepend `/ai` to both paths. Send the exact configured `Origin` on every mutation. JSON payloads require `Content-Type: application/json`.
+
+| Method | Route | Request or response |
+| --- | --- | --- |
+| GET | `/access` | Public sign-in mode and passkey setup or recovery availability |
+| POST | `/session` | Exchange `{token}` for a session cookie in token mode |
+| POST | `/session/passkey/options`, `/session/passkey/verify` | Begin sign-in with `{}` and verify a WebAuthn assertion in passkey mode |
+| POST | `/session/passkey/enroll/options`, `/session/passkey/enroll/verify` | Begin setup or recovery with `{code,name}` and verify the new passkey |
+| DELETE | `/session` | End the current session |
+| GET | `/passkeys` | List enrolled key IDs and names for the current session |
+| POST | `/passkeys/change/options`, `/passkeys/change/verify` | Request a fresh assertion for addition with `{name}` or removal with `{remove}`. Verification completes removal or returns registration options |
+| POST | `/passkeys/add/verify` | Complete passkey addition for the current session |
+| GET | `/providers/openai/status` | Provider connection and pending sign-in state for the current session |
+| POST | `/providers/openai/login` | Start sign-in with `{}`. Poll status for the authorization link |
+| POST | `/providers/openai/login/:id/callback` | Submit `{callback}` with the complete redirect URL for a pending sign-in |
+| DELETE | `/providers/openai/login/:id` | Cancel the current session’s pending sign-in |
+| DELETE | `/providers/openai/connection` | Remove the saved ChatGPT connection |
+| GET | `/models`, `/profiles` | Model and profile metadata. Each model lists `supportsImages` and its supported `thinkingLevels`. A profile carries `workspace: true` when it can use the isolated project, directly or through a specialist |
+| POST | `/uploads` | Upload original bytes with their `Content-Type` and a percent-encoded `X-Filename`. Returns HTTP 201 with `id`, `name`, `mimeType`, and byte `size` |
+| GET | `/uploads/:id` | Open an original image or PDF with a signed-in session |
+| GET | `/conversations` | Top-level conversation summaries, including archived conversations. A summary carries `yolo: true` while the chat's YOLO grant matches the configured project |
+| GET | `/conversations/search?q=<terms>&archived=false` | Search titles and saved messages in top-level conversations. Returns `{results}` with a conversation ID, title and optional matching excerpt (`snippet`) per result. The query accepts 1–256 characters. Set `archived=true` to search the archive |
+| POST | `/conversations` | Accepts optional `title`, `model`, `profile`, `thinkingLevel`, `yolo` and UUID `requestId`. Retrying the same ID and settings returns the original conversation’s current snapshot. Conflicting reuse returns HTTP 409. `yolo: true` requires a profile with `workspace: true`. |
+| GET | `/conversations/awaiting-approval` | Summaries of top-level chats with a pending workspace decision, including requests from their specialists. |
+| GET | `/conversations/:id` | Authoritative recent history and current live view |
+| GET | `/routines` | List routines grouped by owning chat, including paused and finished routines in archived chats |
+| POST | `/routines/preview` | Preview a schedule object. Returns `{nextRunAt}`, or HTTP 400 with the reason for an invalid or past schedule |
+| GET, POST | `/conversations/:id/routines` | List routines or create one with `{name,prompt,schedule,id?}`. Creation returns HTTP 201 and the routine. Supply a stable UUID to retry creation. An identical retry returns the same routine, whatever the UUID's letter case. Reusing an ID for a different routine, an archived chat, a delegated child, or a chat with 50 routines returns HTTP 409. A delegated child lists no routines |
+| PUT | `/conversations/:id/routines/:routine` | Replace the name, prompt and schedule with `{name,prompt,schedule,revision?}`. A `revision` other than the routine's current one returns HTTP 409 with `code: "routine_revision_conflict"` and a human-readable `error` message. A `revision` that is not a positive integer returns HTTP 400. An unknown routine returns HTTP 404, as it does for PATCH and DELETE |
+| PATCH | `/conversations/:id/routines/:routine` | Pause or resume with `{paused:true}` or `{paused:false}`. Resuming in an archived chat, or resuming a one-off whose time has passed, returns HTTP 409 |
+| DELETE | `/conversations/:id/routines/:routine` | Remove the definition and its future schedule. Returns `{ok:true}` |
+| GET | `/conversations/:id/session-info` | Conversation ID, SQLite file, message and tool counts, durations, per-model usage, cost and estimated cache re-billing. Chats with delegated work also return `specialists` with their combined `count`, `tokens` and `cost`. |
+| PATCH | `/conversations/:id` | Update `title`, `archived`, `model`, `profile`, `thinkingLevel` or `yolo`. Returns a snapshot. Switching to another profile turns YOLO off, and `yolo: true` follows the same rule as creation |
+| GET | `/conversations/:id/history?before=<cursor>` | Page older entries with the cursor from the snapshot or previous page |
+| GET | `/conversations/:id/artifacts/:artifactId/preview` | Artifact HTML under the preview policy, for a same-origin iframe request. Other signed-in requests get HTTP 403. An artifact outside the conversation's delegation tree gets HTTP 404 |
+| GET | `/conversations/:id/artifacts/:artifactId/download` | Original artifact source as a `text/plain` attachment with an `.html` name from its title, in an RFC 5987 `filename*` with an ASCII `filename` fallback. The same HTTP 404 rule applies |
+| POST | `/conversations/:id/messages` | Submit `{text,requestId,attachmentIds?,textFiles?}`. Text may be empty when attachments or text files are present. Returns HTTP 202 and a durable receipt |
+| POST | `/conversations/:id/workspace-approvals/:task` | Approve or deny a waiting workspace action with `{allow,park}`. Use `approval.taskId` from `liveTools` as `:task`, in the conversation whose snapshot lists it, and `approval.park` as `park`. Returns `{ok:true}`. A body without a non-negative integer `park` returns HTTP 400, so a client that sent only `{allow}` must now send `{allow,park}`. A malformed task ID returns 404, and a task that is not waiting for a decision in that conversation returns 409, “This workspace action is no longer awaiting approval.” A task that now waits on a different park returns 409, “This workspace request changed. Review the current request.” |
+| POST | `/conversations/:id/stop` | Pass the running snapshot’s `?runId=<id>` to cancel that run and its specialist. A delayed request for an earlier run has no effect. Omitting the ID cancels the active conversation as before. A user stop yields `stopped`. A deadline yields `failed` with `time limit reached`. |
+| GET | `/conversations/:id/events` | Same-origin authenticated SSE |
+
+Chat search returns up to 50 conversations. Title substring matches come first, followed by conversations ranked on their best matching message. After a host restart, the first search of recent or archived chats indexes their saved messages in memory using SQLite FTS5. Subsequent searches pick up new entries. Search includes user and assistant text and attached text files. Model-only PDF inputs, tool outputs and specialist transcripts are outside its scope.
+
+An active `delegate` call and its recorded tool result expose `delegation.conversationId` and `delegation.profile` in the snapshot. Use that child ID with the snapshot, events or history route to follow the specialist. Sending input, patching, stopping or changing routines on the child directly returns HTTP 409. Stop the owning chat to cancel its active specialist. A recorded `delegate` result also lists the artifacts that the specialist published in `delegation.artifacts`, with the same fields as a message's `artifact`.
+
+A workspace call waiting for a decision appears in `liveTools` with `status: "sleeping"` and an `approval` object. Its `taskId` is the Pi task ID of the waiting call, and `arguments` is the call's arguments as indented JSON with invisible and direction-changing characters written as `\uXXXX` escapes. `hiddenCharacters: true` means that something was escaped, and `stale: true` marks a request made under an earlier project or grant. `park` is the sequence number of the park that the call sleeps on, which grows each time the same call asks again. A legacy request that sleeps on an unnumbered key has `park: 0`. Send it back with the decision, so the route decides only the request that the user saw. A specialist's request appears in the specialist's own snapshot and in the parent's, where the sleeping `delegate` slot lists it in `delegation.approvals` as `{name, approval}`, with the specialist's tool name and the same `park`. The parent's stream sends a new snapshot when those requests change, so a client can show them without following the specialist. Post the decision to the specialist's conversation, `delegation.conversationId`. Unlike input, patches and stops, approvals work on a delegated child's ID.
+
+Model and thinking settings are durable per conversation and can change between runs. Use a level from the selected model’s `thinkingLevels`, or send JSON `null` for Auto. Switching models keeps a compatible level and resets an unsupported one to Auto. An explicitly requested unsupported level returns HTTP 400. Requests to change runtime settings during a run return HTTP 409.
+
+The snapshot’s `contextWindow` describes the selected model’s capacity and the tokens in the current committed context. Pi’s latest applicable response supplies the token count. New messages after that response and context changes such as compaction can require an estimate.
+
+Session info covers the conversation’s recorded history, including entries outside the current context. The `tokens`, `models` and `cost` fields describe this chat. For a chat with specialists, the browser shows their usage separately and includes it in the displayed total. Input includes fresh tokens, cache reads and cache writes. The model breakdown lists these separately. Cost uses the provider’s reported cost when available and Pi’s pricing estimate otherwise. The estimated cache re-billed amount is part of that cost. Model and tool times sum recorded message durations. A missing duration makes that role’s time unavailable.
+
+Generate a unique request ID for each new message, such as a UUID. Each entry in `textFiles` has a `name` and a `text` string. The prompt and formatted text files share the message limit. Reuse the same ID, text, ordered text files, and ordered attachment IDs when retrying. Conflicting reuse or a busy conversation returns 409. Concurrent-run exhaustion returns 429. HTTP errors carry `{error}`. JSON requests allow 128 KiB, with up to 32,768 characters of message text. Raw upload requests allow 10 MiB. A message can reference up to four originals totaling 20 MiB. The host checks the file signature against its declared type and accepts PNG, JPEG, GIF, WebP, and PDF. Images are limited to 32 megapixels and may be resized for the model.
+
+PDF processing runs locally. Pipal extracts text in page order and, for image-capable models, renders each page at 1,536 pixels on its longer edge. Each PDF is limited to 12 pages and 32,768 selectable characters. Rendered images allow 3 MiB of encoded data per page and 6 MiB per PDF. A message can carry up to 12 MiB of prepared attachment content. Oversize or password-protected documents produce an error before model submission. For a scan with no selectable text, choose an image-capable model. The transcript records the PDF mode used for the turn. The original is retained in the private `uploads/` directory, including when a subsequent message submission fails.
+
+On every SSE connection the server sends a `snapshot` event containing `{version:1,snapshot}`. By default, each later event replaces the displayed window. With `?compact=1`, an unchanged committed window produces an `update` event with the same envelope and all snapshot fields except `messages`. Reuse the messages from the latest full snapshot on this connection.
+
+With `?delta=1`, subsequent changes send a `delta` event containing `{version:1,revision,edits}`. Delta mode takes precedence if both flags are set. Each revision advances by one from the full snapshot at revision zero. The edits apply in order to the previous public JSON snapshot. A revision is sent only when the snapshot changes.
+
+| Edit | Effect |
+| --- | --- |
+| `["set",path,value]` | Set an object property or replace an existing array element |
+| `["delete",path]` | Remove an object property |
+| `["slice",path,start,end,tail]` | Keep the range from `start` (inclusive) to `end` (exclusive), then concatenate `tail` of the same type. Strings use UTF-16 code units. Arrays use element indices |
+
+A path is an array of object keys and array indices from the snapshot root. Apply a delta only to the same connection's replica with the expected revision. On invalid data or `resync` with `{version:1}`, discard the replica and open a new connection for a full snapshot. Revisions are local to a connection.
+
+The upstream watch captures the initial view and subsequent changes together. The adapter coalesces updates for slow consumers. Every 15 seconds a delta stream sends a `ping` event with `{}` as its data. Other streams send a heartbeat comment. Partial text, live tools and live searches (`liveSearches`) are transient fields, while `messages` contains committed entries. A disconnected client can open a new stream for a fresh snapshot. The server closes the stream after sending `resync`. Disconnecting leaves the run active. Identity SSE avoids mixing attacker-influenced text and private chat in a compression window.
+
+## Trust boundary
+
+Run Pipal under a dedicated unprivileged user with private local storage. On Unix, an existing data directory must have owner-only permissions (0700). Keep the token file, passkey store, and setup or recovery codes owner-only. Session cookies expire after 12 hours, are host-only, HttpOnly and SameSite=Strict, and carry Secure on the configured HTTPS origin. The host retains up to 32 sessions in memory. Signing out revokes a session. A process restart requires signing in again. To rotate the token in token mode, stop the server, move the old token to a private location, then start Pipal to generate a fresh token.
+
+A signed-in session has the full privileges of this single-user UI. An in-process extension runs with the OS privileges of the service user. With the Docker project tools enabled, those privileges include the service user's access to the Docker engine, which is root-equivalent on a rootful engine, as [Project tools and shells](#project-tools-and-shells) describes. Enable only trusted extensions at startup and give profiles the minimum grants they need. Configure `pipal.workspace` with a dedicated, operator-controlled directory of shareable text files. Keep secret files out of that directory and prevent untrusted local users from changing its layout. The reader rejects traversal, dotfiles and symlink escapes but canonical path checks depend on trusted parent directories.
+
+The store contains conversations and tool outputs in plaintext. Protect filesystem access and backups. Remote model providers receive the context submitted to their models. The local echo can exercise the UI and runtime without a network model call.
+
+When introducing a connector that can write to an external service, account for web and document content in the conversation that requests the write. A specialist can receive that content through its parent’s assignment. The connector design should carry this provenance across delegation and restart, and enforce its write policy when the tool executes.
+
+## Quiesced backup and restore
+
+Use a clean shutdown and copy the entire data directory, including SQLite sidecars, the workspace token or passkey store, and the ChatGPT connection. Protect backups with the same permissions as the live store. A connected backup contains refresh credentials. A restored older copy may require a new ChatGPT sign-in if the provider has rotated the refresh token. The restore procedure uses a new private directory and preserves the original. [Backup and restore instructions](backup.md)
+
+Pipal takes an exclusive SQLite transaction in a separate `owner.sqlite` file before opening the durable store. The OS releases the lock on process exit. Keep the file in place while Pipal runs and use a local filesystem with SQLite-compatible locking. The host test opens a quiesced copy independently and verifies conversation content, settings, the submission receipt and token. Run `pnpm exec vitest run packages/server` to repeat the host tests.

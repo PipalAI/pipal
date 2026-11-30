@@ -1,0 +1,28 @@
+{
+  "name": "pipal",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": { "node": ">=26.13.1 <27" },
+  "scripts": {
+    "dev": "pnpm build && pnpm --parallel --filter @pipal/server --filter @pipal/web run dev",
+    "build": "pnpm --filter @pipal/web build",
+    "ui-extension": "node scripts/ui-extension.mjs",
+    "check": "pnpm -r --if-present check && tsc -p tsconfig.tests.json",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "spike": "vitest run tests/recovery.test.ts",
+    "start": "node packages/server/src/start.mjs"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "catalog:",
+    "@earendil-works/pi-durable": "catalog:",
+    "@earendil-works/pi-schema": "catalog:",
+    "@pipal/core": "workspace:*",
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

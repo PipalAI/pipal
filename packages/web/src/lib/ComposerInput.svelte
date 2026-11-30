@@ -1,0 +1,164 @@
+<script lang="ts">
+  import { messageLimit } from '@pipal/core/contracts';
+  import type { DraftAttachment } from './attachments';
+  import { tick, type Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
+  import { apiPath } from './api';
+
+  let {
+    element = $bindable(), value, update, commands, send, busy, archived,
+    attachments, onfiles, onremovefile, loadingFiles, uploading, supportsImages, children
+  }: {
+    element?: HTMLTextAreaElement;
+    value: string;
+    update: (value: string) => void;
+    commands: { command: string; label: string; run: () => void }[];
+    send: () => void;
+    busy: boolean;
+    archived: boolean;
+    attachments: DraftAttachment[];
+    uploading: boolean;
+    supportsImages: boolean;
+    onfiles: (files: File[]) => void;
+    onremovefile: (index: number) => void;
+    loadingFiles: boolean;
+    children: Snippet;
+  } = $props();
+
+  const touch = matchMedia('(hover: none) and (pointer: coarse)');
+  const listId = $props.id();
+  let picker: HTMLInputElement;
+  let attachButton: HTMLButtonElement;
+  let filesDisabled = $derived(busy || archived || loadingFiles);
+  let showSuggestions = $state(false);
+  let composing = $state(false);
+  let highlighted = $state('');
+  let matches = $derived(showSuggestions && !filesDisabled && !attachments.length && !composing && /^\/[^\s/]*$/u.test(value)
+    ? commands.filter(item => item.command.startsWith(value.toLowerCase())) : []);
+  let active = $derived(matches.find(item => item.command === highlighted) ?? matches[0]);
+  const optionId = (command: string) => listId + '-' + command.slice(1);
+
+  function preview(image: HTMLImageElement, file: File) {
+    const url = URL.createObjectURL(file);
+    image.src = url;
+    return { destroy() { URL.revokeObjectURL(url); } };
+  }
+  function paste(event: ClipboardEvent) {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (!files.length || filesDisabled) return;
+    event.preventDefault();
+    onfiles(files);
+  }
+  function resetSuggestions() {
+    showSuggestions = element === document.activeElement;
+    highlighted = '';
+  }
+  function keys(event: KeyboardEvent) {
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    if (event.key === 'Enter' && !event.shiftKey) {
+      if (touch.matches && !modified && !active) return;
+      event.preventDefault();
+      if (event.repeat || filesDisabled) return;
+      if (active && !modified) active.run();
+      else send();
+      return;
+    }
+    if (!active || modified) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const index = (matches.indexOf(active) + step + matches.length) % matches.length;
+      highlighted = matches[index].command;
+      void tick().then(() => document.getElementById(optionId(highlighted))?.scrollIntoView({ block: 'nearest' }));
+    } else if (event.key === 'Escape' || event.key === 'Tab') {
+      event.preventDefault();
+      if (event.key === 'Escape') event.stopPropagation();
+      else update(active.command);
+      showSuggestions = false;
+    }
+  }
+</script>
+
+{#if active}
+  <div class="suggestions" id={listId} role="listbox" aria-label="Slash commands">
+    {#each matches as item (item.command)}
+      <button type="button" role="option" tabindex="-1" id={optionId(item.command)}
+        aria-selected={item === active} onmousedown={event => event.preventDefault()}
+        onpointermove={event => { if (event.pointerType === 'mouse') highlighted = item.command; }}
+        onclick={() => item.run()}>
+        <strong>{item.command}</strong> <span>{item.label}</span>
+      </button>
+    {/each}
+  </div>
+{/if}
+<div class="composer-body">
+  {#if attachments.length}
+    <ul class="attachments" aria-label="Attached files">
+      {#each attachments as file, index (file)}
+        <li>
+          {#if file.kind === 'upload' && file.mimeType.startsWith('image/')}
+            {#if file.file}<img class="preview" alt="" use:preview={file.file}/>
+            {:else}<img class="preview" alt="" src={apiPath('uploads/' + file.uploadId)}/>{/if}
+          {:else}<Icon name="page"/>{/if}
+          <span title={file.name}>{file.name}</span>
+          {#if file.kind === 'missing'}<small>Reattach to send</small>
+          {:else if file.kind === 'upload' && file.mimeType === 'application/pdf'}
+            <small>{supportsImages ? 'Page text and images' : 'Page text only'}</small>
+          {/if}
+          <button type="button" class="remove-file" aria-label={'Remove ' + file.name}
+            disabled={filesDisabled} onclick={() => { onremovefile(index); attachButton.focus(); }}>
+            <Icon name="close"/>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if loadingFiles || uploading}<div class="file-status" role="status">{uploading ? 'Uploading files…' : 'Reading files…'}</div>{/if}
+  <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
+    aria-controls={active ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
+    rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update(event.currentTarget.value); }}
+    placeholder={archived ? 'Restore this conversation to send a message.' : 'Write a message…'}
+    readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
+    onfocus={resetSuggestions} onblur={() => showSuggestions = false}
+    oncompositionstart={() => composing = true} oncompositionend={() => composing = false}></textarea>
+  <div class="controls">
+    <input type="file" hidden multiple aria-label="Choose text files, images, or PDFs" bind:this={picker} disabled={filesDisabled}
+      onchange={event => {
+        const files = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = '';
+        if (files.length && !filesDisabled) onfiles(files);
+      }}/>
+    <button type="button" class="attach-files" title="Attach files" aria-label="Attach files"
+      bind:this={attachButton} disabled={filesDisabled} onclick={() => picker.click()}>
+      <Icon name="paperclip"/>
+    </button>
+    {@render children()}
+  </div>
+</div>
+
+<style>
+  .suggestions { position:absolute; z-index:2; bottom:calc(100% + .4rem); inset-inline:0;
+    max-height:min(40dvh, 23rem); overflow-y:auto; overscroll-behavior:contain; padding:.3rem;
+    border:2px solid var(--control-border); border-radius:var(--radius); background:var(--surface); }
+  .suggestions button { display:flex; align-items:baseline; gap:.8rem; width:100%; padding:.45rem .65rem; text-align:left;
+    font-size:.8rem; border:1px solid transparent; background:transparent; }
+  button[aria-selected="true"] { border-color:var(--control-border); background:var(--tint); }
+  strong { flex:none; }
+  .suggestions span { color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .attach-files, .remove-file { display:inline-grid; place-items:center; flex:none; padding:0; color:var(--muted); background:transparent; border:0; }
+  .attach-files { width:var(--composer-control); height:var(--composer-control); }
+  .attachments { display:flex; flex-wrap:wrap; gap:.35rem; max-height:20dvh; overflow-y:auto; list-style:none; margin:0; padding:.35rem; }
+  .attachments li { display:flex; align-items:center; gap:.35rem; min-width:0; max-width:100%; padding-inline:.5rem .1rem; background:var(--sidebar);
+    border:1px solid var(--line); border-radius:var(--radius-sm); font-size:.76rem; }
+  .attachments li > :global(svg) { flex:none; color:var(--muted); }
+  .attachments span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .preview { width:28px; height:28px; flex:none; object-fit:contain; }
+  .attachments small { color:var(--muted); font-size:.7rem; }
+  .remove-file { width:28px; height:28px; }
+  .file-status { padding:.25rem .5rem; color:var(--muted); font-size:.76rem; }
+  @media (pointer:coarse) {
+    .suggestions button { min-height:42px; align-items:center; }
+    .attach-files, .remove-file { width:44px; height:44px; }
+  }
+</style>
