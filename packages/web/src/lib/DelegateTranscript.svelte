@@ -76,7 +76,7 @@
     <ChatEntry {msg} assistantName={name} userName="Delegated task"/>
   {/each}
   {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
-  {#each snapshot?.liveTools ?? [] as tool}
+  {#each snapshot?.liveTools ?? [] as tool, index (transcript.liveToolKey(index))}
     {#if tool.approval}
       {#key tool.approval.taskId}
         <WorkspaceApproval {id} name={tool.name} approval={tool.approval} {unauthorized}/>

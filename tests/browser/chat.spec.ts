@@ -1,4 +1,4 @@
-import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test as base, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -741,10 +741,27 @@ test('uses consistent spacing between tool calls and results, including expanded
   for (const gap of await measureGaps()) expect(gap).toBeCloseTo(expectedGap, 0);
 });
 
+function toolLines(first: number, last: number) {
+  return Array.from({length:last - first + 1}, (_, index) => `line ${first + index}\n`).join('');
+}
+
+const scrollTop = (box: Locator) => box.evaluate(element => element.scrollTop);
+const fromEnd = (box: Locator) => box.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight);
+
+function scrollBox(box: Locator, offset: number | 'end') {
+  return box.evaluate((element, offset) => new Promise<number>(resolve => {
+    const before = element.scrollTop;
+    element.scrollTop = offset === 'end' ? element.scrollHeight : before + offset;
+    // Wait for the app to handle the scroll before publishing another snapshot.
+    if (element.scrollTop === before) resolve(before);
+    else element.addEventListener('scroll', () => resolve(element.scrollTop), {once:true});
+  }), offset);
+}
+
 test('shows Bash output while running and preserves it after a stop', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Bash activity']);
   snapshot.status = 'running';
-  snapshot.liveTools = [{name:'bash', status:'running', output:'1\n'}];
+  snapshot.liveTools = [{name:'bash', status:'running', output:toolLines(1, 100)}];
   snapshot.messages = [{id:'1', role:'user', text:'Count with Bash.'}, {
     id:'2', role:'assistant', text:'', calls:[{id:'bash', name:'bash', arguments:'{}'}]
   }];
@@ -752,17 +769,230 @@ test('shows Bash output while running and preserves it after a stop', async ({pa
   await page.goto(harness.url + '/chats/' + snapshot.id);
   const running = page.locator('.tool-activity').filter({hasText:'bash · running'});
   await expect(running.locator('pre')).toBeVisible();
-  await expect(running.locator('pre')).toHaveText('1');
-  snapshot.liveTools[0].output += '2\n';
-  await expect(running.locator('pre')).toContainText('2');
+  await expect(running.locator('pre')).toContainText('line 100');
+  snapshot.liveTools[0].output += 'Stopped after this line.\n';
+  await expect(running.locator('pre')).toContainText('Stopped after this line.');
 
   snapshot.status = 'stopped';
   snapshot.messages.push({id:'3', role:'tool', name:'bash', failed:true, text:snapshot.liveTools[0].output});
   snapshot.liveTools = [];
-  const stopped = page.locator('.tool-activity').filter({hasText:'bash · failed'});
-  await expect(stopped.locator('pre')).toBeVisible();
-  await expect(stopped.locator('pre')).toContainText('2');
+  const stopped = page.locator('.tool-activity').filter({hasText:'bash · failed'}).locator('pre');
+  await expect(stopped).toBeVisible();
+  await expect(stopped).toContainText('Stopped after this line.');
+  expect(await scrollTop(stopped)).toBeGreaterThan(0);
+  await expect.poll(() => fromEnd(stopped)).toBeLessThan(2);
   await expect(running).toHaveCount(0);
+});
+
+test('wraps long tool output and replaces progress updates in place', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Clone activity']);
+  snapshot.status = 'running';
+  snapshot.runId = '2';
+  // A lone carriage return starts the next progress update. Before a line feed it is part of a Windows line ending.
+  snapshot.liveTools = [{name:'git_clone', status:'running',
+    output:"Cloning into '/workspace'...\r\nReceiving objects:   0% (1/9)\rReceiving objects:  50% (5/9)\r"}];
+  snapshot.messages = [{id:'1', role:'user', text:'Clone the repository.'}, {
+    id:'2', role:'assistant', text:'', calls:[{id:'clone', name:'git_clone', arguments:'{}'}]
+  }];
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+  const running = page.locator('.tool-activity').filter({hasText:'git_clone · running'});
+  await running.locator('summary').click();
+  const output = running.locator('pre');
+  await expect.poll(() => output.textContent()).toBe("Cloning into '/workspace'...\nReceiving objects:  50% (5/9)");
+
+  const long = 'x'.repeat(600);
+  snapshot.liveTools[0].output += 'Receiving objects: 100% (9/9), done.\n' + long + '\n';
+  await expect.poll(() => output.textContent()).toBe("Cloning into '/workspace'...\nReceiving objects: 100% (9/9), done.\n" + long + '\n');
+  expect(await output.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
+test('caps a long tool block and follows a running command until the reader scrolls up', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Long activity']);
+  snapshot.status = 'running';
+  snapshot.runId = '2';
+  const tool = {name:'bash', status:'running', output:toolLines(1, 200)};
+  snapshot.liveTools = [tool];
+  snapshot.messages = [{id:'1', role:'user', text:'Run the tests.'}, {
+    id:'2', role:'assistant', text:'', calls:[{id:'bash', name:'bash', arguments:'{}'}]
+  }];
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+
+  const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+  await expect(running).toContainText('line 200');
+  await expect(running).toHaveAttribute('tabindex', '0');
+  await expect(running).toHaveCSS('overflow-y', /^(auto|scroll)$/);
+  expect(await running.evaluate(element => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return element.getBoundingClientRect().height - Math.min(24 * rem, innerHeight / 2);
+  })).toBeLessThanOrEqual(1);
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+  tool.output += toolLines(201, 250);
+  await expect(running).toContainText('line 250');
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+
+  const paused = await scrollBox(running, -10);
+  expect(Math.abs(await fromEnd(running) - 10)).toBeLessThan(2);
+  tool.output += toolLines(251, 300);
+  await expect(running).toContainText('line 300');
+  expect(await scrollTop(running)).toBe(paused);
+  await scrollBox(running, 'end');
+  tool.output += toolLines(301, 350);
+  await expect(running).toContainText('line 350');
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+});
+
+test('opens long call arguments and successful results at the start and failed results at the end', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Saved tool activity']);
+  const text = toolLines(1, 100);
+  snapshot.status = 'failed';
+  snapshot.messages = [
+    {id:'1', role:'user', text:'Run the checks.'},
+    {id:'2', role:'assistant', text:'', calls:[
+      {id:'read', name:'read', arguments:text},
+      {id:'check', name:'bash', arguments:'{}'}
+    ]},
+    {id:'3', role:'tool', name:'read', text},
+    {id:'4', role:'tool', name:'bash', failed:true, text}
+  ];
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+
+  for (const status of ['call', 'result']) {
+    const activity = page.locator('.tool-activity').filter({hasText:`read · ${status}`});
+    await activity.evaluate(details => new Promise<void>(resolve => {
+      details.addEventListener('toggle', () => requestAnimationFrame(() => resolve()), {once:true});
+      details.querySelector('summary')!.click();
+    }));
+    const output = activity.locator('pre');
+    await expect(output).toBeVisible();
+    expect(await fromEnd(output)).toBeGreaterThan(0);
+    expect(await scrollTop(output), status).toBe(0);
+  }
+  const failed = page.locator('.tool-activity').filter({hasText:'bash · failed'}).locator('pre');
+  await expect(failed).toBeVisible();
+  expect(await scrollTop(failed)).toBeGreaterThan(0);
+  await expect.poll(() => fromEnd(failed)).toBeLessThan(2);
+});
+
+test('holds trimmed output and progress rewrites until the reader returns to the end', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Rewritten activity']);
+  const initial = toolLines(1, 150);
+  const retained = toolLines(51, 200);
+  const appended = toolLines(201, 205);
+  const tool = {name:'bash', status:'running', output:initial};
+  snapshot.status = 'running';
+  snapshot.runId = '101';
+  snapshot.liveTools = [tool];
+  snapshot.messages = [{id:'1', role:'user', text:'Run a long command.'}];
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+  const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+  await expect(running).toContainText('line 150');
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+
+  let paused = await scrollBox(running, -100);
+  tool.output = retained + 'Progress: 10%\r';
+  snapshot.partial = 'Received trimmed output.';
+  await expect(page.getByText(snapshot.partial, {exact:true})).toBeVisible();
+  expect(await running.textContent()).toBe(initial);
+  expect(await scrollTop(running)).toBe(paused);
+
+  await scrollBox(running, 'end');
+  await expect.poll(() => running.textContent()).toBe(retained + 'Progress: 10%');
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+  paused = await scrollBox(running, -100);
+  tool.output += 'Progress: 20%\r\n' + appended;
+  snapshot.partial = 'Received a progress update.';
+  await expect(page.getByText(snapshot.partial, {exact:true})).toBeVisible();
+  expect(await running.textContent()).toBe(retained + 'Progress: 10%');
+  expect(await scrollTop(running)).toBe(paused);
+
+  await scrollBox(running, 'end');
+  await expect.poll(() => running.textContent()).toBe(retained + 'Progress: 20%\n' + appended);
+  await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+});
+
+for (const location of ['chat', 'specialist transcript']) {
+  test(`shows only the replacement Bash call's output in the ${location}`, async ({page,harness}) => {
+    const [parent] = await seedChats(page.request, harness, ['Repeated Bash command']);
+    const command = JSON.stringify({command:'./run-checks.sh'});
+    const prefix = 'Starting checks.\n';
+    const first = {name:'bash', status:'running', output:prefix + toolLines(1, 150) + 'First call only.\n'};
+    const replacement = {name:'bash', status:'running', output:prefix + toolLines(151, 300) + 'Second call only.\n'};
+    parent.status = 'running';
+    const delegation = {conversationId:'98765', profile:'reviewer'};
+    const snapshot = location === 'chat' ? parent : {...parent, id:delegation.conversationId, profile:delegation.profile};
+    snapshot.runId = '101';
+    snapshot.liveTools = [first];
+    snapshot.messages = [{id:'100', role:'user', text:'Run the checks twice.'}, {
+      id:'101', role:'assistant', text:'', calls:[{id:'first', name:'bash', arguments:command}]
+    }];
+    await streamSnapshot(page, snapshot);
+    if (snapshot !== parent) {
+      parent.runId = '90';
+      parent.liveTools = [{name:'delegate', status:'waiting', output:'', delegation}];
+      await streamSnapshot(page, parent);
+      await page.route('**/conversations/' + snapshot.id, route => route.fulfill({json:snapshot}));
+    }
+    await page.goto(harness.url + '/chats/' + parent.id);
+    if (snapshot !== parent) await page.getByRole('button', {name:/Code reviewer transcript/}).click();
+
+    const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+    await expect(running).toContainText('First call only.');
+    await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+    await scrollBox(running, -100);
+    expect(await fromEnd(running)).toBeGreaterThan(50);
+    const specialist = snapshot !== parent
+      ? await page.getByRole('region', {name:'Code reviewer transcript'}).elementHandle()
+      : undefined;
+
+    snapshot.messages.push({id:'108', role:'assistant', text:'', calls:[{id:'second', name:'bash', arguments:command}]});
+    snapshot.runId = '108';
+    snapshot.liveTools = [replacement];
+    snapshot.partial = 'Received the second call.';
+    await expect(page.getByText(snapshot.partial, {exact:true})).toBeVisible();
+    if (specialist) expect(await specialist.evaluate(element => element.isConnected)).toBe(true);
+    await expect(running).not.toContainText('First call only.');
+    await expect(running).toHaveText(replacement.output);
+    await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+
+    replacement.output += toolLines(301, 350);
+    await expect(running).toHaveText(replacement.output);
+    await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+  });
+}
+
+test('keeps the transcript in place after a small upward scroll while a tool streams', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Streaming transcript']);
+  const tool = {name:'bash', status:'running', output:toolLines(1, 2)};
+  snapshot.status = 'running';
+  snapshot.liveTools = [tool];
+  snapshot.messages = Array.from({length:24}, (_, index) => ({
+    id:String(index + 1), role:index % 2 ? 'assistant' : 'user', text:`Message ${index + 1}`
+  }));
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+  const transcript = page.locator('.transcript');
+  const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+  const latest = page.getByRole('button', {name:'Latest message'});
+  await expect(running).toContainText('line 2');
+  await scrollBox(transcript, 'end');
+
+  const paused = await scrollBox(transcript, -30);
+  await expect(latest).toBeVisible();
+  tool.output += toolLines(3, 7);
+  await expect(running).toContainText('line 7');
+  expect(await scrollTop(transcript)).toBe(paused);
+
+  await scrollBox(transcript, 'end');
+  await expect(latest).toBeHidden();
+  const resumed = await scrollTop(transcript);
+  expect(resumed).toBeGreaterThan(paused + 30);
+  tool.output += toolLines(8, 13);
+  await expect(running).toContainText('line 13');
+  await expect.poll(() => scrollTop(transcript)).toBeGreaterThan(resumed + 30);
 });
 
 test('shows live search actions and restores the saved steps and sources on reload', async ({page,harness}) => {

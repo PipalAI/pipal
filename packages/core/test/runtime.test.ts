@@ -149,6 +149,59 @@ it('disconnects and reattaches during generation, retaining the final answer and
   expect((await runtime.sessionInfo(id)).tokens.total).toBeGreaterThan(0);
 });
 
+it('keeps the run ID as sequential tools start and changes it between rounds', async () => {
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+  const extension = defineExtension({
+    name: 'test.tool-identity',
+    tools: [defineTool({
+      name: 'hold', description: 'Wait until the test releases this call.', parameters: obj({ step: str() }),
+      executionMode: 'sequential',
+      async execute({ step }) {
+        await gates[Number(step)].promise;
+        return {};
+      }
+    })]
+  });
+  const call = (step: number, id: string) => fauxToolCall('hold', { step: String(step) }, { id });
+  const runtime = await open({
+    extensions: [extension],
+    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    mockResponse: ctx => {
+      const results = ctx.messages.filter(message => message.role === 'toolResult').length;
+      if (results === 0) return fauxAssistantMessage([call(0, 'reused'), call(1, 'second')], { stopReason: 'toolUse' });
+      if (results === 2) return fauxAssistantMessage(call(2, 'reused'), { stopReason: 'toolUse' });
+      return fauxAssistantMessage('Done.');
+    }
+  });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Run the calls.', 'tool-rounds');
+  const stream = follow(runtime, id);
+  try {
+    const first = await stream.until('first running call with a pending slot', state =>
+      state.liveTools[0]?.status === 'running' && state.liveTools[1]?.status === 'pending' ? state : undefined);
+    expect(first.runId).toEqual(expect.any(String));
+
+    gates[0].resolve();
+    const started = await stream.until('second running call', state =>
+      state.liveTools[1]?.status === 'running' ? state : undefined);
+    expect(started.runId).toBe(first.runId);
+
+    gates[1].resolve();
+    const replacement = await stream.until('next tool round', state =>
+      state.liveTools.length === 1 && state.liveTools[0].status === 'running' ? state : undefined);
+    expect(replacement.messages.flatMap(message => message.calls?.map(call => call.id) ?? []))
+      .toEqual(['reused', 'second', 'reused']);
+    expect(replacement.runId).toEqual(expect.any(String));
+    expect(replacement.runId).not.toBe(first.runId);
+
+    gates[2].resolve();
+    expect(await stream.until('finished run', state => state.status === 'running' ? undefined : state.status)).toBe('idle');
+  } finally {
+    for (const gate of gates) gate.resolve();
+    await stream.close();
+  }
+}, 15_000);
+
 it('sends attachment content to the model and retains only display metadata in history and snapshots', async () => {
   const image = { type: 'image' as const, mimeType: 'image/png', data: 'cGl4ZWxz' };
   const page = { type: 'text' as const, text: 'Page 1: original PDF text' };

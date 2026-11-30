@@ -32,6 +32,7 @@
   import { watchConversation } from './lib/watch-conversation';
   import { api, ApiError, request } from './lib/api';
   import { describeRunError } from './lib/status-text';
+  import { createScrollFollower } from './lib/scroll-follow';
   import { draftTextFiles, readAttachment, uploadAttachments, validateDraft, type Draft, type DraftSettings } from './lib/attachments';
   import { Drafts, messageDigest } from './lib/drafts';
   import { lazyDialog } from './lib/lazy-dialog';
@@ -100,6 +101,7 @@
   let busy = $state(false);
   let connection = $state('Connecting');
   let follow = $state(true);
+  let followsTranscript = createScrollFollower(72);
   let transcript = $state<HTMLDivElement>(null!);
   let composer = $state<HTMLTextAreaElement>(null!);
   let sidebar = $state<HTMLElement>(null!);
@@ -310,6 +312,7 @@
     showLogin = false;
     panel = null;
     follow = true;
+    followsTranscript = createScrollFollower(72);
   }
   function lock() {
     reset();
@@ -529,6 +532,12 @@
     openDraft();
     void tick().then(() => composer?.focus({ preventScroll: true }));
   }
+  function scrollToLatest() {
+    transcript.scrollTop = transcript.scrollHeight;
+    // A reader can scroll before the programmatic scroll event arrives.
+    followsTranscript(transcript);
+    follow = true;
+  }
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
     selected = id; error = ''; connection = 'Connecting';
@@ -536,7 +545,9 @@
     const first = shown = Promise.withResolvers();
     function apply(s:ConversationSnapshot) {
       chat.apply(s, !follow); remember(s); first.resolve();
-      if (follow) void tick().then(() => { if (transcript) transcript.scrollTop = transcript.scrollHeight; });
+      if (follow) void tick().then(() => {
+        if (stamp === epoch && follow && transcript) scrollToLatest();
+      });
     }
     if (initial) apply(initial);
     stopWatching = watchConversation(id, next => {
@@ -689,7 +700,10 @@
       if (stamp !== epoch) return;
       const height = transcript.scrollHeight;
       chat.prepend(page, cursor);
-      await tick(); transcript.scrollTop += transcript.scrollHeight-height;
+      await tick();
+      if (stamp !== epoch) return;
+      transcript.scrollTop += transcript.scrollHeight-height;
+      followsTranscript(transcript);
     } catch(e) { report(e); } finally { busy = false; }
   }
   async function openChatRoutines(row: Pick<ConversationSummary, 'id' | 'archived'>) {
@@ -707,8 +721,7 @@
     await opened;
     await tick();
     if (stamp !== epoch) return;
-    follow = true;
-    transcript.scrollTop = transcript.scrollHeight;
+    scrollToLatest();
     // The dialog that held the focused button is gone, so focus moves to the request.
     const card = transcript.querySelector<HTMLElement>('section[aria-label="Workspace approval"]');
     if (!card) return;
@@ -741,8 +754,7 @@
       target.tabIndex = -1;
       target.focus({ preventScroll: true });
     } else {
-      follow = true;
-      transcript.scrollTop = transcript.scrollHeight;
+      scrollToLatest();
       error = 'Could not show that message. Load earlier messages to find it.';
       composer?.focus({ preventScroll: true });
     }
@@ -883,7 +895,7 @@
         <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />
       </header>
       <div class="thread-area">
-        <div data-pipal-region="transcript" class="transcript" bind:this={transcript} onscroll={() => follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight < 72}>
+        <div data-pipal-region="transcript" class="transcript" bind:this={transcript} onscroll={event => { follow = followsTranscript(event.currentTarget); }}>
           {#if !selected}
             <div data-pipal-region="welcome" class="welcome">
               <h1 class="welcome-title"><Mark size={38} />New conversation</h1>
@@ -904,7 +916,7 @@
                 <div class="waiting-response" role="status"><Mark size={20} /> Waiting for response…</div>
               {/if}
               {#if current?.partial}<article><div class="speaker"><Mark size={20} /> Pipal · generating</div><Markdown text={current.partial}/></article>{/if}
-              {#each current?.liveTools ?? [] as tool}
+              {#each current?.liveTools ?? [] as tool, index (chat.liveToolKey(index))}
                 {#if tool.delegation}
                   {@render delegateActivity(tool.delegation, tool.status, true, '')}
                 {:else if tool.approval && current}
@@ -919,7 +931,7 @@
           {/if}
         </div>
         {#if selected && !follow}
-          <button class="jump" onclick={() => { transcript.scrollTop = transcript.scrollHeight; follow = true; }}>↓ Latest message</button>
+          <button class="jump" onclick={scrollToLatest}>↓ Latest message</button>
         {/if}
       </div>
       <footer class="dock"><div class="dock-inner">

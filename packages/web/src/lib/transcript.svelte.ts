@@ -15,6 +15,17 @@ export class Transcript {
   before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
   messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
 
+  liveToolKey(index: number) {
+    const snapshot = this.snapshot!;
+    // runId names the generation, which owns one ordered tool round.
+    if (snapshot.runId !== undefined) return `${snapshot.id}:run:${snapshot.runId}:${index}`;
+
+    const tool = snapshot.liveTools[index];
+    if (tool.approval) return `${snapshot.id}:approval:${tool.approval.taskId}`;
+    if (tool.delegation) return `${snapshot.id}:delegate:${tool.delegation.conversationId}`;
+    return tool;
+  }
+
   apply(next: ConversationSnapshot, retainDisplaced = false) {
     // Persisted messages are immutable. Stream updates usually change only live output.
     const recent = this.#recent;
