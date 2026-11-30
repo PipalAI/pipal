@@ -756,6 +756,18 @@
     catch(e) { report(e); }
     finally { await returnToComposer(id, trigger); }
   }
+  async function resume() {
+    const runId = current?.resumableRunId;
+    if (!runId || controlsDisabled || chatArchived) return;
+    const id = selected, trigger = document.activeElement;
+    busy = true;
+    error = '';
+    try {
+      await api('conversations/'+id+'/resume', 'POST', { runId });
+      follow = true;
+    } catch (e) { report(e); }
+    finally { busy = false; await returnToComposer(id, trigger); }
+  }
 </script>
 
 {#snippet delegateActivity(child: Delegation, status: string, live: boolean, result: string)}
@@ -911,12 +923,17 @@
         {/if}
       </div>
       <footer class="dock"><div class="dock-inner">
-        {#if selected}
-          <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
-            {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening')) : connection + '…'}
-          </p>
-        {/if}
-        {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
+        <div class:resume-status={current?.resumableRunId && !chatArchived}>
+          {#if selected}
+            <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
+              {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening')) : connection + '…'}
+            </p>
+          {/if}
+          {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
+          {#if current?.resumableRunId && !chatArchived}
+            <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
+          {/if}
+        </div>
         {#if !busy && !error && draft.attempt}<p role="status">Delivery is unconfirmed. Check this chat before retrying.</p>{/if}
         {#if drafts.unsaved.has(selected)}<p role="status">This browser could not save your draft for reload.</p>{/if}
         {#if outgoing.length > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}

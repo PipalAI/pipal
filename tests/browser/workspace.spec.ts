@@ -5,6 +5,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
+import { manualClock } from '../manual-clock.ts';
 
 function workspaceTools() {
   let executions = 0;
@@ -27,6 +28,32 @@ async function send(page: Page, text: string) {
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
   await page.getByRole('button', { name: 'Send' }).click();
 }
+
+test('resumes a timed-out reply after reload and keeps the composer draft', async ({ page }) => {
+  const clock = manualClock();
+  await withBrowserHost({
+    clock, runTimeoutMs: 120_000,
+    mockResponse: ctx => fauxAssistantMessage(ctx.messages.filter(message => message.role === 'user').length === 1
+      ? 'The patch begins here.\n' + 'patch line\n'.repeat(2000) : 'The rest of the patch.')
+  }, async ({ url, token }) => {
+    await signIn(page, url, token);
+    await send(page, 'Show the patch.');
+    await expect(page.getByText('Pipal · generating', { exact: true })).toBeVisible();
+    await clock.advance(210_000);
+    await expect(page.getByRole('alert')).toHaveText('This response reached its time limit.');
+    await page.reload();
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    await message.fill('An unsent follow-up');
+    const resume = page.getByRole('button', { name: 'Resume response' });
+    await page.route('**/conversations/*/resume', route => route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } }), { times: 1 });
+    await resume.click();
+    await expect(page.getByRole('alert')).toHaveText('Temporarily unavailable.');
+    await resume.click();
+    await expect(page.getByText('The rest of the patch.', { exact: true })).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await expect(message).toHaveValue('An unsent follow-up');
+  });
+});
 
 test('approves an isolated command and saves the per-chat YOLO setting', async ({ page }) => {
   const { extension, developer, workspaceApproval, executions } = workspaceTools();

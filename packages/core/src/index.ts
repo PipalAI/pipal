@@ -2,15 +2,16 @@ import {
   approvalDetails, approvalKey, approvalPark, awaitingApproval, decisionPark, visibleArguments, WorkspaceDecision
 } from './workspace-approval.ts';
 import { resolve } from 'node:path';
-import { BACKGROUND_CONTEXT as context, withAbortSignal } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, ConversationBusy, Harness, LiveDoc, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
-  type WatchCall
+  type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { createHostedSearchExtension } from './hosted-search.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -22,7 +23,7 @@ import { formatMessageText, messageLimit, searchQueryLimit } from './contracts.t
 import { createDelegateExtension } from './delegate.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
-  Chat, RoutineMessage, AttachmentMessage, delegatedConversation, messages, snapshot, summary, topLevelConversations, type Metadata,
+  Chat, RoutineMessage, ResumeMessage, AttachmentMessage, delegatedConversation, messages, snapshot, summary, topLevelConversations, type Metadata,
   type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
@@ -70,6 +71,22 @@ const systemClock: NonNullable<RuntimeOptions['clock']> = {
   now: () => Date.now(),
   setTimer: (callback, delayMs) => wallClockTimer(() => void callback(), delayMs, { background: true })
 };
+
+type ToolTime = <T>(limitMs: number, operation: () => Promise<T>) => Promise<T>;
+const workspaceToolTime = createContextKey<ToolTime>('pipal.workspace-tool-time');
+
+/** Run a bounded part of an approved workspace action on its own clock. */
+export function withWorkspaceToolTime<T>(ctx: Context, limitMs: number, operation: () => Promise<T>) {
+  const run = ctx.value(workspaceToolTime);
+  return run ? run(limitMs, operation) : operation();
+}
+
+function finishToolTime(meta: Metadata, now: number) {
+  if (!meta.toolTime) return;
+  const { startedAt, limitMs } = meta.toolTime;
+  meta.deadline += Math.min(limitMs, Math.max(0, now - startedAt));
+  delete meta.toolTime;
+}
 
 function title(value: string) {
   const trimmed = value.trim();
@@ -177,7 +194,8 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
             await api.details({ workspaceScope: gate, arguments: JSON.stringify(args, null, 2), requestedAt: clock.now(), park: park.parks }, ctx);
             return { kind: 'sleep', signals: [approvalKey(park)], checkpoint: park };
           }
-          return tool.execute(args, api, ctx);
+          return tool.execute(args, api, withContextValue<ToolTime>(workspaceToolTime,
+            (limitMs, operation) => runOnToolTime(api, ctx, limitMs, operation), ctx));
         }
       }))
     });
@@ -551,17 +569,62 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       if (child !== undefined) await markTimeLimit(tx, child);
     }
   }
-  // The deadline is read when the timer fires: a workspace decision extends it by the time the user took.
-  async function expire(conv: Conversation, submissionId: SubmissionId) {
+  async function runOnToolTime<T>(api: ToolExecutionApi, ctx: Context, limitMs: number, operation: () => Promise<T>) {
+    if (!Number.isSafeInteger(limitMs) || limitMs < 1 || limitMs > 3_600_000) throw new Error('Invalid workspace tool timeout.');
+    const root = await api.commit(async tx => {
+      const id = (await tx.conversation(api.conversationId))?.owner?.conversationId ?? api.conversationId;
+      const meta = await tx.doc(Chat, id);
+      const startedAt = clock.now();
+      if (meta.deadline <= startedAt) throw new Error('The run deadline has passed.');
+      meta.toolTime = { startedAt, limitMs };
+      return id;
+    }, ctx);
+    try {
+      return await operation();
+    } finally {
+      if (!ctx.abortSignal?.aborted) {
+        const inputs = await api.commit(async tx => {
+          finishToolTime(await tx.doc(Chat, root), clock.now());
+          return [...(await tx.doc(LiveDoc, root)).run?.inputs ?? []];
+        }, ctx);
+        // The timer may now be due earlier. An expiry waits for this tool to stop, so let it run after this call.
+        void exclusive(() => checkRunDeadline(root, inputs)).catch(() => { /* Store errors end the harness. */ });
+      }
+    }
+  }
+  async function checkRunDeadline(root: ConversationId, inputs: readonly SubmissionId[]) {
+    if (closed) return;
+    const conv = await harness.conversation(root, context);
+    if (conv) for (const input of inputs) await expire(conv, input);
+  }
+  // Read the current budget on every wake, including any time reserved for an active workspace operation.
+  async function streamingReply(tx: Tx, id: ConversationId): Promise<boolean> {
+    const live = await tx.doc(LiveDoc, id);
+    if (live.generation?.message?.content.some(block => block.type === 'text' && block.text.length > 0)) return true;
+    for (const slot of live.tools ?? []) {
+      const child = slot.status === 'sleeping' ? delegatedConversation(slot.name, slot.details) : undefined;
+      if (child !== undefined && await streamingReply(tx, child)) return true;
+    }
+    return false;
+  }
+  async function expire(conv: Conversation, submissionId: SubmissionId, recovering = false) {
     if (closed) return;
     // A chat without routines keeps no routines document. Only the scheduler, on this line, starts a routine's run.
     const scheduled = await hasRoutines(harness, conv.id);
     const state = await conv.commit(async tx => {
       if ((await tx.submission(submissionId))?.status !== 'placed') return;
-      const { deadline } = await tx.doc(Chat, conv.id);
-      if (deadline > clock.now()) return deadline;
+      const meta = await tx.doc(Chat, conv.id);
+      const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0);
+      const now = clock.now();
+      if (deadline > now) return deadline;
       // The decision arms the deadline again.
       if (await awaitingApproval(id => tx.doc(LiveDoc, id), conv.id)) return;
+      // A committed partial can survive a crash. Only a live reply earns the single finishing window.
+      if (!recovering && meta.replyGraceMs && deadline + meta.replyGraceMs > now && await streamingReply(tx, conv.id)) {
+        meta.deadline += meta.replyGraceMs;
+        delete meta.replyGraceMs;
+        return meta.deadline;
+      }
       await markTimeLimit(tx, conv.id);
       if (scheduled) await routines.timeLimit(tx, conv.id, [submissionId, ...(await tx.doc(LiveDoc, conv.id)).run?.inputs ?? []]);
       return 'expired';
@@ -575,11 +638,11 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       }, Math.max(1, state - clock.now())));
     }
   }
-  async function arm(conv: Conversation, submissionId: SubmissionId) {
+  async function arm(conv: Conversation, submissionId: SubmissionId, recovering = false) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
     void submission.wait(context).then(() => disarm(submissionId), () => disarm(submissionId));
-    await expire(conv, submissionId);
+    await expire(conv, submissionId, recovering);
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
@@ -625,6 +688,8 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       const change = savedChatChange(agent, profile);
       if (change) await configure(tx, conv.id, change);
       meta.deadline = clock.now() + runTimeoutMs;
+      meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
+      delete meta.toolTime;
       delete meta.timeLimit;
       return id;
     }
@@ -648,6 +713,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       throw new RuntimeError(400, 'Supply a message up to 32768 characters and a request ID up to 128 characters.');
     }
     if (requestId.startsWith('routine:')) throw new RuntimeError(400, 'Request IDs that start with routine: belong to scheduled prompts.');
+    if (requestId.startsWith('resume:')) throw new RuntimeError(400, 'Request IDs that start with resume: belong to resumed responses.');
     let files: readonly PreparedAttachment[] = [];
     let preparedFor: boolean | undefined;
     async function admit() {
@@ -690,6 +756,34 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       }
     }
   }
+  async function resume(id: string, runId: string) {
+    if (!/^[1-9]\d*$/.test(runId) || !Number.isSafeInteger(Number(runId))) throw new RuntimeError(400, 'Invalid run ID.');
+    const requestId = 'resume:' + runId;
+    return exclusive(async () => {
+      if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
+      const conv = await writable(id);
+      const { submissions } = await harness.inspect(context);
+      const result = await conv.commit(async tx => {
+        const prior = await tx.submissionByRequest(conv.id, requestId);
+        if (prior) return { id: prior.id, fresh: false };
+        const { place } = await admission(tx, conv, submissions);
+        const failure = (await tx.doc(LiveDoc, conv.id)).runFailure;
+        if (failure?.reason !== 'aborted' || String(failure.taskId) !== runId) {
+          throw new RuntimeError(409, 'This response is no longer available to resume.');
+        }
+        // Pi omits aborted assistant messages from model context. Supply the visible tail of this attempt only.
+        const last = (await tx.scanEntries({ conversationId: conv.id, minEntryId: failure.first }, 1)).items[0];
+        const partial = last?.byTaskId === failure.taskId && last.model?.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
+        const tail = partial ? contentText(partial.content).slice(-messageLimit / 2) : '';
+        const content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.'
+          + (tail ? '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail) : '');
+        const receipt = await place({ type: 'input', requestId, content, entry: { kind: ResumeMessage.kind }, whenBusy: 'reject' });
+        return { id: receipt, fresh: true };
+      }, context);
+      if (result.fresh) await arm(conv, result.id);
+      return { id: String(result.id), requestId };
+    });
+  }
   function close() {
     if (closed) return closed;
     for (const stopTimer of timers.values()) stopTimer();
@@ -698,11 +792,16 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     return closed;
   }
   try {
-    for (const pending of (await harness.inspect(context)).submissions) {
+    const { submissions } = await harness.inspect(context);
+    // Project commands are replay-unsafe. Return unused tool time before arming any submission can resume the scheduler.
+    if (submissions.length) await harness.commit(async tx => {
+      for (const { conversationId } of submissions) finishToolTime(await tx.doc(Chat, conversationId), clock.now());
+    }, context);
+    for (const pending of submissions) {
       const conv = await harness.conversation(pending.conversationId, context);
       if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
       // Pi aborts an owned specialist with its parent. Only the top-level run has a timer.
-      if (!await conv.commit(async tx => (await tx.conversation(conv.id))?.owner, context)) await arm(conv, pending.id);
+      if (!await conv.commit(async tx => (await tx.conversation(conv.id))?.owner, context)) await arm(conv, pending.id, true);
     }
     harness.resume();
   } catch (error) {
@@ -724,7 +823,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     },
     routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
-    list, waitingForApproval, search, create, configure: patch, submit, history, watch, close, closed: harness.closed,
+    list, waitingForApproval, search, create, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
     async get(id: string) { return currentSnapshot(await find(id)); },
     async webArtifact(id: string, artifactId: string) {
       const conv = await find(id);
@@ -761,8 +860,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
         }, context);
         if (run === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
         if (!run) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
-        const root = await harness.conversation(run.root, context);
-        if (root) for (const input of run.inputs) await expire(root, input);
+        await checkRunDeadline(run.root, run.inputs);
       });
     },
     async stop(id: string, runId?: string) {

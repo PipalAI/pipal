@@ -18,6 +18,7 @@ import { body, boundedText, compileRequest } from './request.ts';
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
 const emptyBody = compileRequest(obj({}));
+const resumeRun = compileRequest(obj({ runId: str({ pattern: '^[1-9][0-9]{0,15}$' }) }));
 // The sandbox gives the preview an opaque origin without storage, cookies, popups or top-level navigation.
 // default-src 'none' blocks fetches and external subresources. No directive stops WebRTC.
 const artifactPreviewPolicy = "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
@@ -243,6 +244,10 @@ export function createApp(options: {
   api.post('/conversations/:id/stop', async c => {
     await runtime.stop(c.req.param('id'), c.req.query('runId'));
     return c.json({ ok: true }, 202);
+  });
+  api.post('/conversations/:id/resume', async c => {
+    const { runId } = await body(c, resumeRun);
+    return c.json(await runtime.resume(c.req.param('id'), runId), 202);
   });
   api.get('/conversations/:id/events', async c => {
     const id = c.req.param('id');

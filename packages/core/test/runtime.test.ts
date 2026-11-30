@@ -17,6 +17,7 @@ import type { ConversationSnapshot, WorkspaceApprovalRequest } from '../src/cont
 import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
+import { manualClock } from '../../../tests/manual-clock.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
 
 const roots: string[] = [];
@@ -66,26 +67,6 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.close();
   for (const path of roots.splice(0)) await rm(path, { force: true, recursive: true });
 });
-// Run deadlines on a clock that moves only when a test advances it, so machine load cannot decide when they pass.
-// Advancing runs the deadline checks that come due and waits for them.
-function manualClock() {
-  let time = Date.now();
-  const timers = new Set<{ at: number; check(): unknown }>();
-  return {
-    now: () => time,
-    setTimer(check: () => unknown, delayMs: number) {
-      const timer = { at: time + delayMs, check };
-      timers.add(timer);
-      return () => void timers.delete(timer);
-    },
-    async advance(ms: number) {
-      time += ms;
-      for (const timer of [...timers].sort((a, b) => a.at - b.at)) {
-        if (timer.at <= time && timers.delete(timer)) await timer.check();
-      }
-    }
-  };
-}
 // Test tools gated like the isolated project tools. The command "slow" runs until its run ends.
 function workspaceTool() {
   const calls: string[] = [];
@@ -469,6 +450,53 @@ it('reports a run that its wall-clock deadline ended as a failure, in the chat a
   await vi.waitFor(async () => expect(await runtime.routines.list(id))
     .toMatchObject([{ state: 'finished', revision: 2, lastRun: { status: 'failed', reason: 'time limit reached' } }]), { timeout: 5000 });
   expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+});
+
+it('gives a streaming reply one finishing window and resumes from its saved text and completed tools after a restart', async () => {
+  const clock = manualClock();
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  let resumedPrompt = '';
+  const options: Partial<RuntimeOptions> = {
+    extensions: [extension], profiles: [developer], workspaceApproval, clock, runTimeoutMs: 120_000,
+    mockResponse: ctx => {
+      if (!ctx.messages.some(message => message.role === 'toolResult')) {
+        return fauxAssistantMessage(fauxToolCall('bash', { command: 'create patch' }), { stopReason: 'toolUse' });
+      }
+      const users = ctx.messages.filter(message => message.role === 'user');
+      if (users.length === 1) return fauxAssistantMessage('Here is the patch.\n' + '+more patch text\n'.repeat(1000));
+      resumedPrompt = contentText(users.at(-1)!.content);
+      return fauxAssistantMessage('Remaining patch lines.');
+    }
+  };
+  let runtime = await open(options);
+  const { id } = await runtime.create({ yolo: true });
+  await expect(runtime.resume(id, '1')).rejects.toMatchObject({ status: 409 });
+  await runtime.submit(id, 'Make a patch.', 'patch');
+  await until(runtime, id, 'partial patch', state => state.partial.includes('Here is the patch.') || undefined);
+  await clock.advance(120_000);
+  expect((await runtime.get(id)).status).toBe('running');
+  await clock.advance(90_000);
+  const failed = await settled(runtime, id);
+  expect(failed).toMatchObject({ status: 'failed', error: 'time limit reached', resumableRunId: expect.any(String) });
+  const partial = failed.messages.at(-1)!.text;
+  expect(partial).toContain('Here is the patch.');
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  const run = failed.resumableRunId!;
+  expect((await runtime.get(id)).resumableRunId).toBe(run);
+  await runtime.configure(id, { archived: true });
+  await expect(runtime.resume(id, run)).rejects.toMatchObject({ status: 409 });
+  await runtime.configure(id, { archived: false });
+  const [first, duplicate] = await Promise.all([runtime.resume(id, run), runtime.resume(id, run)]);
+  expect(first).toEqual(duplicate);
+  const done = await settled(runtime, id);
+  expect(done.status).toBe('idle');
+  expect(done.resumableRunId).toBeUndefined();
+  expect(done.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Make a patch.', 'Resume response']);
+  expect(done.messages.at(-1)?.text).toBe('Remaining patch lines.');
+  expect(resumedPrompt).toContain(JSON.stringify(partial));
+  expect(calls).toEqual(['create patch']);
+  expect(await runtime.resume(id, run)).toEqual(first);
 });
 
 it('checks the current profile policy when a formerly permitted tool executes after restart', async () => {

@@ -12,6 +12,7 @@ import { publishArtifactTool, readArtifactTool, WebArtifactEntry } from './web-a
 
 export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
 export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number }>('pipal.routine-message');
+export const ResumeMessage = defineEntry('pipal.resume');
 
 /** The specialist conversation a delegate call's details name. */
 export function delegatedConversation(name: string, details: unknown) {
@@ -54,6 +55,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
   }
   const base = { id, text: contentText(message.content), timestamp: message.timestamp };
   if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name };
+  if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: 'Resume response' };
   if (message.role === 'toolResult') {
     return { ...base, role: 'tool', name: message.toolName, failed: message.isError,
       ...(message.toolName === readArtifactTool && !message.isError && { text: 'Read saved artifact source.' }),
@@ -98,6 +100,10 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
  */
 export type Metadata = {
   title: string; archived: boolean; createdAt: number; profile: string; deadline: number; yoloScope?: string; timeLimit?: true;
+  /** A bounded workspace operation currently using its own timeout on this top-level run. */
+  toolTime?: { startedAt: number; limitMs: number };
+  /** One final window for a reply already streaming when the deadline arrives. */
+  replyGraceMs?: number;
 };
 export const Chat = defineDoc<Metadata>({
   kind: 'pipal.chat', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
@@ -140,6 +146,8 @@ export function snapshot(
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
+    ...(!live.run && !view.conversation.owner && !meta.archived && live.runFailure?.reason === 'aborted'
+      && { resumableRunId: String(live.runFailure.taskId) }),
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
     liveTools: (live.tools ?? []).map(tool => {

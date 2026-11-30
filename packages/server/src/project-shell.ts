@@ -8,6 +8,7 @@ import { defineExtension, defineTool, type Extension, type ToolExecutionApi } fr
 import { FileError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
+import { withWorkspaceToolTime } from '@pipal/core';
 import { projectCoding } from './project-coding.ts';
 import { projectShellName } from './extension-names.ts';
 
@@ -17,6 +18,7 @@ const label = 'pipal.project';
 const fileLimit = 512 * 1024;
 // Docker Desktop can take several seconds to leave Resource Saver.
 const dockerTimeout = 60_000;
+const cloneTimeoutSeconds = 3600;
 // Bash checks the working directory, then runs the command exactly as `bash -c` would.
 const enter = `[ -d "$1" ] || { printf 'No such project directory: %s\\n' "$1" >&2; exit 2; }; cd -P -- "$1" || exit; unset OLDPWD; exec /bin/bash --noprofile --norc -c "$2"`;
 export { projectShellName };
@@ -177,9 +179,9 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   const longest = createArgs('pipal-project-' + randomUUID(), 3600, [], false);
   function streamCommand(command: string[], timeout: number, api: ToolExecutionApi, ctx: Context, cloneStage?: string) {
     return run(command, timeout, ctx.abortSignal, false, async name => {
-      const result = await environment.exec(['docker', 'start', '--attach', name], {
+      const result = await withWorkspaceToolTime(ctx, timeout * 1000, () => environment.exec(['docker', 'start', '--attach', name], {
         timeout: timeout + 3, window: api.outputWindow, onOutput: (text, _context, info) => api.output(text, info.skipped)
-      }, ctx);
+      }, ctx));
       if (result.ok) return result.value;
       if (result.error.code === 'timeout') return { exitCode: 124, timedOut: true };
       ctx.abortSignal?.throwIfAborted();
@@ -218,8 +220,8 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
           // Fixed argv and an empty mount. Git gets neither host credentials nor workspace configuration or hooks.
           const command = ['env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/tmp', 'GIT_TERMINAL_PROMPT=0',
             'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', `GIT_ALLOW_PROTOCOL=${remote.protocol === 'https:' ? 'https' : 'http:https'}`,
-            'git', '-c', 'core.hooksPath=/dev/null', 'clone', '--template=', '--', remote.href, workspace];
-          const { exitCode } = await streamCommand(command, 3600, api, ctx, stage);
+            'git', '-c', 'core.hooksPath=/dev/null', 'clone', '--progress', '--template=', '--', remote.href, workspace];
+          const { exitCode } = await streamCommand(command, cloneTimeoutSeconds, api, ctx, stage);
           if (exitCode !== 0) throw new Error(`Git clone exited with code ${exitCode}.`);
           await manageClone('publish', stage, directory, ctx.abortSignal);
         } catch (error) {
@@ -239,7 +241,7 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
       parameters: obj({
         command: str({ minLength: 1 }),
         working_dir: opt(str({ description: 'Directory inside /workspace. Relative paths start at /workspace.' })),
-        timeout: opt(int({ minimum: 1, maximum: 3600, description: 'Timeout in seconds. Defaults to 60.' }))
+        timeout: opt(int({ minimum: 1, maximum: 3600, description: 'Command timeout in seconds, separate from the response deadline. Defaults to 60. Allow more time for slow commands.' }))
       }),
       replay: 'unsafe',
       outputLimits: { retain: 'tail' },

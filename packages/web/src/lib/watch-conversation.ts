@@ -141,6 +141,7 @@ export function conversationReplica(id: string) {
         (next.before !== undefined && !index(next.before)) ||
         (next.error !== undefined && typeof next.error !== 'string') ||
         (next.runId !== undefined && typeof next.runId !== 'string') ||
+        (next.resumableRunId !== undefined && typeof next.resumableRunId !== 'string') ||
         (next.yolo !== undefined && next.yolo !== true) ||
         !object(next.contextWindow) || !Number.isFinite(next.contextWindow.used) ||
         (next.contextWindow.limit !== null && !Number.isFinite(next.contextWindow.limit)) ||

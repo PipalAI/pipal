@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { ExecutionError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createRuntime } from '@pipal/core';
 import { loadProfiles } from '@pipal/core/profiles';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { manualClock } from '../../../tests/manual-clock.ts';
 import { loadIsolatedProject } from '../src/isolated-project.ts';
 import { createProjectTools } from '../src/project-shell.ts';
 
@@ -200,7 +203,7 @@ it('clones on demand into an isolated staging mount and publishes only completed
   expect(enabled.scope).not.toBe(offline.scope);
   const clone = enabled.shell.tools!.find(tool => tool.name === 'git_clone')!;
   const url = 'https://code.example/team/project.git';
-  const checkout = (directory: string, remote = url) => clone.execute({ directory, url: remote }, {} as never, {} as never);
+  const checkout = (directory: string, remote = url) => clone.execute({ directory, url: remote }, {} as never, { value: () => undefined } as never);
   let exitCode = 0;
   const network = vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async ([, , , name]) => {
     const create = docker.mock.calls.find(([, args]) => args[0] === 'create' && args[2] === name)![1];
@@ -209,7 +212,7 @@ it('clones on demand into an isolated staging mount and publishes only completed
     expect(create.filter(arg => arg === '--mount')).toHaveLength(1);
     expect(create).toContain('--network=bridge');
     expect(create[create.indexOf('--workdir') + 1]).toBe('/tmp');
-    expect(create.slice(create.indexOf('git'))).toEqual(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--template=', '--', url, '/workspace']);
+    expect(create.slice(create.indexOf('git'))).toEqual(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--progress', '--template=', '--', url, '/workspace']);
     expect(create).toContain('GIT_ALLOW_PROTOCOL=https');
     await writeFile(join(root, mount.split('volume-subpath=')[1], 'README'), 'fixture');
     return { ok: true, value: { exitCode } };
@@ -246,9 +249,85 @@ it('discards a stopped clone before another project action can run', async () =>
     await new Promise(resolve => stop.signal.addEventListener('abort', resolve, { once: true }));
     return { ok: true, value: { exitCode: 1 } };
   });
-  const pending = clone.execute({ directory: 'sample', url: 'https://code.example/repo.git' }, {} as never, { abortSignal: stop.signal } as never);
+  const pending = clone.execute({ directory: 'sample', url: 'https://code.example/repo.git' }, {} as never,
+    { abortSignal: stop.signal, value: () => undefined } as never);
   await started.promise;
   stop.abort();
   await expect(pending).rejects.toThrow(/abort/i);
   expect(await readdir(root)).toEqual([]);
+});
+
+it.each([
+  { profile: 'developer', call: fauxToolCall('git_clone', { url: 'https://code.example/repo.git', directory: 'sample' }),
+    result: 'Cloned into /workspace/sample', timedOut: false },
+  { profile: 'chat', call: fauxToolCall('bash', { command: 'git fsck --full', timeout: 600 }),
+    result: 'Project command exited with code 0.', timedOut: false },
+  { profile: 'developer', call: fauxToolCall('bash', { command: 'npm test', timeout: 180 }),
+    result: 'Project command timed out after 180s.', timedOut: true }
+])('uses the command timeout, then restores the reply budget for $profile: $result', async ({ profile, call, result, timedOut }) => {
+  const clock = manualClock();
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const answering = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
+  const project = await loadIsolatedProject({ enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } },
+    await loadProfiles(profilesDir, enabledExtensions));
+  vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async (_argv, options, ctx) => {
+    options?.onOutput?.('working\n', ctx, { stream: 'stderr' });
+    ctx.abortSignal?.addEventListener('abort', () => finish.resolve(), { once: true });
+    started.resolve();
+    await finish.promise;
+    return timedOut ? { ok: false, error: new ExecutionError('timeout', 'timeout') } : { ok: true, value: { exitCode: 0 } };
+  });
+  const runtime = await createRuntime({
+    dataDir: join(root, '.data'), ...project, clock, runTimeoutMs: 120_000,
+    mockResponse: async (ctx, options) => {
+      const tool = ctx.messages.findLast(message => message.role === 'toolResult');
+      if (tool) {
+        if (tool.toolName !== 'delegate') {
+          options?.signal?.addEventListener('abort', () => answer.resolve(), { once: true });
+          answering.resolve();
+          await answer.promise;
+        }
+        return fauxAssistantMessage('Done.');
+      }
+      if (!getCurrentTools(ctx.messages).some(tool => tool.name === 'bash')) {
+        return fauxAssistantMessage(fauxToolCall('delegate', { profile: 'developer', task: 'Check the repository.' }), { stopReason: 'toolUse' });
+      }
+      await clock.advance(30_000); // Model time before the command.
+      return fauxAssistantMessage(call, { stopReason: 'toolUse' });
+    }
+  });
+  try {
+    const yolo = call.name === 'bash';
+    const { id } = await runtime.create({ profile, yolo });
+    await runtime.submit(id, 'Check the repository.', 'long-command');
+    if (!yolo) for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+      const request = view.liveTools[0]?.approval;
+      if (!request) continue;
+      await runtime.approveWorkspace(id, request.taskId, true, request.park);
+      break;
+    }
+    await started.promise;
+    const worker = (await runtime.get(id)).liveTools[0]?.delegation?.conversationId ?? id;
+    await clock.advance(180_000);
+    expect((await runtime.get(worker)).status).toBe('running');
+    finish.resolve();
+    await answering.promise;
+    expect((await runtime.get(worker)).messages.findLast(message => message.role === 'tool'))
+      .toMatchObject({ name: call.name, failed: timedOut, text: expect.stringContaining(result) });
+    await clock.advance(89_999);
+    expect((await runtime.get(id)).status).toBe('running');
+    if (profile === 'chat') {
+      await clock.advance(1);
+      for (const chat of [id, worker]) expect(await runtime.get(chat)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+    } else {
+      answer.resolve();
+      for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+        if (view.status === 'running') continue;
+        expect(view.status).toBe('idle');
+        expect(view.messages.at(-1)?.text).toBe('Done.');
+        return;
+      }
+      throw new Error('The command received no reply.');
+    }
+  } finally { finish.resolve(); answer.resolve(); await runtime.close(); }
 });

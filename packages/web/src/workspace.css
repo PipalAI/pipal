@@ -178,6 +178,8 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .stop { width:auto; padding:0 10px; border:1px solid var(--danger); color:var(--danger); background:color-mix(in srgb,var(--danger) 10%,var(--pipal-background)); font:600 .75rem var(--pipal-font); }
 .stop:hover:not(:disabled) { background:color-mix(in srgb,var(--danger) 18%,var(--pipal-background)); }
 .connection-status { margin:0 0 .5rem; color:var(--muted); font-size:.76rem; }
+.resume-status { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem 1rem; margin-bottom:.5rem; }
+.resume-status p { margin:0; }
 .visually-hidden { position:absolute; width:1px; height:1px; padding:0; margin:-1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap; }
 .error,.unlock .error { color:var(--danger); margin:.5rem 0; font-size:.86rem; }
 .workspace-dialog { width:min(440px,calc(100% - 2rem)); max-height:85dvh; overflow:auto; border:2px solid var(--control-border); border-radius:var(--radius); background:var(--surface); color:var(--pipal-foreground); }

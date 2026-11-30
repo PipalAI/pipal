@@ -153,6 +153,8 @@ export interface ConversationSnapshot extends ConversationSummary {
   messages: ChatMessage[];
   status: 'idle' | 'running' | 'failed' | 'stopped';
   runId?: string;
+  /** The interrupted run a top-level chat can resume. Used to deduplicate retries and reject stale requests. */
+  resumableRunId?: string;
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {

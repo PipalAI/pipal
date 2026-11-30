@@ -16,9 +16,9 @@ dir = "./agents"
 [runtime]
 max_concurrent_runs = 2
 max_turns = 20
-# Counted from each message and shared with delegated specialists. Time spent waiting
-# for a workspace approval doesn't count, and a waiting run holds no concurrent-run slot.
-# A run that reaches the limit fails with "time limit reached".
+# Shared by the chat and its specialists. Approval waits pause the clock. Git clones and Bash
+# use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
+# After a timeout or Stop, choose Resume response to continue in the same chat.
 run_timeout_ms = 120000
 # Set OPENAI_API_KEY in the server environment before enabling a catalog model.
 # openai_model = "gpt-4.1-mini"
