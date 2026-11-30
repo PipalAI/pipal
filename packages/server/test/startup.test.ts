@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
+import pipal from '../../../package.json' with { type: 'json' };
 
 const { createServer, createRuntime, loadConfig } = vi.hoisted(() => ({
   createServer: vi.fn(),
@@ -40,7 +41,7 @@ it.each([
   vi.stubEnv('PIPAL_PASSKEY_RECOVERY', '0');
   vi.spyOn(process, 'umask').mockReturnValue(0o077);
   const ready = Promise.withResolvers<void>();
-  vi.spyOn(console, 'info').mockImplementation(() => ready.resolve());
+  const log = vi.spyOn(console, 'info').mockImplementation(() => ready.resolve());
   const starting = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const server = Object.assign(new EventEmitter(), { listen: () => starting.resolve() });
@@ -58,6 +59,7 @@ it.each([
     expect([responses.mock.calls.length, completions.mock.calls.length]).toEqual([0, 0]);
     server.emit('listening');
     await ready.promise;
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ event: 'ready', version: pipal.version });
     await vi.dynamicImportSettled();
     expect([responses.mock.calls.length, completions.mock.calls.length]).toEqual(expected);
   } finally {

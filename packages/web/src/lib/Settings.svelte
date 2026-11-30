@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { version } from '../../../../package.json';
   import type { ProviderStatus } from './ChatGPTLogin.svelte';
   import type { ApiError } from './api';
   import { readDisabledExtensions, setExtensionEnabled } from './extension-preferences';
@@ -84,7 +85,7 @@
     {/if}
   </section>
   <div class="setting-row">
-    <h3>Workspace session</h3>
+    <div><h3>Workspace session</h3><span>Pipal v{version}</span></div>
     <button disabled={busy || signingOut} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
   </div>
   {#if extensionErrors.length}

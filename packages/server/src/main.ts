@@ -10,6 +10,7 @@ import { createRuntime } from '@pipal/core';
 import { loadProfiles } from '@pipal/core/profiles';
 import { contains, createWorkspaceExtension } from '@pipal/core/workspace';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
+import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
@@ -86,7 +87,7 @@ async function start() {
     }
     if (config.deepseekModel) void import('@earendil-works/pi-ai/api/openai-completions').catch(() => {});
     console.info(JSON.stringify({
-      event: 'ready', origin: config.origin, url: config.origin + base,
+      event: 'ready', version: pipal.version, origin: config.origin, url: config.origin + base,
       ...(passkeys ? { passkeyCodeFile: passkeys.grant?.path } : { accessTokenFile: join(data, 'access-token') })
     }));
     const closed = once(server, 'close');

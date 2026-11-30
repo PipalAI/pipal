@@ -31,6 +31,14 @@ To use your ChatGPT plan, open **Settings** at the foot of the sidebar and choos
 
 Run Pipal on a Linux server or DigitalOcean Droplet with Caddy and systemd. Build with `pnpm build --base=/ai/` to serve the workspace at a path such as `https://home.example.com/ai/`. [Deployment guide](docs/deployment.md)
 
+## Versioning
+
+Pipal's core, server, and web client ship together. The root `package.json` holds their shared version. Read it with `pnpm pkg get version` from the repository root. **Settings → Workspace session** shows the web build's version, and the server logs its version in the `ready` event at startup. For an untagged checkout, include the output of `git describe --tags --match 'v[0-9]*' --always --dirty` in bug reports to identify the revision.
+
+Pipal uses semantic versioning. During `0.x`, bump the patch for compatible fixes and the minor for features or breaking changes. For example, renaming a configuration key or removing a documented extension hook requires a minor bump. Cut `1.0.0` when the documented interfaces are stable. From then on, breaking changes bump the major, compatible features bump the minor, and compatible fixes bump the patch. The HTTP API prefix (`/api/v1`) and the event stream's envelope version track protocol compatibility independently of the Pipal release.
+
+The first release uses the version already in the root manifest. For later releases, bump it once for the changes since the last tag. For example, `pnpm version patch --no-git-tag-version` prepares a patch bump for review. After verification, give the release commit an annotated `vMAJOR.MINOR.PATCH` tag matching the manifest. Summarize the changes and any migration steps in the tag message. [Verification steps](#verification)
+
 ## Conversations and tools
 
 Press **⌘K** (Mac) or **Ctrl+K** (Windows/Linux) to open the quick switcher. Search recent and archived chats by title, switch profiles, or choose an action. Use the arrow keys and Enter to open a result, or Escape to return to your draft. Actions with a slash command show the command beside their name. You can also enter it in the composer.

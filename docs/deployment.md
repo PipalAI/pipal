@@ -78,4 +78,6 @@ Start the engine before Pipal. If Pipal cannot reach the engine, the volume, or 
 
 ## Update and back up
 
+To deploy a release, run `git fetch --tags` in the checkout, choose a published `vMAJOR.MINOR.PATCH` tag, and read its release notes with `git show --no-patch <tag>`. Use that tag as the revision in the update procedure below. After restarting, the `ready` event in `journalctl -u pipal` reports the server version. [Versioning](../README.md#versioning)
+
 Stop Pipal with `sudo systemctl stop pipal` before backing up the whole `/var/lib/pipal` directory or replacing the running checkout. Save `/etc/pipal/` separately with the same private access as the store. To update, check out the intended revision in `/opt/pipal`, run `pnpm install --frozen-lockfile` and `pnpm build --base=/ai/`. Reinstall the supplied unit and run `sudo systemctl daemon-reload` if it changed. Start the service and repeat the health checks. Use the same data directory across updates and keep a single Pipal process on that store. [Backup and restore](backup.md)

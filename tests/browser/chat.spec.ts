@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer, type AddressInfo } from 'node:net';
+import pipal from '../../package.json' with { type: 'json' };
 
 type Harness = { origin: string; url: string; token: string };
 
@@ -92,6 +93,7 @@ test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isM
   await settingsButton.click();
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
   await expect(settings).toBeVisible();
+  await expect(settings.getByText('Pipal v' + pipal.version, { exact: true })).toBeVisible();
   await expect(settings.getByRole('button', { name: 'Close settings' })).toBeFocused();
   await page.keyboard.press('Escape');
   // The native dialog hides before its close event clears the active panel.

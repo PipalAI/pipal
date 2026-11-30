@@ -47,6 +47,7 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
     await cp(webSource, web, { recursive: true, filter: path =>
       !skipped.has(basename(path)) && (dirname(path) !== extensions || basename(path) === 'prompt-starters') });
     await symlink(join(webSource, 'node_modules'), join(web, 'node_modules'), 'dir');
+    await cp(join(project, 'package.json'), join(fixture, 'package.json'));
     await cp(join(project, 'tsconfig.base.json'), join(fixture, 'tsconfig.base.json'));
     await mkdir(join(fixture, 'scripts'));
     await cp(join(project, 'scripts/ui-extension.mjs'), cli);
