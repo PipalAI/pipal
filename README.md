@@ -31,6 +31,8 @@ To use your ChatGPT plan, open **Settings** at the foot of the sidebar and choos
 
 Run Pipal on a Linux server or DigitalOcean Droplet with Caddy and systemd. Build with `pnpm build --base=/ai/` to serve the workspace at a path such as `https://home.example.com/ai/`. [Deployment guide](docs/deployment.md)
 
+To install Pipal on Android, open the workspace's HTTPS URL in your browser. Choose **Install** from the browser menu. Depending on the browser version, it may appear under **Add to home screen** or **Install and create shortcut**.
+
 ## Versioning
 
 Pipal's core, server, and web client ship together. The root `package.json` holds their shared version. Read it with `pnpm pkg get version` from the repository root. **Settings → Workspace session** shows the web build's version, and the server logs its version in the `ready` event at startup. For an untagged checkout, include the output of `git describe --tags --match 'v[0-9]*' --always --dirty` in bug reports to identify the revision.
