@@ -720,10 +720,11 @@ test('uses consistent spacing between tool calls and results, including expanded
   await streamSnapshot(page, snapshot);
   await page.goto(harness.url + '/chats/' + snapshot.id);
   const rows = page.locator('.transcript details');
-  await expect(rows.locator('summary')).toHaveText([
+  await expect(rows.locator('summary .tool')).toHaveText([
     ...calls.map(call => call.name + ' · call'),
     ...calls.map(call => call.name + ' · result')
   ]);
+  await expect(rows.nth(3).locator('summary')).toContainText('Diagnostic output 0');
 
   async function measureGaps() {
     return rows.evaluateAll(elements => {
@@ -737,7 +738,9 @@ test('uses consistent spacing between tool calls and results, including expanded
   for (const gap of collapsed) expect(gap).toBeCloseTo(expectedGap, 0);
 
   await rows.nth(3).locator('summary').click();
-  await expect(page.getByText('Diagnostic output 0', {exact:true})).toBeVisible();
+  const expanded = rows.nth(3).locator('pre');
+  await expect(expanded).toBeVisible();
+  await expect(expanded).toHaveText('Diagnostic output 0');
   for (const gap of await measureGaps()) expect(gap).toBeCloseTo(expectedGap, 0);
 });
 
@@ -919,15 +922,15 @@ for (const location of ['chat', 'specialist transcript']) {
     const [parent] = await seedChats(page.request, harness, ['Repeated Bash command']);
     const command = JSON.stringify({command:'./run-checks.sh'});
     const prefix = 'Starting checks.\n';
-    const first = {name:'bash', status:'running', output:prefix + toolLines(1, 150) + 'First call only.\n'};
-    const replacement = {name:'bash', status:'running', output:prefix + toolLines(151, 300) + 'Second call only.\n'};
+    const first = {name:'bash', callId:'reused', status:'running', output:prefix + toolLines(1, 150) + 'First call only.\n'};
+    const replacement = {name:'bash', callId:'reused', status:'running', output:prefix + toolLines(151, 300) + 'Second call only.\n'};
     parent.status = 'running';
     const delegation = {conversationId:'98765', profile:'reviewer'};
     const snapshot = location === 'chat' ? parent : {...parent, id:delegation.conversationId, profile:delegation.profile};
     snapshot.runId = '101';
     snapshot.liveTools = [first];
     snapshot.messages = [{id:'100', role:'user', text:'Run the checks twice.'}, {
-      id:'101', role:'assistant', text:'', calls:[{id:'first', name:'bash', arguments:command}]
+      id:'101', role:'assistant', text:'', calls:[{id:'reused', name:'bash', arguments:command}]
     }];
     await streamSnapshot(page, snapshot);
     if (snapshot !== parent) {
@@ -939,7 +942,7 @@ for (const location of ['chat', 'specialist transcript']) {
     await page.goto(harness.url + '/chats/' + parent.id);
     if (snapshot !== parent) await page.getByRole('button', {name:/Code reviewer transcript/}).click();
 
-    const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+    const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator(':scope > pre');
     await expect(running).toContainText('First call only.');
     await expect.poll(() => fromEnd(running)).toBeLessThan(2);
     await scrollBox(running, -100);
@@ -948,7 +951,8 @@ for (const location of ['chat', 'specialist transcript']) {
       ? await page.getByRole('region', {name:'Code reviewer transcript'}).elementHandle()
       : undefined;
 
-    snapshot.messages.push({id:'108', role:'assistant', text:'', calls:[{id:'second', name:'bash', arguments:command}]});
+    snapshot.messages.push({id:'107', role:'tool', name:'bash', callId:'reused', text:'First call only.'},
+      {id:'108', role:'assistant', text:'', calls:[{id:'reused', name:'bash', arguments:command}]});
     snapshot.runId = '108';
     snapshot.liveTools = [replacement];
     snapshot.partial = 'Received the second call.';
@@ -1046,15 +1050,19 @@ test('shows live search actions and restores the saved steps and sources on relo
 test('preserves the full transcript when streaming advances during history loading', async ({page,harness,isMobile}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Paged chat']);
   const message = (id: number) => ({ id:String(id), role:'user' as const, text:'Message ' + id });
+  const clone = {id:'clone', name:'git_clone', arguments:JSON.stringify({url:'https://github.com/discourse/discourse', directory:'discourse'})};
   snapshot.before = 2;
-  snapshot.messages = [message(2), message(3)];
+  snapshot.messages = [{id:'2.0', role:'tool', name:clone.name, callId:clone.id, text:'Cloned into /workspace/discourse'}, message(2), message(3)];
   await streamSnapshot(page, snapshot);
   const release = Promise.withResolvers<void>();
   await page.route('**/history?before=2', async route => {
     await release.promise;
-    await route.fulfill({json:{messages:[message(1)]}});
+    await route.fulfill({json:{messages:[message(1), {id:'1.1', role:'assistant', text:'', calls:[clone]}]}});
   });
   await page.goto(harness.url + '/chats/' + snapshot.id);
+  const milestone = page.locator('.tool-activity > summary');
+  await expect(milestone).toContainText('Cloned into /workspace/discourse');
+  await expect(milestone).toContainText('git_clone · result');
   const requested = page.waitForRequest(request => request.url().endsWith('/history?before=2'));
   await page.getByRole('button', {name:'Load earlier messages'}).click();
   await requested;
@@ -1067,6 +1075,9 @@ test('preserves the full transcript when streaming advances during history loadi
   }
   const transcript = page.locator('article.user');
   await expect(transcript).toHaveText([/Message 1/, /Message 2/, /Message 3/, /Message 4/]);
+  await expect(milestone).toContainText('Clone discourse');
+  await expect(milestone).toContainText('Cloned into /workspace/discourse');
+  await expect(milestone).toContainText('git_clone · completed');
   if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
   await page.getByRole('link', {name:'Paged chat'}).click();
   await expect(transcript).toHaveText([/Message 1/, /Message 2/, /Message 3/, /Message 4/]);

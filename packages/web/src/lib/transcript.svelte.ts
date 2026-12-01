@@ -2,6 +2,8 @@ import type { ChatMessage, ConversationSnapshot } from '@pipal/core/contracts';
 import { api } from './api';
 
 type Page = Pick<ConversationSnapshot, 'messages' | 'before'>;
+type ToolCall = NonNullable<ChatMessage['calls']>[number];
+type LiveTool = ConversationSnapshot['liveTools'][number];
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
   const ids = new Set(window.map(message => message.id));
@@ -14,6 +16,40 @@ export class Transcript {
   #history = $state.raw<Page>();
   before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
   messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
+
+  // Render a call and its result in the assistant's original order. A page can start
+  // with an orphan result, and providers can reuse call IDs in a later round.
+  #toolHistory = $derived.by(() => {
+    const round = new Map<string, ToolCall>();
+    const results = new Map<ToolCall, ChatMessage>();
+    const entries = this.messages.filter(message => {
+      if (message.role !== 'tool') {
+        round.clear();
+        for (const call of message.calls ?? []) round.set(call.id, call);
+      } else if (message.callId && !message.delegation) {
+        const call = round.get(message.callId);
+        if (call && call.name === message.name && !results.has(call)) {
+          results.set(call, message);
+          return false;
+        }
+      }
+      return true;
+    });
+    return { entries, results, round };
+  });
+  get entries() { return this.#toolHistory.entries; }
+
+  liveCall(tool: LiveTool) {
+    if (!tool.callId || tool.approval || tool.delegation) return;
+    const call = this.#toolHistory.round.get(tool.callId);
+    return call?.name === tool.name ? call : undefined;
+  }
+
+  activity(call: ToolCall) {
+    const result = this.#toolHistory.results.get(call);
+    if (result) return { status: result.failed ? 'failed' : 'completed', output: result.text };
+    return this.snapshot?.liveTools.find(tool => this.liveCall(tool) === call);
+  }
 
   liveToolKey(index: number) {
     const snapshot = this.snapshot!;

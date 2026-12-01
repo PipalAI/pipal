@@ -904,11 +904,11 @@
           {:else}
             <div class="thread transcript-flow">
               {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
-              {#each chat.messages as msg (msg.id)}
+              {#each chat.entries as msg (msg.id)}
                 {#if msg.role === 'tool' && msg.delegation}
                   {@render delegateActivity(msg.delegation, msg.failed ? 'failed' : 'completed', false, msg.text)}
                 {:else}
-                  <ChatEntry {msg} anchor/>
+                  <ChatEntry {msg} transcript={chat} anchor/>
                 {/if}
               {/each}
               {#if current?.liveSearches?.length}<SearchActivity searches={current.liveSearches} live/>{/if}
@@ -923,7 +923,7 @@
                   {#key tool.approval.taskId}
                     <WorkspaceApproval id={current.id} name={tool.name} approval={tool.approval} unauthorized={report}/>
                   {/key}
-                {:else}
+                {:else if !chat.liveCall(tool)}
                   <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>
                 {/if}
               {/each}

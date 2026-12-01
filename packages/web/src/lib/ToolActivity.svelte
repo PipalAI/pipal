@@ -2,15 +2,19 @@
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { createScrollFollower } from './scroll-follow';
+  import { toolOutcome, toolPurpose } from './tool-summary';
 
-  let { name, status, output }: { name: string; status: string; output: string } = $props();
+  let { name, status, output, args }: { name: string; status: string; output: string; args?: string } = $props();
+  let purpose = $derived(toolPurpose(name, args));
   // A running or failed command is read from its end.
   let fromEnd = $derived(status === 'running' || status === 'failed');
   let autoOpen = $derived((name === 'bash' || name === 'powershell') && fromEnd);
   let open = $derived(autoOpen);
   // A carriage return rewinds to the start of the line, so each progress update replaces the one before it, as in a terminal.
-  let text = $derived(output.includes('\r') ? output.split('\n').map(line =>
-    line.split('\r').reduce((shown, next) => next + shown.slice(next.length))).join('\n') : output);
+  let body = $derived(status === 'call' ? args ?? output : output);
+  let text = $derived(body.includes('\r') ? body.split('\n').map(line =>
+    line.split('\r').reduce((shown, next) => next + shown.slice(next.length))).join('\n') : body);
+  let preview = $derived(!open && status !== 'call' && text ? toolOutcome(name, text, status === 'failed') : '');
   let shown = $state(untrack(() => text));
   let box = $state<HTMLPreElement>();
   let follow = $state(true);
@@ -37,24 +41,44 @@
 <details class="tool-activity" bind:open>
   <summary>
     <span class="caret"><Icon name="chevron"/></span>
-    <span>{name} <span class="status" class:failed={status === 'failed'}>· {status}</span></span>
+    {#if purpose || preview}
+      <span class="milestone">
+        {#if purpose}<strong>{purpose}</strong>{/if}
+        {#if preview}<span class="preview">{preview}</span>{/if}
+      </span>
+    {/if}
+    <span class="tool">{name} <span class="status" class:failed={status === 'failed'}>· {status}</span></span>
   </summary>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable output needs keyboard focus.) -->
   <pre bind:this={box} tabindex="0" onscroll={(event) => {
     if (open && fromEnd) follow = trackScroll(event.currentTarget);
   }}>{shown}</pre>
+  {#if args && status !== 'call'}
+    <details class="arguments">
+      <summary>Arguments</summary>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The complete arguments need keyboard scrolling.) -->
+      <pre tabindex="0">{args}</pre>
+    </details>
+  {/if}
 </details>
 
 <style>
   .tool-activity { line-height:1.5; overflow-wrap:anywhere; }
-  summary { display:flex; align-items:center; gap:.5rem; min-height:2.25rem; list-style:none; }
-  summary::-webkit-details-marker { display:none; }
+  .tool-activity > summary { display:flex; align-items:center; gap:.5rem; min-height:2.25rem; list-style:none; }
+  .tool-activity > summary::-webkit-details-marker { display:none; }
   summary:hover { background:var(--tint); }
   summary:focus-visible, pre:focus-visible { outline-offset:-2px; }
   .caret { display:inline-flex; flex:none; color:var(--muted); }
   .caret :global(svg) { width:12px; height:12px; }
-  details[open] .caret { transform:rotate(90deg); }
+  .tool-activity[open] > summary .caret { transform:rotate(90deg); }
+  .milestone { flex:1; display:grid; gap:.12rem; min-width:0; }
+  .milestone > * { display:-webkit-box; -webkit-line-clamp:2; line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .milestone strong { color:var(--pipal-foreground); font-weight:550; }
+  .preview { color:var(--muted); }
+  .tool { color:var(--muted); }
+  .milestone + .tool { flex:none; max-width:38%; font-size:.72rem; text-align:end; }
   .status { color:var(--muted); }
   .failed { color:var(--danger); }
   pre { max-height:min(24rem,50dvh); white-space:pre-wrap; }
+  .arguments { margin:0; border:0; border-top:1px solid var(--line); border-radius:0; }
 </style>

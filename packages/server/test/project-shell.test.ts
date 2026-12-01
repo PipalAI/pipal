@@ -129,7 +129,8 @@ it('removes containers an earlier process left on the first call and limits CPUs
 
 it('creates each container with exactly the isolation flags and only the project volume', async () => {
   const exec = attach(async () => ({ ok: true, value: { exitCode: 0 } }));
-  expect(await run(fauxToolCall('bash', { command: 'make', working_dir: 'build/release' }))).toMatchObject([{ failed: false }]);
+  expect(await run(fauxToolCall('bash', { command: 'make', working_dir: 'build/release', description: 'Build the release' })))
+    .toMatchObject([{ failed: false }]);
   const [create, options] = docker.mock.calls.find(([args]) => args[0] === 'create')!;
   const name = create[2];
   expect(name).toMatch(/^pipal-project-[0-9a-f-]{36}$/);

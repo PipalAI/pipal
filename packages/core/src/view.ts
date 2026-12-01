@@ -57,7 +57,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
   if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name };
   if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: 'Resume response' };
   if (message.role === 'toolResult') {
-    return { ...base, role: 'tool', name: message.toolName, failed: message.isError,
+    return { ...base, role: 'tool', callId: message.toolCallId, name: message.toolName, failed: message.isError,
       ...(message.toolName === readArtifactTool && !message.isError && { text: 'Read saved artifact source.' }),
       ...(message.toolName === publishArtifactTool && message.isError && { text: withoutReceivedArguments(base.text) }),
       ...delegateDetails(message.toolName, message.details) };
@@ -153,7 +153,7 @@ export function snapshot(
     liveTools: (live.tools ?? []).map(tool => {
       const request = approval(tool);
       return {
-        name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
+        callId: tool.callId, name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
         ...delegateDetails(tool.name, tool.details, requests), ...(request && { approval: request })
       };
     }),

@@ -72,8 +72,8 @@
   {#if transcript.before}
     <button type="button" onclick={loadEarlier} disabled={paging}>Load earlier messages</button>
   {/if}
-  {#each transcript.messages as msg (msg.id)}
-    <ChatEntry {msg} assistantName={name} userName="Delegated task"/>
+  {#each transcript.entries as msg (msg.id)}
+    <ChatEntry {msg} {transcript} assistantName={name} userName="Delegated task"/>
   {/each}
   {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
   {#each snapshot?.liveTools ?? [] as tool, index (transcript.liveToolKey(index))}
@@ -81,7 +81,7 @@
       {#key tool.approval.taskId}
         <WorkspaceApproval {id} name={tool.name} approval={tool.approval} {unauthorized}/>
       {/key}
-    {:else}
+    {:else if !transcript.liveCall(tool)}
       <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>
     {/if}
   {/each}

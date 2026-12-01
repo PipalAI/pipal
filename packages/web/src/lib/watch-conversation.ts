@@ -61,7 +61,7 @@ const delegation = shape({
 });
 const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
-  routineName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), failed: optional(boolean),
+  routineName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
   textFiles: optional(list(shape({ name: string, text: string }))),
   attachments: optional(list(shape({ id: string, name: string, mimeType: string, mode: optional(string) }))),
   calls: optional(list(shape({ id: string, name: string, arguments: string }))),
@@ -69,7 +69,7 @@ const messages = list(shape({
   artifact: optional(artifact), delegation: optional(delegation)
 }));
 const liveTools = list(shape({
-  name: string, status: string, output: string, approval: optional(approval), delegation: optional(delegation)
+  name: string, callId: optional(string), status: string, output: string, approval: optional(approval), delegation: optional(delegation)
 }));
 const liveSearches = optional(list(search));
 const thinkingLevel = oneOf(...thinkingLevels);

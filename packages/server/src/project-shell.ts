@@ -240,6 +240,7 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
       description: 'Run offline Bash in the isolated project at /workspace. Writes persist in the project volume.',
       parameters: obj({
         command: str({ minLength: 1 }),
+        description: opt(str({ description: 'Short action label for the transcript, e.g. "Check Docker access".' })),
         working_dir: opt(str({ description: 'Directory inside /workspace. Relative paths start at /workspace.' })),
         timeout: opt(int({ minimum: 1, maximum: 3600, description: 'Command timeout in seconds, separate from the response deadline. Defaults to 60. Allow more time for slow commands.' }))
       }),

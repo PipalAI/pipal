@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { obj, str } from '@earendil-works/pi-schema';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
 import { manualClock } from '../manual-clock.ts';
@@ -28,6 +29,67 @@ async function send(page: Page, text: string) {
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
   await page.getByRole('button', { name: 'Send' }).click();
 }
+
+test('shows the purpose and actual outcome of each Bash call during a run and after reload', async ({ page }) => {
+  const release = Promise.withResolvers<void>();
+  const environment = new NodeExecutionEnv({ cwd: process.cwd() });
+  const errorScript = 'console.error("Missing fixture dependency"); process.exitCode = 7';
+  const command = 'node -e ' + JSON.stringify(errorScript);
+  const extension = defineExtension({ name: 'test.milestones', tools: [defineTool({
+    name: 'bash', description: 'Run the fixture commands.', parameters: obj({ command: str(), description: opt(str()) }),
+    async execute(args, api, ctx) {
+      const argv = args.command === 'node --version' ? ['--version'] : ['-e', errorScript];
+      const result = await environment.exec([process.execPath, ...argv], { onOutput: text => api.output(text) }, ctx);
+      if (!result.ok) throw new Error(result.error.message);
+      const { exitCode } = result.value;
+      if (exitCode === 0) await release.promise;
+      return { isError: exitCode !== 0, diagnostics: [{
+        severity: exitCode === 0 ? 'info' : 'error', code: 'exit_code', message: 'Project command exited with code ' + exitCode + '.'
+      }] };
+    }
+  })] });
+  await withBrowserHost({
+    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    extensions: [extension], workspaceApproval: { scope: 'fixture', extensions: [extension.name] },
+    mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Checks finished.')
+      : fauxAssistantMessage([fauxToolCall('bash', { command: 'node --version', description: 'Check Node version' }),
+        fauxToolCall('bash', { command })], { stopReason: 'toolUse' })
+  }, async ({ url, token }) => {
+    const rows = page.locator('.tool-activity');
+    const first = rows.nth(0).locator(':scope > summary');
+    const second = rows.nth(1).locator(':scope > summary');
+    const approval = page.getByRole('region', { name: 'Workspace approval' });
+    const approve = approval.getByRole('button', { name: 'Approve', exact: true });
+    try {
+      await signIn(page, url, token);
+      await send(page, 'Run both checks.');
+      await expect(approval.locator('pre')).toContainText('"command": "node --version"');
+      await approve.click();
+      await expect(first).toContainText('Check Node version');
+      await expect(first).toContainText('bash · running');
+      await expect(rows.nth(0).locator(':scope > pre')).toContainText(process.version);
+      await first.click();
+      await expect(first).toContainText(process.version);
+    } finally { release.resolve(); }
+
+    await expect(approval.locator('pre')).toContainText(JSON.stringify(command));
+    await approve.click();
+    await expect(page.getByText('Checks finished.', { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(rows).toHaveCount(2);
+    await expect(first).toContainText('Check Node version');
+    await expect(first).toContainText(process.version);
+    await expect(first).toContainText('bash · completed');
+    await expect(second).toContainText(command); // Calls without a description keep the actual command.
+    await expect(second).toContainText('bash · failed');
+    await expect(rows.nth(1).locator(':scope > pre')).toContainText('exited with code 7');
+    await second.click();
+    await expect(second.locator('.preview')).toHaveText('Missing fixture dependency');
+    await first.click();
+    await rows.nth(0).getByText('Arguments', { exact: true }).click();
+    await expect(rows.nth(0).locator('.arguments pre')).toContainText('"command": "node --version"');
+  });
+});
 
 test('resumes a timed-out reply after reload and keeps the composer draft', async ({ page }) => {
   const clock = manualClock();

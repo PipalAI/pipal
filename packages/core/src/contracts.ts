@@ -143,6 +143,8 @@ export interface ChatMessage extends HostedSearchMetadata {
   attachments?: AttachmentInfo[];
   timestamp?: number;
   name?: string;
+  /** Provider call ID on a tool result. Match within the assistant's tool round. */
+  callId?: string;
   delegation?: Delegation;
   artifact?: WebArtifactRef;
   calls?: { id: string; name: string; arguments: string }[];
@@ -158,7 +160,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {
-    name: string; status: string; output: string; delegation?: Delegation;
+    callId?: string; name: string; status: string; output: string; delegation?: Delegation;
     approval?: WorkspaceApprovalRequest;
   }[];
   error?: string;

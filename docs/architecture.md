@@ -373,7 +373,7 @@ Pi draws conversation, entry, task, submission, and document IDs from one counte
 | Request ID | 1 to 128 characters of `[A-Za-z0-9_-]` over HTTP | Chosen by the client and scoped to one conversation. Core checks only the length. |
 | Delegate request ID | `delegate:<taskId>` | Built from the delegate call’s task ID, so a replay finds its submission. HTTP request IDs cannot contain the colon. |
 | Upload ID | Lowercase UUID | `randomUUID()`, which also names `uploads/<id>/`. It belongs to no conversation or session. |
-| Tool call ID | Provider string | The tool call block’s ID, shown as `calls[].id` |
+| Tool call ID | Provider string | The assistant’s `calls[].id` matches `callId` on live tools and saved results in the same tool round. The transcript uses it to show progress and output alongside the original arguments. |
 | Search activity ID | Provider string or `search-<n>` | The provider’s item ID, or a provisional ID from the Responses output index |
 | Sign-in attempt ID | UUID | Created by `providerLogin()` and valid only for the session that started it |
 | Session ID | 43-character base64url | 32 random bytes, held in host memory and in the `pipal_session` cookie |
