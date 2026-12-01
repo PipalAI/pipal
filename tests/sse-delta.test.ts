@@ -29,7 +29,7 @@ let dir: string | undefined;
 let runtime: PipalRuntime | undefined;
 
 async function host(watch?: PipalRuntime['watch'], options?: Omit<Parameters<typeof createRuntime>[0], 'dataDir'>, shutdown?: AbortSignal) {
-  dir = await mkdtemp(join(tmpdir(), 'pipal-sse-delta-'));
+  dir ??= await mkdtemp(join(tmpdir(), 'pipal-sse-delta-'));
   runtime = await createRuntime({ dataDir: dir, ...options });
   if (watch) vi.spyOn(runtime, 'watch').mockImplementation(watch);
   const app = createApp({ runtime, dataDir: dir, origin, token, shutdown });
@@ -73,19 +73,24 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
   const partial = 'α first line\r\nevent: fake\ndata: content 🙂'.repeat(3);
   const output = 'discard this. ' + partial;
   const tools = [{ name: 'bash', status: 'running', output }];
-  const running: ConversationSnapshot = { ...first, status: 'running', partial, liveTools: tools, before: 17, yolo: true };
+  const background = { taskId: '3', trigger: 'threshold' as const, blocking: false, attempt: 1 };
+  const running: ConversationSnapshot = { ...first, status: 'running', partial, liveTools: tools, before: 17, yolo: true,
+    compactions: [background] };
   const next: ConversationSnapshot = {
     ...running, partial: partial + '\ud83d',
+    compactions: [background, { taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { at: 42, reason: 'rate_limit' } }],
     liveTools: [{ ...tools[0], output: partial + ' tail', approval: { taskId: '4', park: 1, arguments: '{}' } }],
     liveSearches: [{ id: 'q', status: 'running', query: 'a' }]
   };
   const moved = {
     ...next, partial: partial + '🙂', liveTools: [{ ...tools[0], output: 'replacement' }],
+    compactions: [background],
     messages: [first.messages[1], { id: '3.0', role: 'assistant' as const, text: 'New reply', failed: undefined }]
   };
-  const failed: ConversationSnapshot = { ...first, messages: moved.messages, status: 'failed', error: 'turn limit' };
+  const failed: ConversationSnapshot = { ...first, messages: moved.messages, status: 'failed', error: 'model error', failureReason: 'context_limit',
+    lastCompactionFailure: { taskId: '4', trigger: 'overflow', reason: 'unavailable' } };
   const steps = [first, running, { ...running, error: undefined, liveTools: [{ ...tools[0] }] }, next, moved, failed,
-    { ...failed, status: 'idle' as const, error: undefined }];
+    { ...first, messages: moved.messages }];
   const { request } = await host(async function* () { yield* steps; });
   const path = '/conversations/1/events';
   const delta = await request(path + '?compact=1&delta=1');
@@ -108,6 +113,73 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
     const expected = steps.map((snapshot, i) => query === '?compact=1' && snapshot.messages === steps[i - 1]?.messages
       ? encode('update', { snapshot: { ...snapshot, messages: undefined } }) : encode('snapshot', { snapshot })).join('');
     expect(await (await request(path + query)).text()).toBe(expected);
+  }
+});
+
+it('restores generation backoff on reconnect after reopening SQLite and deletes it on wake and stop', async () => {
+  // Hold Pi's clock still across reconnects. Its actual scheduler, storage and timers run normally.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const now = Date.now();
+  const secret = 'private-provider-response';
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const options = { mockResponse: async () => {
+    if (++calls === 2) {
+      await release.promise;
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: secret });
+    }
+    return fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429: ' + secret });
+  } };
+  let app = await host(undefined, options);
+  const { id } = await app.runtime.create();
+  const path = '/conversations/' + id;
+  async function connect() {
+    const response = await app.request(path + '/events?delta=1', 'GET', undefined, AbortSignal.timeout(5000));
+    const reader = response.body!.getReader();
+    const replica = conversationReplica(id);
+    return { close: () => reader.cancel(), async until(matches: (s: ConversationSnapshot) => boolean) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error('Watch ended before the expected state');
+        const wire = new TextDecoder().decode(value);
+        expect(wire).not.toContain(secret);
+        const { type, data } = frame(wire);
+        const view = replica.receive(type, data);
+        if (typeof view === 'string') throw new Error('Invalid frame: ' + view);
+        if (matches(view)) return { type, view };
+      }
+    } };
+  }
+  let stream = await connect();
+  try {
+    expect((await stream.until(() => true)).type).toBe('snapshot');
+    await app.runtime.submit(id, 'First request', 'one');
+    const pending = await stream.until(s => !!s.retry);
+    expect(pending.type).toBe('delta');
+    expect(pending.view.retry).toEqual({ at: now + 250, attempt: 1, reason: 'rate_limit' });
+    await stream.close();
+    await app.runtime.close();
+    app = await host(undefined, options);
+    expect(await (await app.request(path)).json()).toEqual(pending.view);
+    stream = await connect();
+    expect(await stream.until(() => true)).toEqual({ type: 'snapshot', view: pending.view });
+
+    vi.setSystemTime(now + 250);
+    expect((await stream.until(s => !s.retry && s.status === 'running')).type).toBe('delta');
+    release.resolve();
+    expect((await stream.until(s => s.status === 'failed')).view).toMatchObject({ error: 'model error', failureReason: 'unknown' });
+    await app.runtime.submit(id, 'Next request', 'two');
+    const next = await stream.until(s => !!s.retry);
+    expect(next.view.failureReason).toBeUndefined();
+    await app.runtime.stop(id);
+    const stopped = await stream.until(s => s.status === 'stopped');
+    expect(stopped.view.retry).toBeUndefined();
+    expect(stopped.view.failureReason).toBeUndefined();
+    expect(stopped.view).toEqual(await (await app.request(path)).json());
+    expect(calls).toBe(3);
+  } finally {
+    release.resolve();
+    await stream.close();
   }
 });
 
@@ -189,20 +261,24 @@ it('reconnects the browser after invalid edits or resync and keeps unsupported v
   try {
     const original = Source.opened[0];
     expect(original.url).toMatch(/\/events\?delta=1$/);
-    original.send('snapshot', { version: 1, snapshot: first });
+    const previous: ConversationSnapshot = { ...first, status: 'running', retry: { at: 123, attempt: 1, reason: 'rate_limit' },
+      compactions: [{ taskId: '7', trigger: 'threshold', blocking: false, attempt: 1 }] };
+    original.send('snapshot', { version: 1, snapshot: previous });
     original.send('delta', { version: 1, revision: 1, edits: [
       ['set', ['messages', 0, 'text'], 'Changed'],
       ['set', ['liveSearches'], 'not an array']
     ] });
     expect(original.readyState).toBe(Source.CLOSED);
-    expect(views).toEqual([first]);
+    expect(views).toEqual([previous]);
     expect(reconnecting).toHaveBeenCalledTimes(1);
     expect(incompatible).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3000);
     const reconnected = Source.opened[1];
-    original.send('snapshot', { version: 1, snapshot: first });
+    original.send('snapshot', { version: 1, snapshot: previous });
     reconnected.send('snapshot', { version: 1, snapshot: { ...first, title: 'Reconnected', messages: [] } });
     reconnected.send('delta', { version: 1, revision: 1, edits: [['set', ['partial'], 'Continues']] });
+    expect(views[1].retry).toBeUndefined();
+    expect(views[1].compactions).toBeUndefined();
     expect(views.map(view => [view.title, view.partial, view.messages.length])).toEqual([
       ['Delta', '', 2], ['Reconnected', '', 0], ['Reconnected', 'Continues', 0]
     ]);
@@ -254,6 +330,7 @@ it('requires a first snapshot and recovers a silent visible stream while leaving
     document.hidden = false;
     document.dispatchEvent(new Event('visibilitychange'));
     expect(Source.opened).toHaveLength(3);
+    expect(reconnecting).toHaveBeenCalledTimes(3);
   } finally { stop(); }
   await advance(timeout * 2);
   expect(Source.opened).toHaveLength(3);
@@ -278,6 +355,12 @@ it('resyncs on the same invalid status in a delta', () => {
 });
 
 it.each([
+  ['retry', { attempt: 0, at: 1000, reason: 'rate_limit' }],
+  ['retry', { attempt: 1, at: 1000, reason: 'raw provider response' }],
+  ['compactions', [{ taskId: '4', trigger: 'threshold', blocking: 'false', attempt: 1 }]],
+  ['compactions', [{ taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { at: 'soon', reason: 'unavailable' } }]],
+  ['lastCompactionFailure', { taskId: '4', trigger: 'threshold', reason: 'raw provider response' }],
+  ['failureReason', 'raw provider response'],
   ['liveSearches', 'not an array'],
   ['liveSearches', [{ id: 'search', status: 'running', queries: [42] }]],
   ['messages', [{ ...first.messages[0], timestamp: 'now' }]],
@@ -293,13 +376,14 @@ it.each([
   } }]]
 ] as const)('rejects malformed %s on full and delta frames (%j)', (field, value) => {
   const replica = conversationReplica(first.id);
-  const baseline = replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: first })) as ConversationSnapshot;
-  expect(replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: { ...first, [field]: value } }))).toBe('incompatible');
+  const initial: ConversationSnapshot = field === 'failureReason' ? { ...first, status: 'failed', error: 'model error' } : { ...first, status: 'running' };
+  const baseline = replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: initial })) as ConversationSnapshot;
+  expect(replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: { ...initial, [field]: value } }))).toBe('incompatible');
   expect(() => replica.receive('delta', JSON.stringify({
     version: 1, revision: 1, edits: [['set', ['messages', 0, 'text'], 'Changed'], ['set', [field], value]]
   }))).toThrow();
   const next = replica.receive('delta', '{"version":1,"revision":1,"edits":[["set",["partial"],"valid"]]}') as ConversationSnapshot;
-  expect(next).toEqual({ ...first, partial: 'valid' });
+  expect(next).toEqual({ ...initial, partial: 'valid' });
   expect(next.messages).toBe(baseline.messages);
 });
 

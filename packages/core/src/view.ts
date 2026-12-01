@@ -4,7 +4,8 @@ import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type {
-  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, TextFile, WebArtifactRef, WorkspaceApprovalRequest, WorkspaceChoice
+  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, ModelFailureReason, RetrySchedule,
+  TextFile, WebArtifactRef, WorkspaceApprovalRequest, WorkspaceChoice
 } from './contracts.ts';
 import type { Worker } from './workers.ts';
 import type { TaskId } from '@earendil-works/pi-durable';
@@ -141,6 +142,25 @@ export function resumableTask(meta: Metadata, live: LiveState) {
   if (live.runFailure.reason === 'aborted' || live.runFailure.reason === 'turn_limit') return live.runFailure.taskId;
 }
 
+// Pi's diagnostic can include the request, headers or provider response body. Only return a fixed category.
+function publicFailureReason(detail = ''): ModelFailureReason {
+  const text = detail.slice(0, 4096).replace(/^Summarization failed: /, '');
+  const status = /^(?:HTTP\s+|[\w -]+ API error \()?(\d{3})\b/i.exec(text)?.[1];
+  if (/^Compaction failed:|^Compaction was aborted$/.test(text)) return 'compaction';
+  if (/^Summarization (?:hit the token limit|attempted to call a tool|produced no text)/.test(text)) return 'incomplete_summary';
+  if (/^The host stopped while |^Compaction was interrupted /.test(text)) return 'interrupted';
+  if (/insufficient_quota|quota exceeded|billing limit/i.test(text)) return 'quota';
+  if (status === '401' || /invalid[_ ]api[_ ]key/i.test(text)) return 'authentication';
+  if (status === '429' || /rate[_ -]?limit|too many requests/i.test(text)) return 'rate_limit';
+  if (/context[_ ]length[_ ]exceeded|exceeds the context window|prompt (?:is )?too long/i.test(text)) return 'context_limit';
+  if (status?.startsWith('5') || /overloaded|service unavailable|connection error|fetch failed/i.test(text)) return 'unavailable';
+  return 'unknown';
+}
+
+function retrySchedule(retry: { at: number; error: string }): RetrySchedule {
+  return { at: retry.at, reason: publicFailureReason(retry.error) };
+}
+
 export function snapshot(
   meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
   approvals: ReadonlyMap<ToolSlot, WorkspaceApprovalRequest>, requests: SpecialistRequests,
@@ -148,8 +168,11 @@ export function snapshot(
 ): ConversationSnapshot {
   const live: LiveState = view.docs['pi.live'] ?? {};
   // The deadline aborts a run as Stop does. The chat's marker tells the two apart.
-  const reason = live.runFailure?.reason;
+  const failure = live.run ? undefined : live.runFailure;
+  const reason = failure?.reason;
   const error = reason === 'aborted' ? meta.timeLimit && timeLimitError : reason?.replaceAll('_', ' ');
+  const generation = live.run && live.generation;
+  const compactionFailure = live.compactionFailure;
   const partial = live.generation?.message;
   const { searches } = readSearchMetadata(partial);
   const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live);
@@ -158,6 +181,12 @@ export function snapshot(
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
+    ...(generation?.retry && { retry: { attempt: generation.attempt, ...retrySchedule(generation.retry) } }),
+    ...(live.compactions?.length && { compactions: live.compactions.map(({ taskId, trigger, blocking, attempt, retry }) => ({
+      taskId: String(taskId), trigger, blocking, attempt, ...(retry && { retry: retrySchedule(retry) })
+    })) }),
+    ...(compactionFailure && { lastCompactionFailure: { taskId: String(compactionFailure.taskId),
+      trigger: compactionFailure.trigger, reason: publicFailureReason(compactionFailure.error) } }),
     ...(resumable && { resumableRunId: String(resumable) }),
     ...(meta.worker && { worker: { conversationId: String(meta.worker.child), profile: meta.worker.profile,
       status: meta.worker.status, approvals: requests?.get(meta.worker.child) } }),
@@ -170,6 +199,7 @@ export function snapshot(
         ...delegateDetails(tool.name, tool.details, requests), ...(request && { approval: request })
       };
     }),
-    ...(error && { error })
+    ...(error && { error }),
+    ...(failure?.reason === 'model_error' && { failureReason: publicFailureReason(failure.detail) })
   };
 }

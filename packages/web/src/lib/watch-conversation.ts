@@ -1,4 +1,4 @@
-import { conversationHeartbeatMs, thinkingLevels, workspaceLocations, type ConversationSnapshot } from '@pipal/core/contracts';
+import { conversationHeartbeatMs, modelFailureReasons, thinkingLevels, workspaceLocations, type ConversationSnapshot } from '@pipal/core/contracts';
 import { apiPath } from './api.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -47,6 +47,14 @@ function shape(fields: Record<string, Check>) {
 }
 
 const list = (item: Check) => checked(Array.isArray, values => values.every(item));
+const failureReason = oneOf(...Object.keys(modelFailureReasons));
+const attempt: Check = value => index(value) && value > 0;
+const retryTime: Check = value => index(value) && Number.isFinite(new Date(value).getTime());
+const schedule = { at: retryTime, reason: failureReason };
+const retry = optional(shape({ attempt, ...schedule }));
+const compactionTask = { taskId: string, trigger: oneOf('threshold', 'overflow', 'manual') };
+const compactions = optional(list(shape({ ...compactionTask, blocking: boolean, attempt, retry: optional(shape(schedule)) })));
+const lastCompactionFailure = optional(shape({ ...compactionTask, reason: failureReason }));
 const search = shape({
   id: string, status: oneOf('running', 'completed', 'failed', 'interrupted'), action: optional(string),
   query: optional(string), queries: optional(list(string)), url: optional(string), pattern: optional(string)
@@ -155,6 +163,9 @@ export function conversationReplica(id: string) {
         !['idle', 'running', 'failed', 'stopped'].includes(next.status)) return invalidShape();
       freeze(next);
       if (!messages(next.messages) || !liveTools(next.liveTools) || !liveSearches(next.liveSearches)) return invalidShape();
+      if (!retry(next.retry) || (next.retry !== undefined && next.status !== 'running') ||
+        !compactions(next.compactions) || !lastCompactionFailure(next.lastCompactionFailure) ||
+        (next.failureReason !== undefined && (next.status !== 'failed' || !failureReason(next.failureReason)))) return invalidShape();
       snapshot = next as unknown as ConversationSnapshot;
       revision = type === 'delta' ? revision + 1 : 0;
       return snapshot;
@@ -175,7 +186,13 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
 
   function stop() {
     close();
-    document.removeEventListener('visibilitychange', connect);
+    document.removeEventListener('visibilitychange', visibilityChanged);
+  }
+
+  function visibilityChanged() {
+    // The hidden tab stopped its watch. Its last activity may have ended before this new baseline.
+    if (!document.hidden) reconnecting();
+    connect();
   }
 
   function connect() {
@@ -227,7 +244,7 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
     };
   }
 
-  document.addEventListener('visibilitychange', connect);
+  document.addEventListener('visibilitychange', visibilityChanged);
   connect();
   return stop;
 }

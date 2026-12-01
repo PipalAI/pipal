@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeRoutineRun, describeRunError } from '../src/lib/status-text';
+import { describeCompaction, describeRoutineRun, describeRunError } from '../src/lib/status-text';
 
 describe('status text', () => {
   it('says that a run reached its time limit and keeps other errors', () => {
@@ -13,5 +13,13 @@ describe('status text', () => {
     expect(describeRoutineRun({ status: 'failed', reason: 'time limit reached' })).toBe('failed · time limit reached');
     expect(describeRoutineRun({ status: 'failed', reason: 'restart_limit' })).toBe('failed · restart limit');
     expect(describeRoutineRun({ status: 'completed' })).toBe('completed');
+  });
+
+  it('names the next summary attempt and switches back to progress when the wait ends', () => {
+    const task = { taskId: '3', trigger: 'threshold' as const, blocking: false, attempt: 1 };
+    const retry = { at: 1_000, reason: 'rate_limit' as const };
+    expect(describeCompaction({ ...task, retry })).toMatch(/^Retrying the background summary at .+ \(attempt 2\)\. The provider received too many requests\.$/);
+    expect(describeCompaction({ ...task, blocking: true, retry })).toMatch(/^Retrying the summary at /);
+    expect(describeCompaction({ ...task, attempt: 2 })).toBe('Summarizing earlier messages in the background (attempt 2)…');
   });
 });

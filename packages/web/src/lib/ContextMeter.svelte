@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { ConversationSnapshot } from '@pipal/core/contracts';
+  import { modelFailureReasons, type ConversationSnapshot } from '@pipal/core/contracts';
   import ContextUsage from './ContextUsage.svelte';
   import Icon from './Icon.svelte';
 
-  let { window: usage, model, openStats }: {
-    window: ConversationSnapshot['contextWindow']; model: string; openStats: () => void;
+  let { window: usage, model, lastFailure, openStats }: {
+    window: ConversationSnapshot['contextWindow']; model: string; lastFailure?: ConversationSnapshot['lastCompactionFailure']; openStats: () => void;
   } = $props();
   const id = $props.id();
   let panel: HTMLDivElement;
@@ -35,6 +35,9 @@
       <button class="close" type="button" aria-label="Close context window" popovertarget={id} popovertargetaction="hide"><Icon name="close"/></button>
     </div>
     <ContextUsage window={usage} {model} />
+    {#if lastFailure}
+      <p class="last-failure"><strong>Last compaction failure</strong><br />{modelFailureReasons[lastFailure.reason]}</p>
+    {/if}
     <button class="stats" type="button" aria-haspopup="dialog" onclick={details}>Session stats</button>
   </div>
 </div>
@@ -55,6 +58,7 @@
   h2 { font-size:.85rem; }
   .close { display:grid; place-items:center; padding:.3rem; }
   .stats { margin-top:.85rem; padding:.45rem .7rem; font-size:.78rem; font-weight:600; }
+  .last-failure { margin-top:.85rem; font-size:.8rem; }
   @media (max-width:760px) {
     .context-panel { inset:auto .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:0; }
     .stats,.close { min-height:40px; }

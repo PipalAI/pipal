@@ -128,6 +128,64 @@ it('reuses a conversation creation receipt concurrently and after reopening the 
   expect(await runtime.list()).toHaveLength(1);
 });
 
+it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backoff and its last failure independently of the run', async mode => {
+  const blocking = mode !== 'background';
+  const trigger = mode === 'overflow' ? 'overflow' : 'threshold';
+  let runtime = await open();
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Seed the history.', 'seed');
+  await settled(runtime, id);
+  await runtime.close();
+  // The faux model has a 128000-token window. Make Pi compact a short fixture on the next request.
+  await storeAgentChange(roots[0], id, { compaction: {
+    keepRecentTokens: 1, reserveTokens: mode === 'blocking' ? 128000 : 16384, backgroundTokens: mode === 'background' ? 128000 : 0
+  } });
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
+  let overflow = trigger === 'overflow';
+  const secret = 'private-provider-diagnostic';
+  runtime = await open({ dataDir: roots[0], mockResponse: async ctx => {
+    if (!getCurrentSystemPrompt(ctx.messages).includes('context summarization assistant')) {
+      if (!overflow) return fauxAssistantMessage('Done.');
+      overflow = false;
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'Prompt is too long: ' + secret });
+    }
+    if (++attempts === 1) return fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429: ' + secret });
+    if (attempts === 2) {
+      await release.promise;
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: '401: ' + secret });
+    }
+    return fauxAssistantMessage('Saved summary.');
+  } });
+  try {
+    await runtime.submit(id, 'Continue.', 'compact');
+    const schedule = await until(runtime, id, 'summary retry', s => s.compactions?.find(task => task.retry));
+    expect(schedule).toMatchObject({ trigger, blocking, attempt: 1, retry: { at: expect.any(Number), reason: 'rate_limit' } });
+    const active = await until(runtime, id, 'next summary attempt', s =>
+      s.compactions?.[0].attempt === 2 && s.status === (blocking ? 'running' : 'idle') ? s : undefined);
+    expect(active.compactions).toEqual([{ taskId: schedule.taskId, trigger, blocking, attempt: 2 }]);
+    expect(active.retry).toBeUndefined();
+    expect(active.lastCompactionFailure).toBeUndefined();
+    expect((await runtime.get(id)).compactions).toEqual(active.compactions);
+    release.resolve();
+    const ended = await until(runtime, id, 'failed compaction', s => s.lastCompactionFailure && s.status !== 'running' ? s : undefined);
+    expect(ended.compactions).toBeUndefined();
+    expect(ended.lastCompactionFailure).toEqual({ taskId: schedule.taskId, trigger, reason: 'authentication' });
+    expect(ended.status).toBe(blocking ? 'failed' : 'idle');
+    expect(ended.error).toBe(blocking ? 'model error' : undefined);
+    expect(ended.failureReason).toBe(trigger === 'overflow' ? 'context_limit' : blocking ? 'compaction' : undefined);
+    expect(JSON.stringify([schedule, active, ended])).not.toContain(secret);
+
+    overflow = trigger === 'overflow';
+    await runtime.submit(id, 'Try again.', 'recover');
+    const recovered = await until(runtime, id, 'saved summary', s =>
+      s.status === 'idle' && s.messages.some(msg => msg.role === 'system' && msg.text.includes('Saved summary.')) ? s : undefined);
+    expect(recovered.compactions).toBeUndefined();
+    expect(recovered.lastCompactionFailure).toBeUndefined();
+    expect(recovered.failureReason).toBeUndefined();
+  } finally { release.resolve(); }
+});
+
 it('disconnects and reattaches during generation, retaining the final answer and usage', async () => {
   const runtime = await open();
   const { id } = await runtime.create();

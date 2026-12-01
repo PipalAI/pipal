@@ -213,7 +213,7 @@
     current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
-  let runError = $derived(current?.error ? describeRunError(current.error) : '');
+  let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
   let controlsDisabled = $derived(busy || running || (!!selected && !current));
   let missingFiles = $derived(draft.attachments.some(file => file.kind === 'missing'));
   let invalidProject = $derived(!selected && activeProjects?.canCreateProjects && !developmentProjectName.test(project ?? ''));
@@ -598,7 +598,7 @@
     }, () => {
       connection = 'Reconnecting';
       refreshProfiles(stamp);
-    }, () => { error = 'Reload to use this server version.'; });
+    }, () => { connection = 'Disconnected'; error = 'Reload to use this server version.'; });
   }
   let profileRequest = 0;
   // Preserve a composed draft's displayed destination across changes from other browsers.
@@ -988,7 +988,7 @@
           {:else}
             <div class="thread transcript-flow">
               {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
-              <TranscriptView transcript={chat} unauthorized={report} {delegateActivity} anchor/>
+              <TranscriptView transcript={chat} unauthorized={report} {delegateActivity} connected={connection === 'Connected'} anchor/>
             </div>
           {/if}
         </div>
@@ -1000,7 +1000,8 @@
         <div class:resume-status={current?.resumableRunId && !chatArchived}>
           {#if selected}
             <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
-              {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening')) : connection + '…'}
+              {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening'))
+                : connection === 'Disconnected' ? connection : connection + '…'}
             </p>
           {/if}
           {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
@@ -1043,7 +1044,7 @@
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">
               {#if current?.contextWindow}
-                <ContextMeter window={current.contextWindow} model={current.model} openStats={() => panel = 'session'}/>
+                <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => panel = 'session'}/>
               {/if}
               {#if running}<button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop</button>
               {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}

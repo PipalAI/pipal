@@ -184,11 +184,34 @@ export interface ChatMessage extends HostedSearchMetadata {
   calls?: { id: string; name: string; arguments: string }[];
   failed?: boolean;
 }
+/** Only these categories can describe provider or summarizer diagnostics in chat. */
+export const modelFailureReasons = {
+  rate_limit: 'The provider received too many requests.',
+  quota: 'The provider’s usage limit was reached.',
+  authentication: 'The provider rejected the credentials.',
+  unavailable: 'The provider is unavailable.',
+  context_limit: 'The conversation is too long for this model.',
+  interrupted: 'The request was interrupted.',
+  compaction: 'Earlier messages could not be summarized.',
+  incomplete_summary: 'The model did not return a complete summary.',
+  unknown: 'The request failed.'
+} as const;
+export type ModelFailureReason = keyof typeof modelFailureReasons;
+export type RetrySchedule = { at: number; reason: ModelFailureReason };
+export type CompactionTrigger = 'threshold' | 'overflow' | 'manual';
+export type ChatCompaction = {
+  taskId: string; trigger: CompactionTrigger; blocking: boolean; attempt: number; retry?: RetrySchedule;
+};
 export interface ConversationSnapshot extends ConversationSummary {
   contextWindow: { used: number; limit: number | null; source: 'reported' | 'estimated' };
   messages: ChatMessage[];
   status: 'idle' | 'running' | 'failed' | 'stopped';
   runId?: string;
+  /** Present during generation backoff. attempt is the 1-based attempt that failed, at is the next try in Unix ms. */
+  retry?: RetrySchedule & { attempt: number };
+  compactions?: ChatCompaction[];
+  /** Historical until a summary succeeds. Pi does not retain whether this failed task blocked a run. */
+  lastCompactionFailure?: { taskId: string; trigger: CompactionTrigger; reason: ModelFailureReason };
   /** The interrupted run a top-level chat can resume. Used to deduplicate retries and reject stale requests. */
   resumableRunId?: string;
   worker?: Delegation & { status: 'running' | 'completed' | 'failed' | 'stopped' };
@@ -199,6 +222,8 @@ export interface ConversationSnapshot extends ConversationSummary {
     approval?: WorkspaceApprovalRequest;
   }[];
   error?: string;
+  /** A public category for the current terminal model error. */
+  failureReason?: ModelFailureReason;
   before?: number;
 }
 export interface SessionInfo {

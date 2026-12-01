@@ -399,6 +399,10 @@ Pi draws conversation, entry, task, submission, and document IDs from one counte
 | `before` | Entry ID just before the window, absent at the start of the transcript | `view.before` |
 | `status` | `running` while a run exists. Otherwise `failed` after an `aborted` failure with the time-limit marker, `stopped` after any other `aborted` failure, `failed` after any other failure, and `idle` with no recorded failure. | `pi.live.run`, `runFailure.reason`, and `pipal.chat` `timeLimit` |
 | `error` | `time limit reached` for an `aborted` failure with the time-limit marker, otherwise the failure reason with underscores as spaces. Absent after a stop. | `pi.live.runFailure.reason` and `pipal.chat` `timeLimit` |
+| `retry` | The generation attempt in backoff, its next try time in Unix milliseconds and a public reason | `pi.live.generation.attempt` and `retry` |
+| `compactions` | Active summary tasks, including their trigger, whether generation waits, and any scheduled retry | `pi.live.compactions` |
+| `lastCompactionFailure` | Historical task ID, trigger and public failure reason until a summary succeeds | `pi.live.compactionFailure` |
+| `failureReason` | Fixed category for a terminal `model error`, with `unknown` as the fallback | `pi.live.runFailure.detail` |
 | `partial` | Text of the in-flight response, `''` when none | `pi.live.generation.message` |
 | `liveSearches` | Hosted searches of the in-flight response, present only when nonempty | `pipal` metadata on that partial |
 | `liveTools` | The current tool round as `{name, status, output, delegation?, approval?}`, with `status` one of `pending`, `running`, `sleeping`, `waiting`, or `done`. `approval` is a `WorkspaceApprovalRequest`, `{taskId, park, arguments, hiddenCharacters?, stale?}`, on a workspace call of this conversation that waits for a decision. A sleeping `delegate` slot lists the requests that its specialist waits on in `delegation.approvals`, each as `{name, approval}` with the specialist’s tool name and the same `park`. A `read_web_artifact` slot has empty `output`. | `pi.live.tools` |
@@ -562,7 +566,7 @@ A refused admission or a failed preparation writes nothing. ChatGPT sign-in repo
 
 ### Run failures
 
-A run that ends without an answer records Pi’s `runFailure` in `pi.live`, and the next run clears it. Snapshots project only the reason, as `status` and `error`, and Pipal’s `timeLimit` marker in `pipal.chat` tells a deadline abort from a stop. The reason’s `detail`, such as a model error’s text, stays in the store.
+A run that ends without an answer records Pi’s `runFailure` in `pi.live`. Snapshots project its reason as `status` and `error` while no run is active. Pipal’s `timeLimit` marker in `pipal.chat` tells a deadline abort from a stop. For `model_error`, Pipal classifies the stored detail into a public reason such as `quota` or `context_limit`. The raw diagnostic stays in the store.
 
 | Pi reason | Snapshot | When it happens in Pipal |
 | --- | --- | --- |

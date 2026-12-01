@@ -3,6 +3,7 @@
   import type { Delegation } from '@pipal/core/contracts';
   import type { ApiError } from './api';
   import type { Transcript } from './transcript.svelte';
+  import { describeCompaction, describeRetry } from './status-text';
   import ChatEntry from './ChatEntry.svelte';
   import Markdown from './Markdown.svelte';
   import Mark from './Mark.svelte';
@@ -12,13 +13,14 @@
   import WorkspaceApproval from './WorkspaceApproval.svelte';
 
   let { transcript, unauthorized, assistantName = 'Pipal', userName = 'You', anchor = false,
-    waitingFor = 'response', delegateActivity }: {
+    waitingFor = 'response', connected, delegateActivity }: {
     transcript: Transcript; unauthorized: (error: ApiError) => void;
-    assistantName?: string; userName?: string; anchor?: boolean; waitingFor?: string | null;
+    assistantName?: string; userName?: string; anchor?: boolean; waitingFor?: string | null; connected: boolean;
     delegateActivity?: Snippet<[Delegation, string, boolean, string]>;
   } = $props();
 
   let snapshot = $derived(transcript.snapshot);
+  let waitingOnCompaction = $derived(snapshot?.compactions?.some(task => task.blocking));
 </script>
 
 {#each transcript.rows as row (row.key)}
@@ -37,8 +39,16 @@
   {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
   {#if snapshot.partial}
     <article><div class="speaker"><Mark size={20} />{assistantName} · generating</div><Markdown text={snapshot.partial}/></article>
-  {:else if waitingFor && snapshot.status === 'running' && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
+  {:else if waitingFor && snapshot.status === 'running' && !snapshot.retry && !waitingOnCompaction && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
     <div class="waiting-response" role="status"><Mark size={20} /> Waiting for {waitingFor}…</div>
+  {/if}
+  {#if connected}
+    {#if snapshot.retry}
+      <div class="waiting-response" role="status"><Mark size={20} /> {describeRetry(snapshot.retry, snapshot.retry.attempt)}</div>
+    {/if}
+    {#each snapshot.compactions ?? [] as task}
+      <div class="waiting-response" role="status"><Mark size={20} /> {describeCompaction(task)}</div>
+    {/each}
   {/if}
   {#each snapshot.liveTools as tool, index (transcript.liveToolKey(index))}
     {#if delegateActivity && tool.delegation}

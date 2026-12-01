@@ -67,7 +67,7 @@
   {#if transcript.before}
     <button type="button" onclick={loadEarlier} disabled={paging}>Load earlier messages</button>
   {/if}
-  <TranscriptView {transcript} {unauthorized} assistantName={name} userName="Delegated task" waitingFor={live ? name : null}/>
+  <TranscriptView {transcript} {unauthorized} assistantName={name} userName="Delegated task" waitingFor={live ? name : null} connected={live && !error}/>
   {#if failed && result}<div class="error">{result}</div>{/if}
 </section>
 
