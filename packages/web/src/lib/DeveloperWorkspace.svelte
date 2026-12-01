@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { sameWorkspaceSelection, workspaceLocationLabels, type WorkspaceLocation, type WorkspaceSettings } from '@pipal/core/contracts';
   import { api, ApiError } from './api';
-  import { workspaceSettingsKey } from './workspace-choice';
+  import { dockerShellHint, workspaceSettingsKey } from './workspace-choice';
 
   let { disabled, unauthorized, changed }: {
     disabled: boolean;
@@ -79,6 +79,8 @@
           {#if item.directory}<p>Projects · <code>{item.directory}</code></p>{/if}
           {#if item.id === 'local'}
             <p>Commands run as {item.account || 'the Pipal service user'} and can read this account’s files, including chats and the saved model login.</p>
+          {:else if item.id === 'docker'}
+            <p>{dockerShellHint}</p>
           {/if}
           {#if item.setup}<p>{item.setup}</p>{/if}
           {#if item.error}<p class="error">Unavailable · {item.error}</p>{/if}

@@ -6,7 +6,7 @@ import { formats } from '@earendil-works/pi-schema/formats';
 import { parse } from 'smol-toml';
 import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/contracts';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
-import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
+import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
 
 const pathString = str({ pattern: '\\S' });
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
@@ -99,7 +99,8 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   const modules = new Map(Object.entries(parsed.extensions?.modules ?? {}).map(([name, file]) => [name.trim(), file.trim()]));
   const builtins = new Set([
     'pipal.workspace', 'pipal.delegate', 'pipal.system-diagnostics', codemodeExtensionName,
-    projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
+    projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName,
+    ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
   ]);
   for (const name of modules.keys()) {
     if (builtins.has(name)) throw new Error(`Cannot replace built-in extension ${name}.`);

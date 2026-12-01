@@ -33,7 +33,9 @@ run_timeout_ms = 120000
 # enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
 # In Settings → Workspace, enable This machine to run approved commands as the
 # Pipal service user. Projects live under data_dir/projects. Local execution starts off.
-# Add "pipal.web-search" to let Chat search the public web through a compatible model provider.
+# Add "pipal.web-search" to let Chat and Developer search through a compatible model provider.
+# Add "pipal.public-web" and set TAVILY_API_KEY in the server environment to let Developer
+# read public URLs and search through Tavily when hosted search is unavailable.
 # Add "codemode" to enabled to let Sysadmin combine and filter diagnostics.
 # Relative paths are resolved from this configuration file.
 # Add "pipal.project-read" and set coding_root to the directory Code reviewer may inspect.

@@ -2,7 +2,7 @@
 
 **For a trusted single-user installation, enable This machine to follow Terry’s pattern.** The chat service runs an approved command as its own unprivileged OS user, in the project folder the owner selected. SSH is worth choosing when builds need another machine or their code should run under a separate account.
 
-Choose locations in **Settings → Workspace**. New installations start with both local and SSH execution off. Existing configured SSH and offline Docker workspaces carry over on upgrade. [Workspace settings](../packages/server/src/workspace-locations.ts) · [Local and SSH runner](../packages/server/src/development-workspace.ts)
+Choose locations in **Settings → Workspace**. New installations start with both local and SSH execution off. Existing configured SSH and Docker workspaces carry over on upgrade. [Workspace settings](../packages/server/src/workspace-locations.ts) · [Local and SSH runner](../packages/server/src/development-workspace.ts)
 
 ## What differs
 
@@ -44,7 +44,7 @@ Default for new chats    [ This machine ▾ ]
 
 - **This machine** shows the actual hostname, OS user and projects folder. The panel explains the consequence before enabling it. For the account in the example, it says “Commands run as pipal and can read this account’s files, including chats and the saved model login.”
 - For first-time SSH setup, expand **Advanced**. Once configured, **SSH machine** appears in the main list with its login and remote projects folder. Enabling it checks the connection, pinned host key and folder before saving. An unsuccessful check keeps the previous selection and shows the reason.
-- **Existing installations** keep their explicitly configured SSH or offline Docker workspace. The offline workspace keeps its own label. Upgrading alone never grants local shell access.
+- **Existing installations** keep their explicitly configured SSH or Docker workspace. Running commands as the Pipal service user requires enabling **This machine**.
 
 ### Starting a chat
 

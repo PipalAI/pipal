@@ -2,7 +2,7 @@
 
 ## Decision
 
-The signed-in owner can enable persistent development locations once in **Settings → Workspace**. **This machine** runs commands directly as the Pipal service user, matching Terry’s single-user deployment. **SSH machine** runs commands under a configured development login. Either can download dependencies and start detached services on its own machine. A new installation starts with execution off. An upgrade keeps an explicitly configured SSH or offline Docker project. [Local and SSH comparison](development-workspace-comparison.md)
+The signed-in owner can enable persistent development locations once in **Settings → Workspace**. **This machine** runs commands directly as the Pipal service user, matching Terry’s single-user deployment. **SSH machine** runs commands under a configured development login. Either can download dependencies and start detached services on its own machine. A new installation starts with execution off. An upgrade keeps an explicitly configured SSH or Docker project. [Local and SSH comparison](development-workspace-comparison.md)
 
 On this machine the project is an ordinary directory under `<storage.data_dir>/projects`. Bash has the service account’s access to files, including its chat database and saved model login. For SSH, the operator sets up a key, verified host and writable projects directory. Each machine provides its own toolchains, dependency caches and Docker engine. The working directory establishes where commands start. The OS account determines what they can access.
 

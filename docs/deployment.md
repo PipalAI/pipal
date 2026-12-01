@@ -72,7 +72,7 @@ Connect the workspace once from **Settings → Account → Connect ChatGPT**. Ap
 
 ## Configure a Developer workspace
 
-Open **Settings → Workspace** to choose the allowed locations and the default for new chats. A fresh installation starts with workspace execution off. On upgrade, an explicitly configured SSH or offline Docker workspace keeps its previous behavior.
+Open **Settings → Workspace** to choose the allowed locations and the default for new chats. A fresh installation starts with workspace execution off. On upgrade, an explicitly configured SSH or Docker workspace keeps its previous behavior.
 
 ### Run projects on the Pipal host
 
@@ -189,8 +189,8 @@ volume = "pipal-project"
 allow_git_clone = true
 ```
 
-1. After changing TOML, restart Pipal and open **Settings → Workspace**. Enable **Offline Docker** if needed. Its probe checks the configured engine, image and volume.
-2. Open a new Developer chat, select **Offline Docker** in Runtime, and ask it to run `pwd`. Approve the command. The result should be `/workspace`.
+1. After changing TOML, restart Pipal and open **Settings → Workspace**. Enable **Docker** if needed. Its probe checks the configured engine, image and volume.
+2. Open a new Developer chat, select **Docker** in Runtime, and ask it to run `pwd`. Approve the command. The result should be `/workspace`.
 3. If the probe fails, check the error in Settings and the service journal. Restore the engine, image or volume, then retry in Settings. If the packaged unit’s socket bind mount points to an obsolete socket after Docker restarts, restart the Pipal service to refresh that mount.
 
 When you want a repository, ask Developer to clone the repository URL into a folder you name. With `allow_git_clone = true`, Developer calls `git_clone` and the default approval card shows the URL and destination. Supply an HTTP(S) URL that the engine can reach without credentials. The tool returns `/workspace/<folder>` on success. Each checkout needs a new folder name. Only the Git fetch container gets network access and it mounts just a fresh staging directory. Bash and file tools remain offline. This requires Git in the image and Docker CLI and Engine 26 or newer for volume subpaths. [Docker volume subpaths](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)

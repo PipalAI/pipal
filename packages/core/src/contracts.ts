@@ -7,7 +7,7 @@ export const defaultDevelopmentProject = 'pipal-scratch';
 export const workspaceLocations = ['local', 'ssh', 'docker'] as const;
 export type WorkspaceLocation = typeof workspaceLocations[number];
 export type WorkspaceChoice = WorkspaceLocation | 'none';
-export const workspaceLocationLabels = { local: 'This machine', ssh: 'SSH machine', docker: 'Offline Docker' } as const;
+export const workspaceLocationLabels = { local: 'This machine', ssh: 'SSH machine', docker: 'Docker' } as const;
 
 export interface WorkspacePreferences {
   revision: number;

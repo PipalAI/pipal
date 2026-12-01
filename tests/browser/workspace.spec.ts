@@ -484,6 +484,7 @@ function locationFixture() {
     { id: 'ssh', account: 'builder', host: 'build', directory: '/remote/projects' }
   ] };
   const bindings = new Map<WorkspaceLocation, WorkspaceBinding>();
+  bindings.set('docker', { scope: 'docker' });
   for (const id of ['local', 'ssh'] as const) {
     const projects: { id: string; directory: string; scope: string }[] = [];
     bindings.set(id, { scope: id, projects, async openProject(name) {
@@ -502,6 +503,31 @@ function locationFixture() {
   };
   return { profiles: [developer], extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
 }
+
+test('labels Docker and explains shell network access in Settings and Runtime', async ({ page }) => {
+  const options = locationFixture();
+  const settings = options.workspaceApproval.locations.settings();
+  settings.locations.push({ id: 'docker', directory: '/workspace' });
+  settings.enabled = ['docker', 'local'];
+  settings.defaultLocation = 'docker';
+  await withBrowserHost(options, async ({ url, token }) => {
+    await signIn(page, url, token);
+    await send(page, '/settings');
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const hint = 'Shell commands run without network access.';
+    await expect(preferences.getByRole('checkbox', { name: 'Docker', exact: true })).toHaveAccessibleDescription(new RegExp(hint));
+    await expect(preferences.getByText(hint, { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    await page.getByRole('button', { name: /^Runtime settings.*Docker/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Runtime settings' });
+    const selector = panel.getByRole('combobox', { name: 'Location', exact: true });
+    await expect(selector.getByRole('option', { name: 'Docker', exact: true })).toHaveAttribute('value', 'docker');
+    await expect(panel.getByText(hint, { exact: true })).toBeVisible();
+    await selector.selectOption('local');
+    await expect(panel.getByText(hint, { exact: true })).toBeHidden();
+  });
+});
 
 test('keeps the Workspace tab available when an older server returns 404 and recovers on retry', async ({ page }) => {
   await withBrowserHost(locationFixture(), async ({ url, token }) => {

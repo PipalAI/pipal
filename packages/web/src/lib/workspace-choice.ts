@@ -1,6 +1,7 @@
 import { defaultDevelopmentProject, developmentProjectName, workspaceLocationLabels, type ProfileInfo, type WorkspaceChoice } from '@pipal/core/contracts';
 
 export const workspaceSettingsKey = 'pipal.workspace:' + import.meta.env.BASE_URL;
+export const dockerShellHint = 'Shell commands run without network access.';
 
 export function workspaceLabel(location: WorkspaceChoice) {
   return location === 'none' ? 'No workspace' : workspaceLocationLabels[location];

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { projectAccess, workspaceLabel } from './workspace-choice';
+  import { dockerShellHint, projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
   import type { ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
@@ -75,11 +75,11 @@
   }
 </script>
 
-{#snippet field(label: string, value: string, options: Choice[], update: (id: string) => void, locked = false)}
+{#snippet field(label: string, value: string, options: Choice[], update: (id: string) => void, locked = false, descriptionId?: string)}
   <label>
     <span>{label}</span>
     <span class="select-wrap">
-      <select {value} data-field={label.toLowerCase()} disabled={disabled || locked || !options.length || (options.length === 1 && options[0].id === value)}
+      <select {value} data-field={label.toLowerCase()} aria-describedby={descriptionId} disabled={disabled || locked || !options.length || (options.length === 1 && options[0].id === value)}
         onchange={(event) => {
           const next = event.currentTarget.value;
           // The server confirms changes to an existing conversation.
@@ -126,7 +126,10 @@
   </div>
   {@render field('Profile', profile, profiles, onprofile)}
   {#if locations.length && location}
-    {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice))}
+    {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice), false, location === 'docker' ? panelId + '-docker' : undefined)}
+  {/if}
+  {#if location === 'docker'}
+    <p class="project-hint" id={panelId + '-docker'}>{dockerShellHint}</p>
   {/if}
   {#if canName}
     <label>

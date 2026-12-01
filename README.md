@@ -108,7 +108,9 @@ The preview has no storage, cookies, navigation, or popups, and its policy block
 
 ### Web search
 
-To enable web search, add `"pipal.web-search"` to `extensions.enabled`, restart, and ask Chat to search the web. Pipal supports hosted search on compatible OpenAI models through ChatGPT sign-in or an API key, and on DeepSeek Flash through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages and their status. Source links supplied by the provider stay with the answer when you reopen the conversation. [Configure an API-key model](docs/server.md#configuration)
+To let Chat and Developer search through the model provider, add `"pipal.web-search"` to `extensions.enabled` and restart. Compatible OpenAI models support hosted search through ChatGPT sign-in or an API key, and DeepSeek Flash supports it through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages. Source links supplied by the provider stay with the answer when you reopen the conversation.
+
+To let Developer read a public URL or search when hosted search is unavailable, enable `"pipal.public-web"` and set `TAVILY_API_KEY` in the server environment before restarting. Tavily receives the URL or query. Developer can use either extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
 
 ### Project access
 
@@ -120,7 +122,9 @@ In a new Developer chat, **Runtime** shows the location and suggests `pipal-scra
 
 If a reply times out or you stop it, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
 
-The offline Docker project uses a named volume that can start empty. Use rootless Docker or a dedicated engine. A rootful engine on the Pipal host gives root-equivalent access, and the volume can grow to fill its filesystem. With `extensions.project_shell.allow_git_clone = true`, ask Developer to clone an HTTP(S) repository into a new workspace folder whenever you need it. The checkout persists across tool calls and chats.
+In the **Docker** workspace, shell commands run without network access. With web search enabled, Developer can look up a package’s documentation. With `extensions.project_shell.allow_git_clone = true`, you can also ask “Clone `https://github.com/pallets/flask.git` into `flask`.” The checkout persists at `/workspace/flask` across calls and chats. To download dependencies with `npm install` or `pip install`, select **This machine** or **SSH machine** in a new chat. [Docker setup and clone requirements](docs/server.md#project-tools-and-shells)
+
+The Docker project uses a named volume that can start empty. Use rootless Docker or a dedicated engine. A rootful engine on the Pipal host gives root-equivalent access, and the volume can grow to fill its filesystem.
 
 Code reviewer can't see the Docker project, so Developer sends it the relevant diff, surrounding code, and behavior to verify when it delegates a review. `pipal.project-read` separately gives Code reviewer read and search access to a host directory, which may not include Developer's changes.
 

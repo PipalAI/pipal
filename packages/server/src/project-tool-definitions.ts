@@ -2,7 +2,7 @@ import { int, obj, opt, str } from '@earendil-works/pi-schema';
 
 export const bashDefinition = {
   name: 'bash',
-  description: 'Run Bash in the selected project. Local and SSH projects support network access and services managed by Docker or the account. Offline Docker projects run without network access in /workspace.',
+  description: 'Run Bash in the selected project. Local and SSH projects support network access and services managed by Docker or the account. Docker shell commands run without network access in /workspace.',
   parameters: obj({
     command: str({ minLength: 1 }),
     description: opt(str({ description: 'Short purpose for the transcript.' })),
@@ -15,7 +15,7 @@ export const bashDefinition = {
 
 export const cloneDefinition = {
   name: 'git_clone',
-  description: 'Clone a user-requested HTTP(S) Git repository into a new directory in the offline Docker project at /workspace.',
+  description: 'Clone a user-requested HTTP(S) Git repository into a new directory in the Docker project at /workspace.',
   parameters: obj({
     url: str({ minLength: 1, maxLength: 4096, description: 'Repository clone URL, without credentials, query, or fragment.' }),
     directory: str({ minLength: 1, maxLength: 255, description: 'New directory name directly under /workspace.' })

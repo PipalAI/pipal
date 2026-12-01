@@ -14,7 +14,8 @@ import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
-import { codemodeExtensionName, projectReadExtensionName } from './extension-names.ts';
+import { codemodeExtensionName, projectReadExtensionName, publicWebExtensionName } from './extension-names.ts';
+import { createPublicWebExtension } from './public-web.ts';
 import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
 import { loadWorkspaceLocations } from './workspace-locations.ts';
 import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
@@ -51,6 +52,9 @@ async function start() {
       const extensions = modules.filter(mod => mod.tools?.length || mod.sections?.length).map(({ fetch, ...extension }) => extension);
       if (config.enabledExtensions.includes(systemDiagnosticsExtension.name)) extensions.push(systemDiagnosticsExtension);
       if (config.enabledExtensions.includes(webArtifactsExtension.name)) extensions.push(webArtifactsExtension);
+      if (config.enabledExtensions.includes(publicWebExtensionName)) {
+        extensions.push(createPublicWebExtension(process.env.TAVILY_API_KEY));
+      }
       if (config.codingRoot && config.enabledExtensions.includes(projectReadExtensionName)) {
         const { createProjectReadExtension } = await import('./coding.ts');
         extensions.push(await createProjectReadExtension(config.codingRoot, data));

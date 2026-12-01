@@ -212,6 +212,26 @@ it('grants the optional workspace to both coding profiles and keeps review deleg
   }
 });
 
+it('grants hosted web search to Chat and Developer only when enabled', async () => {
+  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
+  for (const enabled of [[], ['pipal.web-search']]) {
+    const profiles = await loadProfiles(profilesDir, enabled);
+    expect(profiles.filter(p => p.extensions.includes('pipal.web-search')).map(p => p.id))
+      .toEqual(enabled.length ? ['chat', 'developer'] : []);
+  }
+});
+
+it('enables the built-in public web tools for Developer independently of hosted search', async () => {
+  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
+  const path = join(root, 'settings.toml');
+  await writeFile(path, '[extensions]\nenabled=["pipal.public-web"]');
+  const config = await loadConfig(path);
+  expect(config.hostedSearchEnabled).toBe(false);
+  expect(config.extensionModules).toEqual([]);
+  const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
+  expect(profiles.filter(p => p.extensions.includes('pipal.public-web')).map(p => p.id)).toEqual(['developer']);
+});
+
 it('makes the project tools available for Settings and grants web artifacts locally and remotely', async () => {
   const path = join(root, 'settings.toml');
   const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manualClock } from '../../../tests/manual-clock.ts';
 import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
 import { createProjectTools } from '../src/project-shell.ts';
+import { createPublicWebExtension } from '../src/public-web.ts';
 
 const docker = vi.hoisted(() => vi.fn<(program: string, args: string[]) => Promise<{ stdout: string }>>());
 const attach = vi.hoisted(() => vi.fn<(args: string[]) => ChildProcess>());
@@ -112,6 +113,39 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
       return;
     }
     throw new Error('The project run did not finish.');
+  } finally { await runtime.close(); }
+});
+
+it('reads public documentation in an offline Docker chat without starting a container', async () => {
+  const enabled = [...enabledExtensions, 'pipal.public-web'];
+  const profiles = await loadProfiles(profilesDir, enabled);
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: enabled, projectShell }, profiles);
+  await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
+  const url = 'https://nodejs.org/api/fs.html';
+  const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+    results: [{ url, raw_content: 'File system API reference' }]
+  }));
+  const runtime = await createRuntime({
+    dataDir: join(root, '.data'), ...project, extensions: [...project.extensions, createPublicWebExtension('test-key')],
+    mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult') ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('read_url', { url }), { stopReason: 'toolUse' })
+  });
+  try {
+    const { id } = await runtime.create({ profile: 'developer', location: 'docker' });
+    docker.mockClear();
+    await runtime.submit(id, 'Read the Node.js file system reference.', 'public-documentation');
+    for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+      if (view.status === 'running') continue;
+      expect(view.location).toBe('docker');
+      expect(view.messages.find(message => message.role === 'tool')).toMatchObject({
+        name: 'read_url', failed: false, text: expect.stringContaining('File system API reference')
+      });
+      expect(transport.mock.calls.map(([endpoint]) => String(endpoint))).toEqual(['https://api.tavily.com/extract']);
+      expect(docker).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      return;
+    }
+    throw new Error('The public documentation lookup did not finish.');
   } finally { await runtime.close(); }
 });
 
