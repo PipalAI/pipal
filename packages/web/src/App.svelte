@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { MediaQuery, SvelteSet } from 'svelte/reactivity';
-  import { conversationHeartbeatMs, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
+  import { conversationHeartbeatMs, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
   import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, ProfileInfo, ThinkingLevel } from '@pipal/core/contracts';
   import type { ProviderStatus } from './lib/ChatGPTLogin.svelte';
   import ContextMeter from './lib/ContextMeter.svelte';
@@ -78,7 +78,7 @@
     profile: '', model: '', thinkingLevel: null
   });
   let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
-  let { profile, model, thinkingLevel, yolo } = $derived(rowsById.get(selected) ?? draftSettings);
+  let { profile, model, thinkingLevel, yolo, project } = $derived(rowsById.get(selected) ?? draftSettings);
   let activeModel = $derived(catalog.find(item => item.id === model));
   let archived = $state(false);
   let chatSearch = $state('');
@@ -187,18 +187,22 @@
   let hasConversation = $derived(!!current);
   let chatArchived = $derived(!!current?.archived);
   // A delegate call carries the requests that its specialist waits on.
+  const specialistNotice = (child?: Delegation) => {
+    const names = child?.approvals?.map(item => item.name).join(', ');
+    return child && names ? [profileName(child.profile) + ' needs approval for ' + names + '.'] : [];
+  };
   let approvalNotice = $derived((current?.liveTools ?? []).flatMap(({ name, approval, delegation }) => {
     if (!delegation) return approval ? [`Approval needed for ${name}.`] : [];
-    const names = delegation.approvals?.map(item => item.name).join(', ');
-    return names ? [`${profileName(delegation.profile)} needs approval for ${names}.`] : [];
-  }).join(' '));
+    return specialistNotice(delegation);
+  }).concat(specialistNotice(current?.worker)).join(' '));
   let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error) : '');
   let controlsDisabled = $derived(busy || running || (!!selected && !current));
   let missingFiles = $derived(draft.attachments.some(file => file.kind === 'missing'));
-  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
+  let invalidProject = $derived(!selected && profiles.find(item => item.id === profile)?.canCreateProjects && !developmentProjectName.test(project ?? ''));
+  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
 
   type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
   let uiContext: UiContext = $derived.by(() => {
@@ -327,8 +331,8 @@
     error = e instanceof Error ? e.message : 'Could not reach Pipal.';
   }
   function remember(s: ConversationSummary) {
-    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo} = s;
-    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo};
+    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project} = s;
+    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project};
     const row = rowsById.get(id);
     if (row) Object.assign(row, summary);
     else rows = [summary, ...rows].sort((a,b) => b.createdAt - a.createdAt);
@@ -515,15 +519,27 @@
   function compatibleLevel(modelId: string, level?: ThinkingLevel | null) {
     return level && catalog.find(item => item.id === modelId)?.thinkingLevels?.includes(level) ? level : null;
   }
+  const projectKey = 'pipal.project:' + import.meta.env.BASE_URL;
+  function preferredProject(id: string, preferred?: string) {
+    const available = profiles.find(item => item.id === id);
+    const choices = available?.projects;
+    if (!choices) return;
+    if (preferred !== undefined && available.canCreateProjects) return preferred;
+    try { preferred ??= localStorage.getItem(projectKey) ?? undefined; } catch { /* Storage is optional. */ }
+    return preferred && choices.includes(preferred) ? preferred : available.canCreateProjects ? defaultDevelopmentProject : choices[0];
+  }
+  function rememberProject(value?: string) {
+    if (value) try { localStorage.setItem(projectKey, value); } catch { /* Storage is optional. */ }
+  }
   function selectDraftProfile(id: string) {
     const model = defaultFor(id);
-    draftSettings = { profile: id, model, thinkingLevel: compatibleLevel(model, profiles.find(p => p.id === id)?.thinkingLevel) };
+    draftSettings = { profile: id, model, project: preferredProject(id), thinkingLevel: compatibleLevel(model, profiles.find(p => p.id === id)?.thinkingLevel) };
   }
   function openDraft() {
     reset(); archived = false; error = '';
     chatSearch = '';
     const saved = drafts.get('')?.settings;
-    if (saved) draftSettings = { ...saved };
+    if (saved) draftSettings = { ...saved, project: preferredProject(saved.profile, saved.project) };
     else selectDraftProfile(profiles[0]?.id ?? '');
     try { sessionStorage.removeItem('pipal.current'); } catch { /* Storage is optional. */ }
   }
@@ -549,6 +565,7 @@
         if (stamp === epoch && follow && transcript) scrollToLatest();
       });
     }
+    rememberProject(initial?.project ?? rowsById.get(id)?.project);
     if (initial) apply(initial);
     stopWatching = watchConversation(id, next => {
       if (connection === 'Reconnecting') refreshProfiles(stamp);
@@ -608,12 +625,19 @@
       if (!id) {
         const title = (text || pending.attachments[0].name).split(/\r?\n/,1)[0].slice(0,72);
         const settings = { ...draftSettings };
-        const creation = pending.creation ?? { ...settings, title, requestId: crypto.randomUUID() };
+        const retry = pending.creation?.project === settings.project ? pending.creation : undefined;
+        const creation = retry ?? { ...settings, title, requestId: crypto.randomUUID() };
         pending = { ...pending, creation };
         drafts.set('', pending);
         let result = await api<ConversationSnapshot>('conversations','POST',creation);
+        const opened = result.project;
+        if (opened && profiles.find(p => p.id === creation.profile)?.canCreateProjects) {
+          profiles = profiles.map(p => p.canCreateProjects && p.projects && !p.projects.includes(opened)
+            ? { ...p, projects: [...p.projects, opened] } : p);
+        }
         if (drafts.get('') !== pending) return;
         id = result.id;
+        rememberProject(result.project);
         // A lost create reply still names the original chat if the user changes their selections before retrying.
         if (creation.profile !== settings.profile || creation.model !== settings.model ||
           creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo) {
@@ -659,8 +683,12 @@
         draftSettings.model = patch.model;
         draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
       } else if (patch.thinkingLevel !== undefined) draftSettings.thinkingLevel = patch.thinkingLevel;
+      else if (patch.project !== undefined) {
+        draftSettings.project = preferredProject(profile, patch.project);
+        if (profiles.find(p => p.id === profile)?.projects?.includes(patch.project)) rememberProject(patch.project);
+      }
       else if (patch.yolo !== undefined) draftSettings.yolo = patch.yolo ? true : undefined;
-      if (drafts.has('')) updateDraft(draft);
+      if (patch.project !== undefined || drafts.has('')) updateDraft(draft);
       return;
     }
     await saveConversation(selected, patch);
@@ -911,6 +939,9 @@
                   <ChatEntry {msg} transcript={chat} anchor/>
                 {/if}
               {/each}
+              {#if current?.worker}
+                {@render delegateActivity(current.worker, current.worker.status, current.worker.status === 'running', '')}
+              {/if}
               {#if current?.liveSearches?.length}<SearchActivity searches={current.liveSearches} live/>{/if}
               {#if running && !current?.partial && !current?.liveSearches?.length && !current?.liveTools.length}
                 <div class="waiting-response" role="status"><Mark size={20} /> Waiting for response…</div>
@@ -950,6 +981,7 @@
         {#if drafts.unsaved.has(selected)}<p role="status">This browser could not save your draft for reload.</p>{/if}
         {#if outgoing.length > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
+        {#if invalidProject}<p role="status" class="error">Choose a valid project name in runtime settings.</p>{/if}
         <form data-pipal-region="composer" class="composer" onsubmit={send}
           ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
           ondrop={event => {
@@ -965,6 +997,7 @@
             onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
             commands={slashCommands} {send} {busy} archived={!!current?.archived}>
             <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
+              {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
               usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
               onprofile={(profile) => change({profile, model:defaultFor(profile)})}

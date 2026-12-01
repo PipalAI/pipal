@@ -15,6 +15,11 @@ export function toolPurpose(name: string, args?: string) {
       case 'bash':
       case 'powershell': return excerpt(field('description') || field('command'));
       case 'git_clone': return field('directory') && excerpt('Clone ' + field('directory'));
+      case 'start_worker': return excerpt('Start ' + (field('profile') || 'development') + ' worker' + (field('task') ? ' · ' + field('task') : ''));
+      case 'continue_worker': return excerpt('Continue worker ' + field('id') + ' · ' + field('task'));
+      case 'wait_worker': return excerpt('Wait for worker ' + field('id'));
+      case 'worker_status': return excerpt('Check worker ' + field('id'));
+      case 'stop_worker': return excerpt('Stop worker ' + field('id'));
       case 'read':
       case 'workspace_read': return field('path') && excerpt('Read ' + field('path'));
       case 'edit': return field('path') && excerpt('Edit ' + field('path'));

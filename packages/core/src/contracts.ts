@@ -3,6 +3,8 @@ export const hostedSearchExtensionName = 'pipal.web-search';
 export const messageLimit = 32_768;
 export const conversationHeartbeatMs = 15_000;
 export const searchQueryLimit = 256;
+export const defaultDevelopmentProject = 'pipal-scratch';
+export const developmentProjectName = /^[a-zA-Z0-9](?:[a-zA-Z0-9 _-]{0,62}[a-zA-Z0-9_-])?$/;
 export const attachmentCount = 4;
 export const uploadLimit = 10 * 1024 * 1024;
 export const attachmentBatchLimit = 20 * 1024 * 1024;
@@ -63,6 +65,8 @@ export interface ProfileInfo {
   model: string;
   thinkingLevel?: ThinkingLevel;
   workspace?: true;
+  projects?: string[];
+  canCreateProjects?: true;
 }
 export interface Profile extends Omit<ProfileInfo, 'model'> {
   /** Omit to use the host default, or the parent model for a delegated task. */
@@ -80,6 +84,7 @@ export interface ConversationSummary {
   model: string;
   thinkingLevel: ThinkingLevel | null;
   createdAt: number;
+  project?: string;
   yolo?: true;
 }
 export interface ConversationSearchResult extends ConversationSummary {
@@ -157,6 +162,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   runId?: string;
   /** The interrupted run a top-level chat can resume. Used to deduplicate retries and reject stale requests. */
   resumableRunId?: string;
+  worker?: Delegation & { status: 'running' | 'completed' | 'failed' | 'stopped' };
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {
@@ -182,6 +188,7 @@ export interface ConversationInput {
   profile?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel | null;
+  project?: string;
   yolo?: boolean;
 }
 export interface ConversationPatch extends ConversationInput { archived?: boolean }

@@ -67,7 +67,7 @@ async function start() {
         sandbox = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
         extensions.push(createCodemodeExtension({ sandbox, models: false }));
       }
-      if (config.projectShell && !project.extensions.length) {
+      if ((config.projectShell || config.developmentWorkspace) && !project.extensions.length) {
         available.delete(projectCodingName);
         available.delete(projectShellName);
       }

@@ -6,6 +6,8 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type {
   AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, TextFile, WebArtifactRef, WorkspaceApprovalRequest
 } from './contracts.ts';
+import type { Worker } from './workers.ts';
+import type { TaskId } from '@earendil-works/pi-durable';
 import { timeLimitError } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, WebArtifactEntry } from './web-artifacts.ts';
@@ -99,6 +101,9 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
  * chat that delegated. The chat's next accepted message clears it.
  */
 export type Metadata = {
+  project?: string; projectScope?: string;
+  worker?: Worker; independentWorker?: true;
+  workerWait?: { task: TaskId; start: number; until: number };
   title: string; archived: boolean; createdAt: number; profile: string; deadline: number; yoloScope?: string; timeLimit?: true;
   /** A bounded workspace operation currently using its own timeout on this top-level run. */
   toolTime?: { startedAt: number; limitMs: number };
@@ -123,7 +128,7 @@ export async function* topLevelConversations(harness: Harness) {
 
 export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspaceScope?: string): ConversationSummary {
   return {
-    id: String(id), title: meta.title, profile: meta.profile, archived: meta.archived,
+    id: String(id), title: meta.title, profile: meta.profile, ...(meta.project && { project: meta.project }), archived: meta.archived,
     thinkingLevel: agent.thinkingLevel ?? null,
     ...(workspaceScope && meta.yoloScope === workspaceScope && { yolo: true as const }),
     model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
@@ -148,6 +153,8 @@ export function snapshot(
     ...(live.run && { runId: String(live.run.taskId) }),
     ...(!live.run && !view.conversation.owner && !meta.archived && live.runFailure?.reason === 'aborted'
       && { resumableRunId: String(live.runFailure.taskId) }),
+    ...(meta.worker && { worker: { conversationId: String(meta.worker.child), profile: meta.worker.profile,
+      status: meta.worker.status, approvals: requests?.get(meta.worker.child) } }),
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
     liveTools: (live.tools ?? []).map(tool => {

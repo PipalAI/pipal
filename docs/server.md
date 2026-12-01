@@ -96,6 +96,8 @@ Add `"pipal.web-artifacts"` if you maintain an explicit `extensions.enabled` lis
 
 ## Project tools and shells
 
+To install dependencies and run services across chats, configure a persistent development account over SSH. New chats pin one of its named directories. The `project` field identifies the selection, and `worker` on a snapshot identifies a development worker and its current status. The Docker volume setup below describes the offline alternative. [Development account setup](deployment.md#use-a-persistent-development-account)
+
 Project files are opt-in. Enable `pipal.project-read` and set `extensions.coding_root` to the project you want Code reviewer to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. Code reviewer reads this host directory, never Developer's Docker project, so Developer includes the relevant diff, surrounding code, and behavior to verify when it delegates a review.
 
 To give Developer `read`, `edit`, `write`, and `bash`, enable `pipal.coding` and `pipal.bash` on the server. The bundled Developer profile already grants both when available. Keep any other names in your `extensions.enabled` list. Use a trusted Linux image on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the tools you plan to run. A plain local Docker volume writable by container UID/GID `1000:1000` provides a persistent workspace. It can be empty at setup. [Create a writable workspace and verify it from chat](deployment.md#add-an-isolated-project)
@@ -192,13 +194,13 @@ The response gives the routine's `revision`, `state`, `nextRunAt` in Unix millis
 | POST | `/providers/openai/login/:id/callback` | Submit `{callback}` with the complete redirect URL for a pending sign-in |
 | DELETE | `/providers/openai/login/:id` | Cancel the current session’s pending sign-in |
 | DELETE | `/providers/openai/connection` | Remove the saved ChatGPT connection |
-| GET | `/models`, `/profiles` | Model and profile metadata. Each model lists `supportsImages` and its supported `thinkingLevels`. A profile carries `workspace: true` when it can use the isolated project, directly or through a specialist |
+| GET | `/models`, `/profiles` | Model and profile metadata. Each model lists `supportsImages` and its supported `thinkingLevels`. A profile carries `workspace: true` when it can use project tools, directly or through a specialist. Development profiles list available names in `projects` and advertise `canCreateProjects: true` when they accept a new name. |
 | GET | `/extensions` | Enabled server extension names. The list includes the Docker project extensions that passed startup checks. |
 | POST | `/uploads` | Upload original bytes with their `Content-Type` and a percent-encoded `X-Filename`. Returns HTTP 201 with `id`, `name`, `mimeType`, and byte `size` |
 | GET | `/uploads/:id` | Open an original image or PDF with a signed-in session |
 | GET | `/conversations` | Top-level conversation summaries, including archived conversations. A summary carries `yolo: true` while the chat's YOLO grant matches the configured project |
 | GET | `/conversations/search?q=<terms>&archived=false` | Search titles and saved messages in top-level conversations. Returns `{results}` with a conversation ID, title and optional matching excerpt (`snippet`) per result. The query accepts 1–256 characters. Set `archived=true` to search the archive |
-| POST | `/conversations` | Accepts optional `title`, `model`, `profile`, `thinkingLevel`, `yolo` and UUID `requestId`. Retrying the same ID and settings returns the original conversation’s current snapshot. Conflicting reuse returns HTTP 409. `yolo: true` requires a profile with `workspace: true`. |
+| POST | `/conversations` | Accepts optional `title`, `model`, `profile`, `project`, `thinkingLevel`, `yolo` and UUID `requestId`. A profile with `canCreateProjects` opens or creates the requested project, defaulting to `pipal-scratch`. Retrying the same ID and settings returns the original conversation’s current snapshot. Conflicting reuse returns HTTP 409. `yolo: true` requires a profile with `workspace: true`. |
 | GET | `/conversations/awaiting-approval` | Summaries of top-level chats with a pending workspace decision, including requests from their specialists. |
 | GET | `/conversations/:id` | Authoritative recent history and current live view |
 | GET | `/routines` | List routines grouped by owning chat, including paused and finished routines in archived chats |
@@ -208,7 +210,7 @@ The response gives the routine's `revision`, `state`, `nextRunAt` in Unix millis
 | PATCH | `/conversations/:id/routines/:routine` | Pause or resume with `{paused:true}` or `{paused:false}`. Resuming in an archived chat, or resuming a one-off whose time has passed, returns HTTP 409 |
 | DELETE | `/conversations/:id/routines/:routine` | Remove the definition and its future schedule. Returns `{ok:true}` |
 | GET | `/conversations/:id/session-info` | Conversation ID, SQLite file, message and tool counts, durations, per-model usage, cost and estimated cache re-billing. Chats with delegated work also return `specialists` with their combined `count`, `tokens` and `cost`. |
-| PATCH | `/conversations/:id` | Update `title`, `archived`, `model`, `profile`, `thinkingLevel` or `yolo`. Returns a snapshot. Switching to another profile turns YOLO off, and `yolo: true` follows the same rule as creation |
+| PATCH | `/conversations/:id` | Update `title`, `archived`, `model`, `profile`, `thinkingLevel` or `yolo`. Returns a snapshot. Switching to another profile turns YOLO off, and `yolo: true` follows the same rule as creation. A different project requires a new chat |
 | GET | `/conversations/:id/history?before=<cursor>` | Page older entries with the cursor from the snapshot or previous page |
 | GET | `/conversations/:id/artifacts/:artifactId/preview` | Artifact HTML under the preview policy, for a same-origin iframe request. Other signed-in requests get HTTP 403. An artifact outside the conversation's delegation tree gets HTTP 404 |
 | GET | `/conversations/:id/artifacts/:artifactId/download` | Original artifact source as a `text/plain` attachment with an `.html` name from its title, in an RFC 5987 `filename*` with an ASCII `filename` fallback. The same HTTP 404 rule applies |

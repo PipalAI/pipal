@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
   import type { ModelInfo, ProfileInfo, ThinkingLevel } from '@pipal/core/contracts';
 
   type Choice = { id: string; name: string };
   let {
-    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, yolo, onyolo, onprofile, onmodel, onthinking
+    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
   }: {
     profiles: ProfileInfo[];
     models: ModelInfo[];
@@ -13,6 +15,9 @@
     thinkingLevel: ThinkingLevel | null;
     disabled: boolean;
     usingChatGPTPlan: boolean;
+    project?: string;
+    projectLocked: boolean;
+    onproject: (id: string) => void;
     yolo?: boolean;
     onyolo: (enabled: boolean) => void;
     onprofile: (id: string) => void;
@@ -27,6 +32,28 @@
   }
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
+  let nameInput = $state<HTMLInputElement>();
+  let editingFor = $state('');
+  let activeProfile = $derived(profiles.find(item => item.id === profile));
+  let projects = $derived(activeProfile?.projects ?? []);
+  let canName = $derived(!projectLocked && !!activeProfile?.canCreateProjects);
+  let projectNames = $derived.by(() => {
+    if (projectLocked) return project ? [project] : [];
+    if (canName) return [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)];
+    return projects;
+  });
+  let selectedProject = $derived(canName && editingFor === profile ? '' : projectNames.find(id => id === project) ?? '');
+  let naming = $derived(canName && (!selectedProject || !projects.includes(selectedProject)));
+  let projectOptions = $derived(projectNames.map(id => ({ id, name: id }))
+    .concat(canName ? [{ id: '', name: 'New project…' }] : []));
+  async function chooseProject(id: string) {
+    editingFor = id ? '' : profile;
+    if (id) return onproject(id);
+    onproject(projects.includes(defaultDevelopmentProject) ? '' : defaultDevelopmentProject);
+    await tick();
+    nameInput?.focus();
+    nameInput?.select();
+  }
   let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
   let specialistName = $derived(profile === 'chat' ? '' : (profiles.find(item => item.id === profile)?.name ?? profile));
@@ -37,7 +64,7 @@
   ]);
   let thinkingName = $derived(thinkingLabel(thinkingLevel));
   let runtimeLabel = $derived(['Runtime settings', modelName, specialistName && 'profile ' + specialistName,
-    levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
+    project && 'project ' + project, levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
 
   export function open(field: 'model' | 'thinking' = 'model') {
     if (disabled) return;
@@ -81,6 +108,10 @@
     <span aria-hidden="true">·</span>
     <span class="specialist">{specialistName}</span>
   {/if}
+  {#if project}
+    <span aria-hidden="true">·</span>
+    <span class="specialist" title="Development project">{project}</span>
+  {/if}
   {#if yolo}<span class="yolo">YOLO</span>{/if}
   {#if levels.length}
     <span class="effort">{thinkingName}</span>
@@ -89,7 +120,8 @@
     <path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
 </button>
-<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}>
+<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}
+  ontoggle={event => { if (event.newState === 'closed') editingFor = ''; }}>
   <div class="panel-heading">
     <div>
       <h2>Runtime</h2>
@@ -98,6 +130,27 @@
     <button type="button" aria-label="Close runtime settings" popovertarget={panelId} popovertargetaction="hide"><Icon name="close" /></button>
   </div>
   {@render field('Profile', profile, profiles, onprofile)}
+  {#if projectOptions.length}
+    {@render field('Project', selectedProject, projectOptions, chooseProject)}
+  {/if}
+  {#if naming}
+    <label>
+      <span>Project name</span>
+      <input bind:this={nameInput} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
+        {disabled} aria-describedby={panelId + '-project-hint'} aria-invalid={!!project && !developmentProjectName.test(project)}
+        oninput={event => { editingFor = profile; onproject(event.currentTarget.value); }}
+        onkeydown={event => { if (event.key === 'Enter') { event.preventDefault(); if (developmentProjectName.test(project ?? '')) panel.hidePopover(); } }}>
+    </label>
+    <p class="project-hint" id={panelId + '-project-hint'}>
+      {#if project && !developmentProjectName.test(project)}
+        Start with a letter or number. Use letters, numbers, spaces, hyphens or underscores and end with a non-space character.
+      {:else if project && projects.includes(project)}
+        This chat will use the existing project.
+      {:else}
+        Your first message creates this project.
+      {/if}
+    </p>
+  {/if}
   {@render field('Model', model, models, onmodel)}
   {#if levels.length}
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => onthinking(levels.find(level => level === id) ?? null))}
@@ -169,12 +222,14 @@
     content:""; position:absolute; top:50%; right:14px; width:6px; height:6px; margin-top:-5px;
     border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); pointer-events:none;
   }
-  .runtime-panel select {
+  .runtime-panel select, .runtime-panel input {
     appearance:none; display:block; width:100%; min-height:34px; padding:6px 34px 6px 11px;
     font:400 .78rem/1.4 var(--pipal-font); color:var(--pipal-foreground); cursor:pointer;
     background:color-mix(in srgb,var(--pipal-foreground) 4%,var(--pipal-background));
     border:1px solid var(--control-border); border-radius:var(--radius-sm);
   }
+  .runtime-panel input { cursor:text; padding-right:11px; }
+  .project-hint { margin:3px 0 9px; color:var(--muted); font-size:.72rem; }
   .runtime-panel select:hover:enabled { border-color:var(--muted); }
   .runtime-panel select:disabled { color:var(--muted); cursor:default; }
   .select-wrap:has(select:disabled)::after { display:none; }
@@ -184,7 +239,7 @@
     .runtime-panel {
       inset:auto .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:0; max-height:calc(100dvh - 1.5rem);
     }
-    .runtime-panel select { min-height:44px; font-size:1rem; }
+    .runtime-panel select, .runtime-panel input { min-height:44px; font-size:1rem; }
   }
   @media (pointer:coarse) {
     .panel-heading button, .runtime-panel select { min-height:44px; }

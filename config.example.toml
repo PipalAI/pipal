@@ -20,6 +20,9 @@ max_turns = 20
 # use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
 # After a timeout or Stop, choose Resume response to continue in the same chat.
 run_timeout_ms = 120000
+# Independent development workers have their own time and turn budgets.
+# worker_timeout_ms = 1200000
+# worker_max_turns = 100
 # Set OPENAI_API_KEY in the server environment before enabling a catalog model.
 # openai_model = "gpt-4.1-mini"
 # Set DEEPSEEK_API_KEY in the server environment to enable a DeepSeek model.
@@ -45,6 +48,15 @@ run_timeout_ms = 120000
 # Enable on-demand HTTP(S) clones from Developer chat. Requires pipal.bash, Git in the image,
 # and Docker volume-subpath support. Files and Bash stay offline.
 # allow_git_clone = true
+# For a persistent development account, choose this backend in place of project_shell.
+# With the default extension list this enables the project tools. With an explicit
+# list, include pipal.coding and pipal.bash (and pipal.delegate for workers).
+# [extensions.development_workspace]
+# host = "development"
+# user = "pipal-dev"
+# ssh_config = "./development.ssh"
+# projects_root = "/home/pipal-dev/projects"
+# The first chat suggests pipal-scratch. Users can enter their own folder name.
 # To load a custom tool, list its name in enabled and in the profile's extensions.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"

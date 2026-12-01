@@ -365,3 +365,121 @@ test('offers the YOLO setting when the host comes back with project access', asy
     await expect(panel.getByLabel('Workspace approvals')).toBeVisible();
   });
 });
+
+test('remembers the development project in a new chat and pins the original selection', async ({ page }) => {
+  const { extension, developer, workspaceApproval } = workspaceTools();
+  await withBrowserHost({ extensions: [extension], profiles: [developer],
+    workspaceApproval: { ...workspaceApproval, projects: [
+      { id: 'source', directory: '/srv/source', scope: 'source' }, { id: 'second', directory: '/srv/second', scope: 'second' }
+    ] }
+  }, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const settings = page.getByRole('button', { name: /Runtime settings/ });
+    await settings.click();
+    const project = page.getByRole('combobox', { name: 'Project', exact: true });
+    await expect(project).toHaveValue('source');
+    await expect(project.getByRole('option', { name: 'pipal-scratch', exact: true })).toHaveCount(0);
+    await project.selectOption('second');
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
+    await send(page, 'Remember this project');
+    await expect(page).toHaveURL(/chats\/\d+/);
+    await expect(settings).toBeEnabled();
+    await settings.click();
+    await expect(project).toHaveValue('second');
+    await expect(project).toBeDisabled();
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
+    await send(page, '/new');
+    await expect(project).toBeHidden();
+    await expect(page).not.toHaveURL(/chats\/\d+/);
+    await page.reload();
+    await settings.click();
+    await expect(project).toHaveValue('second');
+    await expect(project).toBeEnabled();
+    await expect(page.getByLabel('Workspace approvals')).toHaveValue('ask');
+  });
+});
+
+test('suggests scratch and lets a user name a project before sending the first message', async ({ page }) => {
+  const { extension, developer, workspaceApproval } = workspaceTools();
+  const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
+  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval: {
+    ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
+  } }, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const settings = page.getByRole('button', { name: /^Runtime settings/ });
+    const close = page.getByRole('button', { name: 'Close runtime settings' });
+    const name = page.getByRole('textbox', { name: 'Project name', exact: true });
+    const project = page.getByRole('combobox', { name: 'Project', exact: true });
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    await settings.click();
+    await expect(project).toHaveValue('pipal-scratch');
+    await expect(name).toHaveValue('pipal-scratch');
+    await name.fill('Discourse Dev');
+    await close.click();
+    await page.reload();
+    await settings.click();
+    await expect(name).toHaveValue('Discourse Dev');
+    await name.fill('../outside');
+    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    await close.click();
+    await message.fill('Use my project');
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await settings.click();
+    await name.fill('Discourse Dev');
+    expect(projects.map(p => p.id)).toEqual(['source']);
+    await close.click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page).toHaveURL(/chats\/\d+/);
+    await expect(settings).toBeEnabled();
+    await settings.click();
+    await expect(project).toHaveValue('Discourse Dev');
+    await expect(project).toBeDisabled();
+    await expect(name).toHaveCount(0);
+    await close.click();
+    await send(page, '/new');
+    await page.reload();
+    await settings.click();
+    await expect(project).toHaveValue('Discourse Dev');
+    await project.selectOption('source');
+    await expect(project).toHaveValue('source');
+    await project.selectOption({ label: 'New project…' });
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue('pipal-scratch');
+    expect(projects.map(p => p.id)).toEqual(['source', 'Discourse Dev']);
+  });
+});
+
+test('offers scratch directly alongside a remembered project before its directory exists', async ({ page }) => {
+  const { extension, developer, workspaceApproval } = workspaceTools();
+  const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
+  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval: {
+    ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
+  } }, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const settings = page.getByRole('button', { name: /^Runtime settings/ });
+    const close = page.getByRole('button', { name: 'Close runtime settings' });
+    const project = page.getByRole('combobox', { name: 'Project', exact: true });
+    await settings.click();
+    await project.selectOption('source');
+    await close.click();
+    await page.reload();
+    await settings.click();
+    await expect(project).toHaveValue('source');
+    await expect(project.getByRole('option')).toHaveText(['pipal-scratch', 'source', 'New project…']);
+    await project.selectOption('pipal-scratch');
+    await expect(project).toHaveValue('pipal-scratch');
+    await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('pipal-scratch');
+    expect(projects.map(p => p.id)).toEqual(['source']);
+    await close.click();
+    await send(page, 'Use the scratch project');
+    await expect(page).toHaveURL(/chats\/\d+/);
+    await expect(settings).toBeEnabled();
+    await send(page, '/new');
+    await page.reload();
+    await settings.click();
+    await expect(project).toHaveValue('pipal-scratch');
+    await expect(project.getByRole('option')).toHaveText(['pipal-scratch', 'source', 'New project…']);
+    await expect(page.getByLabel('Project name', { exact: true })).toHaveCount(0);
+    expect(projects.map(p => p.id)).toEqual(['source', 'pipal-scratch']);
+  });
+});

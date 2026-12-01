@@ -59,6 +59,7 @@ const delegation = shape({
   conversationId: string, profile: string, artifacts: optional(list(artifact)),
   approvals: optional(list(shape({ name: string, approval })))
 });
+const workerStatus = oneOf('running', 'failed', 'completed', 'stopped');
 const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
   routineName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
@@ -142,6 +143,8 @@ export function conversationReplica(id: string) {
         (next.error !== undefined && typeof next.error !== 'string') ||
         (next.runId !== undefined && typeof next.runId !== 'string') ||
         (next.resumableRunId !== undefined && typeof next.resumableRunId !== 'string') ||
+        (next.worker !== undefined && (!object(next.worker) || !delegation(next.worker) || !workerStatus(next.worker.status))) ||
+        (next.project !== undefined && typeof next.project !== 'string') ||
         (next.yolo !== undefined && next.yolo !== true) ||
         !object(next.contextWindow) || !Number.isFinite(next.contextWindow.used) ||
         (next.contextWindow.limit !== null && !Number.isFinite(next.contextWindow.limit)) ||

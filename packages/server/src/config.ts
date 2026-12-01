@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { arr, bool, compile, int, map, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import { parse } from 'smol-toml';
-import { hostedSearchExtensionName } from '@pipal/core/contracts';
+import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/contracts';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
 
@@ -21,6 +21,8 @@ const settings = compile(obj({
   runtime: opt(obj({
     max_concurrent_runs: opt(int({ minimum: 1, maximum: 16 })),
     max_turns: opt(int({ minimum: 1, maximum: 100 })),
+    worker_max_turns: opt(int({ minimum: 1, maximum: 500 })),
+    worker_timeout_ms: opt(int({ minimum: 1000, maximum: 3_600_000 })),
     run_timeout_ms: opt(int({ minimum: 1000, maximum: 3_600_000 })),
     openai_model: opt(pathString),
     deepseek_model: opt(pathString)
@@ -31,6 +33,13 @@ const settings = compile(obj({
     modules: opt({ ...map(pathString), propertyNames: pathString }),
     workspace_root: opt(pathString),
     coding_root: opt(pathString),
+    development_workspace: opt(obj({
+      host: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9.:-]*$' }),
+      user: opt(str({ pattern: '^[a-z_][a-z0-9_-]*$' })),
+      ssh_config: opt(pathString),
+      projects_root: opt(pathString),
+      projects: opt({ ...map(pathString), minProperties: 1, propertyNames: str({ pattern: developmentProjectName.source }) })
+    })),
     project_shell: opt(obj({
       image: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$' }),
       volume: str({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$' }),
@@ -73,8 +82,18 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     throw new Error('Passkeys require server.origin to use localhost or an HTTPS hostname.');
   }
   const root = dirname(path);
+  const dev = parsed.extensions?.development_workspace;
+  if (dev && parsed.extensions?.project_shell) throw invalid('Choose either extensions.development_workspace or extensions.project_shell.');
+  if (dev) {
+    const roots = Object.values(dev.projects ?? {});
+    if (!dev.projects_root && !roots.length) throw invalid('Set development_workspace.projects_root or configure a named project.');
+    const paths = dev.projects_root ? [...roots, dev.projects_root] : roots;
+    if (new Set(roots).size !== roots.length || paths.some(dir => !posix.isAbsolute(dir) || dir !== posix.resolve(dir) || dir.includes('\0'))) {
+      throw invalid('Development projects require distinct canonical absolute Linux directory paths.');
+    }
+  }
   const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
-    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name
+    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, ...(dev ? workspaceExtensions : [])
   ];
   if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
   const modules = new Map(Object.entries(parsed.extensions?.modules ?? {}).map(([name, file]) => [name.trim(), file.trim()]));
@@ -92,7 +111,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
       return [];
     }
     const extension = name === 'pipal.project-shell' ? projectShellName : name;
-    if (workspaceExtensions.includes(extension) && !projectShell) {
+    if (workspaceExtensions.includes(extension) && !projectShell && !dev) {
       console.warn(`Disabled ${name}: configure an isolated Docker project in extensions.project_shell.`);
       return [];
     }
@@ -124,10 +143,14 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     hostedSearchEnabled: enabledExtensions.includes(hostedSearchExtensionName),
     delegationEnabled: enabled.includes('pipal.delegate'),
     codingRoot: project ? resolve(root, project) : undefined,
+    developmentWorkspace: projectToolsEnabled && dev ? { ...dev, user: dev.user ?? 'pipal-dev',
+      ssh_config: dev.ssh_config && resolve(root, dev.ssh_config) } : undefined,
     projectShell: projectToolsEnabled ? projectShell : undefined,
     workspaceRoot: workspaceEnabled && workspace ? resolve(root, workspace) : undefined,
     maxTurns: parsed.runtime?.max_turns,
     maxConcurrentRuns: parsed.runtime?.max_concurrent_runs,
+    workerMaxTurns: parsed.runtime?.worker_max_turns,
+    workerTimeoutMs: parsed.runtime?.worker_timeout_ms,
     runTimeoutMs: parsed.runtime?.run_timeout_ms,
     openaiModel: parsed.runtime?.openai_model?.trim(),
     deepseekModel: parsed.runtime?.deepseek_model?.trim()

@@ -1426,3 +1426,151 @@ it('lists, archives and restores a chat without routines without writing a routi
     await providers.close();
   }
 });
+
+it('pins the project to its directory identity and refuses stale tools after a restart', async () => {
+  const { extension, calls } = workspaceTool();
+  const options = {
+    profiles: [{ id: 'developer', name: 'Developer', instructions: 'Develop.', extensions: [extension.name] }],
+    extensions: [extension], mockResponse: runScript,
+    workspaceApproval: { scope: 'development', extensions: [extension.name], projects: [
+      { id: 'first', directory: '/src/first', scope: 'first-v1' }, { id: 'second', directory: '/src/second', scope: 'second-v1' }
+    ] }
+  };
+  let runtime = await open(options);
+  expect(runtime.profiles[0].projects).toEqual(['first', 'second']);
+  expect((await runtime.create()).project).toBe('first');
+  const chat = await runtime.create({ project: 'second', yolo: true });
+  await expect(runtime.configure(chat.id, { project: 'first' })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.create({ project: 'third' })).rejects.toMatchObject({ status: 400 });
+  await runtime.submit(chat.id, 'before', 'before');
+  expect((await settled(runtime, chat.id)).yolo).toBe(true);
+  expect(calls).toEqual(['before']);
+  await runtime.close();
+  options.workspaceApproval.projects[1].scope = 'replacement';
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect((await runtime.get(chat.id)).yolo).toBeUndefined();
+  await runtime.submit(chat.id, 'after', 'after');
+  expect((await settled(runtime, chat.id)).messages.findLast(m => m.role === 'tool')?.text).toContain('no current workspace binding');
+  expect(calls).toEqual(['before']);
+});
+
+it('opens a user-named project on first use and replays a creation receipt without provisioning it again', async () => {
+  const { extension } = workspaceTool();
+  const projects = [{ id: 'source', directory: '/src', scope: 'legacy' }];
+  const openProject = vi.fn(async (id: string) => { projects.push({ id, directory: '/projects/' + id, scope: id }); });
+  const runtime = await open({
+    profiles: [
+      { id: 'developer', name: 'Developer', instructions: '', extensions: [extension.name] },
+      { id: 'reader', name: 'Reader', instructions: '', extensions: [] }
+    ],
+    extensions: [extension], workspaceApproval: { scope: 'dev', extensions: [extension.name], projects, openProject }
+  });
+  expect(runtime.profiles[0]).toMatchObject({ canCreateProjects: true, projects: ['source'] });
+  expect(runtime.profiles[1].canCreateProjects).toBeUndefined();
+  for (const project of ['', '../other', '/home/dev', 'folder/child', 'a'.repeat(65)]) {
+    await expect(runtime.create({ project })).rejects.toMatchObject({ status: 400 });
+  }
+  await expect(runtime.create({ project: 'other', model: 'invalid' })).rejects.toMatchObject({ status: 400 });
+  await expect(runtime.create({ project: 'other', profile: 'reader' })).rejects.toMatchObject({ status: 400 });
+  expect(openProject).not.toHaveBeenCalled();
+  expect((await runtime.create()).project).toBe('pipal-scratch');
+  const id = crypto.randomUUID();
+  const input = { project: 'Discourse Dev' };
+  const chat = await runtime.create(input, id);
+  expect(chat.project).toBe(input.project);
+  expect((await runtime.create(input)).project).toBe(input.project);
+  expect(runtime.profiles[0].projects).toContain(input.project);
+  projects.pop(); // Simulate a later configuration in which the project is unavailable.
+  expect((await runtime.create(input, id)).id).toBe(chat.id);
+  await expect(runtime.create({ project: 'different' }, id)).rejects.toMatchObject({ status: 409 });
+  expect(openProject.mock.calls).toEqual([['pipal-scratch'], ['Discourse Dev']]);
+  const creating = Promise.withResolvers<void>(), continueCreation = Promise.withResolvers<void>();
+  openProject.mockImplementationOnce(async name => {
+    creating.resolve();
+    await continueCreation.promise;
+    projects.push({ id: name, directory: '/projects/' + name, scope: name });
+  });
+  const simultaneous = crypto.randomUUID();
+  const first = runtime.create({ project: 'First' }, simultaneous);
+  await creating.promise;
+  try {
+    await expect(runtime.create({ project: 'Second' }, simultaneous)).rejects.toMatchObject({ status: 409 });
+  } finally { continueCreation.resolve(); }
+  expect((await first).project).toBe('First');
+  expect(openProject).not.toHaveBeenCalledWith('Second');
+});
+
+it('keeps a worker and its approvals across short waits and restarts, then continues its transcript', async () => {
+  const { extension, calls } = workspaceTool();
+  let handle = '';
+  const options: RuntimeOptions = {
+    dataDir: await mkdtemp(join(tmpdir(), 'pipal-worker-')), maxConcurrentRuns: 1,
+    profiles: [{ id: 'developer', name: 'Developer', instructions: 'Develop.', extensions: [extension.name] }],
+    extensions: [extension], workspaceApproval: { scope: 'development', extensions: [extension.name],
+      projects: [{ id: 'source', directory: '/src', scope: 'source-1' }] },
+    mockResponse: ctx => {
+      const text = contentText(ctx.messages.findLast(m => m.role === 'user')?.content ?? '');
+      const last = ctx.messages.at(-1);
+      const call = (name: string, args: Record<string, string | number>) =>
+        fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+      if (last?.role === 'toolResult') {
+        const result = contentText(last.content);
+        if (last.toolName === 'start_worker' && text === 'launch' && !last.isError) {
+          handle = result.match(/Worker (\d+)/)![1];
+          return call('wait_worker', { id: handle, seconds: 1 });
+        }
+        return fauxAssistantMessage(result);
+      }
+      if (text === 'launch') return call('start_worker', { profile: 'developer', task: 'compile' });
+      if (text === 'collect') return call('wait_worker', { id: handle, seconds: 60 });
+      if (text === 'follow up') return call('continue_worker', { id: handle, task: 'health check' });
+      if (text === 'inspect') return call('worker_status', { id: handle });
+      if (text === 'cancel worker') return call('stop_worker', { id: handle });
+      return call('bash', { command: text });
+    }
+  };
+  let runtime = await open(options);
+  const parent = await runtime.create();
+  await runtime.submit(parent.id, 'launch', 'launch');
+  const timedWait = await settled(runtime, parent.id);
+  expect(timedWait.messages.at(-1)?.text).toContain('running');
+  expect(timedWait.worker?.approvals).toHaveLength(1);
+  expect((await runtime.get(handle)).project).toBe('source');
+  const stranger = await runtime.create();
+  await runtime.submit(stranger.id, 'inspect', 'inspect');
+  expect((await settled(runtime, stranger.id)).messages.at(-1)?.text).toContain('from this chat');
+  await runtime.close();
+
+  runtime = await open(options);
+  await runtime.submit(parent.id, 'collect', 'collect');
+  await until(runtime, parent.id, 'waiting parent', s => s.liveTools.find(t => t.name === 'wait_worker' && t.status === 'sleeping'));
+  // Both the worker and its waiting parent are parked for human input.
+  await runtime.submit(stranger.id, 'inspect', 'while-parent-waits');
+  await settled(runtime, stranger.id);
+  await decide(runtime, handle, true);
+  const done = await settled(runtime, parent.id);
+  expect(done.worker?.status).toBe('completed');
+  expect(done.messages.at(-1)?.text).toContain('completed');
+  expect(calls).toEqual(['compile']);
+
+  await runtime.submit(parent.id, 'follow up', 'continue');
+  const next = await settled(runtime, parent.id);
+  expect(next.worker?.conversationId).toBe(handle);
+  await decide(runtime, handle, true);
+  await until(runtime, parent.id, 'worker completion', s => s.worker?.status === 'completed' ? true : undefined);
+  expect(calls).toEqual(['compile', 'health check']);
+  expect((await runtime.get(handle)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['compile', 'health check']);
+
+  await runtime.submit(parent.id, 'follow up', 'another-assignment');
+  await settled(runtime, parent.id);
+  await approval(runtime, handle);
+  await runtime.submit(parent.id, 'collect', 'last-wait');
+  const run = await until(runtime, parent.id, 'waiting parent', s =>
+    s.liveTools.some(t => t.name === 'wait_worker' && t.status === 'sleeping') ? s.runId : undefined);
+  await runtime.stop(parent.id, run);
+  expect((await settled(runtime, parent.id)).worker?.status).toBe('running');
+  await runtime.submit(parent.id, 'cancel worker', 'stop');
+  await until(runtime, parent.id, 'worker stopped', s => s.worker?.status === 'stopped' ? true : undefined);
+  expect((await runtime.get(handle)).liveTools).toEqual([]);
+  expect(calls).toEqual(['compile', 'health check']);
+}, 15_000);

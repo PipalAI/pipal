@@ -72,6 +72,39 @@ Connect the workspace once from **Settings → Connect ChatGPT**. Approve access
 
 Developer gets Bash and a persistent, writable `/workspace` when the server enables the Docker project tools. A new volume starts empty. The bundled Developer profile already requests the tools. **Settings → Browser extensions** controls features in the browser.
 
+### Use a persistent development account
+
+For projects that download dependencies or run services between tool calls, choose `extensions.development_workspace`. The terminal, file tools and developer workers for a chat use the same Linux account and project directory. The account can access its other projects and network. Use a dedicated machine or account with its own Docker daemon, separate from Pipal's database, credentials and SSH key. On a shared host, give the development account ordinary user permissions and keep the Pipal account, sudo access and the host's rootful Docker socket outside its reach.
+
+1. On the development machine, create an unprivileged account such as `pipal-dev` and a directory it owns, such as `/home/pipal-dev/projects`. Install Bash, Node.js 18 or newer, and the tools the projects need. For Docker workloads, install rootless Docker for that account, enable its systemd user manager with linger, and select its rootless Docker CLI context. In a fresh noninteractive login, `docker info --format '{{json .SecurityOptions}}'` should include `name=rootless`. [Docker rootless installation](https://docs.docker.com/engine/security/rootless/)
+2. Give the Pipal service account a dedicated SSH key for that login. Install its public key in the development account's `authorized_keys`. Verify the server's host key through a trusted channel and add it to a known-hosts file readable by Pipal. A `development.ssh` next to Pipal's configuration can specify the destination and key files.
+
+   ```sshconfig
+   Host development
+     HostName devbox.example.com
+     IdentityFile /var/lib/pipal/ssh/development
+     IdentitiesOnly yes
+     UserKnownHostsFile /var/lib/pipal/ssh/known_hosts
+   ```
+
+3. Select the development backend in Pipal's configuration. With a custom `extensions.enabled` list, include `pipal.coding`, `pipal.bash`, and `pipal.delegate` for workers. With the default list, the stanza below enables the project tools.
+
+   ```toml
+   [extensions.development_workspace]
+   host = "development"
+   user = "pipal-dev"
+   ssh_config = "./development.ssh"
+   projects_root = "/home/pipal-dev/projects"
+   ```
+
+4. Restart Pipal and open a new Developer chat. In the composer's runtime settings, keep the suggested `pipal-scratch`, type a **Project name**, or select an existing **Project**. The first send creates the named folder if needed. Later chats remember the last selection in that browser. Start with `pwd` and `docker info` to verify the connection. If the startup probe fails, the server logs the reason and disables the project tools until the next startup.
+
+Pipal lists direct project directories under `projects_root`. A name can contain up to 64 letters, numbers, internal spaces, hyphens or underscores and must start with a letter or number. Existing `[extensions.development_workspace.projects]` entries still map their names to their original directories. With only those entries configured, Pipal creates user-named directories under `.pipal-projects` inside the first configured directory.
+
+A foreground Bash call accepts a timeout from 1 to 3600 seconds. Use `docker compose up -d`, a detached container or a systemd user service for a server that should survive a command, a closed chat and a Pipal restart. A published container port such as `127.0.0.1:3000:3000` is reachable on the development machine. A browser on another device needs its own route or tunnel. Use the service's restart policy to control behavior after a machine reboot.
+
+A chat with development access can start one independent worker. The parent can inspect it, wait, continue its conversation, and stop its active assignment. The worker's transcript and pending approvals are available in the parent chat. A timed wait returns control to the parent while the worker continues. Stopping a parent response leaves the worker running. Each worker assignment defaults to 100 model turns and 20 minutes of runtime budget, with approved Bash operations on their own bounded clock. Set `runtime.worker_max_turns` and `runtime.worker_timeout_ms` to change these limits. The workspace allows up to `runtime.max_concurrent_runs` active workers in addition to its ordinary chat runs.
+
 ### Connect the Docker engine
 
 Use rootless Docker under the `pipal` account or a dedicated engine in a separate VM. Access to a rootful Docker socket on the Pipal host gives the service and its host modules root-equivalent control. For the local setup below, install Docker Engine with its CLI and rootless extras, `uidmap`, and a systemd user session. Allocate at least 65,536 unused subordinate UIDs and GIDs to `pipal` in `/etc/subuid` and `/etc/subgid`. [Docker rootless installation](https://docs.docker.com/engine/security/rootless/)

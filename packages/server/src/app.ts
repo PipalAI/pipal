@@ -53,7 +53,7 @@ const pause = compileRequest(obj({ paused: bool() }));
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
 const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }));
 const conversationFields = {
-  title: opt(name), profile: opt(name), model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
+  title: opt(name), profile: opt(name), project: opt(name), model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
 const conversation = compileRequest(obj({ ...conversationFields, requestId: opt(uuid) }));
 const patch = compileRequest({ ...obj({ ...conversationFields, archived: opt(bool()) }), minProperties: 1 });
