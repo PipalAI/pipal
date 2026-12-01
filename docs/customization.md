@@ -47,7 +47,7 @@ UI extension modules may evaluate before sign-in because their chunks are public
 
 ### Update, roll back or disable
 
-To turn an installed UI extension off in your browser, uncheck its ID under **Settings → Browser extensions** and choose **Reload to apply**. You can enable it again in the same list. This preference covers the extension’s commands, components, search and palettes. Host tools are configured separately in TOML.
+To turn an installed UI extension off in your browser, uncheck its ID under **Settings → Extensions** and choose **Reload to apply**. You can enable it again in the same list. This preference covers the extension’s commands, components, search and palettes. Host tools are configured separately in TOML.
 
 Fetch the publisher’s next release into the sibling checkout, find its full commit ID, and inspect the diff against the active commit. Run the same `enable` command with the new commit. To roll back, enable the previous commit. To remove the extension from the UI, run `pnpm ui-extension disable checklist`. Rebuild and reload after each change. Disabling removes the active record. Previously approved snapshots remain on disk for rollback.
 
@@ -142,7 +142,7 @@ In `index.ts`, add `import ChecklistButton from './ChecklistButton.svelte';` and
 
 Use a unique extension ID starting with a lowercase letter, followed by lowercase letters, digits, dots, underscores or hyphens. Command names start with a slash and a lowercase letter and may continue with lowercase letters, digits, underscores or hyphens. Pipal reserves its built-in commands and registers enabled modules in extension ID order. An ID mismatch or command conflict prevents the whole module from registering.
 
-For compile errors, check the build output. For import or registration failures, open **Settings → Browser extension errors**. UI contributions ship with the web client and run with the signed-in user’s workspace access.
+For compile errors, check the build output. For import or registration failures, open **Settings → Extensions → Browser extension errors**. UI contributions ship with the web client and run with the signed-in user’s workspace access.
 
 ## Add a theme
 

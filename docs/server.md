@@ -26,7 +26,7 @@ Set `origin` to the HTTPS origin for remote access, such as `https://home.exampl
 
 1. Start Pipal and open the workspace URL. Read the setup code from `data/passkeys/setup-code` on the host. The startup log prints the file path. The code expires ten minutes after startup and enrolls one passkey. Restart to generate a fresh setup code if it expired before enrollment.
 2. Enter the code, name the passkey, and approve creation in your browser or password manager. Each sign-in requires user verification by the authenticator, such as a fingerprint or PIN.
-3. Open **Settings → Passkeys** and add a backup using a separate password manager or security key. Adding or removing a passkey requires a fresh check with an enrolled key. Pipal prevents removal of the last passkey. Removing a key ends any sessions created with it.
+3. Open **Settings → Account → Passkeys** and add a backup using a separate password manager or security key. Adding or removing a passkey requires a fresh check with an enrolled key. Pipal prevents removal of the last passkey. Removing a key ends any sessions created with it.
 
 To recover when you lose access to every passkey, stop Pipal and start it once with `PIPAL_PASSKEY_RECOVERY=1 pnpm start`. Open the workspace URL in a signed-out browser and choose **Recover with a code**. Read `data/passkeys/recovery-code` on the host and use it within ten minutes to enroll a new key. Successful recovery ends all existing sessions. Remove lost keys in Settings, then start Pipal normally without the recovery setting. [Recovery under systemd](deployment.md#enable-https-and-sign-in)
 

@@ -94,7 +94,20 @@ test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isM
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
   await expect(settings).toBeVisible();
   await expect(settings.getByText('Pipal v' + pipal.version, { exact: true })).toBeVisible();
-  await expect(settings.getByRole('button', { name: 'Close settings' })).toBeFocused();
+  const account = settings.getByRole('tab', { name: 'Account' });
+  const extensions = settings.getByRole('tab', { name: 'Extensions' });
+  await expect(account).toBeFocused();
+  await expect(settings.getByRole('tablist')).toHaveAttribute('aria-orientation', isMobile ? 'horizontal' : 'vertical');
+  await account.press(isMobile ? 'ArrowLeft' : 'ArrowUp');
+  await expect(extensions).toBeFocused();
+  await expect(settings.getByRole('tabpanel', { name: 'Extensions' })).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Sign out' })).toBeHidden();
+  await extensions.press(isMobile ? 'ArrowRight' : 'ArrowDown');
+  await expect(account).toBeFocused();
+  await account.press('End');
+  await expect(extensions).toHaveAttribute('aria-selected', 'true');
+  await extensions.press('Home');
+  await expect(account).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Escape');
   // The native dialog hides before its close event clears the active panel.
   await expect(page.locator('dialog[aria-labelledby="settings-title"]')).toHaveCount(0);
@@ -284,6 +297,7 @@ test('disables and re-enables an installed browser extension in Settings', async
   async function openSettings() {
     if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
     await page.getByRole('button', {name:'Settings', exact:true}).click();
+    await settings.getByRole('tab', {name:'Extensions'}).click();
   }
 
   await expect(starter).toBeVisible();
