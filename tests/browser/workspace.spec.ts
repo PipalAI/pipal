@@ -56,7 +56,9 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
       : fauxAssistantMessage([fauxToolCall('bash', { command: 'node --version', description: 'Check Node version' }),
         fauxToolCall('bash', { command })], { stopReason: 'toolUse' })
   }, async ({ url, token }) => {
-    const rows = page.locator('.tool-activity');
+    const group = page.locator('.tool-group');
+    const toggle = group.locator(':scope > summary');
+    const rows = group.locator('.tool-activity');
     const first = rows.nth(0).locator(':scope > summary');
     const second = rows.nth(1).locator(':scope > summary');
     const approval = page.getByRole('region', { name: 'Workspace approval' });
@@ -66,6 +68,9 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
       await send(page, 'Run both checks.');
       await expect(approval.locator('pre')).toContainText('"command": "node --version"');
       await approve.click();
+      await expect(group).not.toHaveAttribute('open');
+      await expect(toggle).toContainText('1 running');
+      await toggle.click();
       await expect(first).toContainText('Check Node version');
       await expect(first).toContainText('bash · running');
       await expect(rows.nth(0).locator(':scope > pre')).toContainText(process.version);
@@ -77,6 +82,8 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
     await approve.click();
     await expect(page.getByText('Checks finished.', { exact: true })).toBeVisible();
     await page.reload();
+    await expect(toggle).toContainText('1 failed');
+    await toggle.click();
     await expect(rows).toHaveCount(2);
     await expect(first).toContainText('Check Node version');
     await expect(first).toContainText(process.version);

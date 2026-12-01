@@ -3,13 +3,8 @@
   import type { ConversationSnapshot } from '@pipal/core/contracts';
   import { Transcript } from './transcript.svelte';
   import { watchConversation } from './watch-conversation';
-  import Mark from './Mark.svelte';
   import { api, ApiError } from './api';
-  import WorkspaceApproval from './WorkspaceApproval.svelte';
-  import ToolActivity from './ToolActivity.svelte';
-  import ChatEntry from './ChatEntry.svelte';
-  import Markdown from './Markdown.svelte';
-  import SearchActivity from './SearchActivity.svelte';
+  import TranscriptView from './TranscriptView.svelte';
 
   let { id, name, live, result, failed, unauthorized }: {
     id: string; name: string; live: boolean; result: string; failed: boolean;
@@ -72,24 +67,7 @@
   {#if transcript.before}
     <button type="button" onclick={loadEarlier} disabled={paging}>Load earlier messages</button>
   {/if}
-  {#each transcript.entries as msg (msg.id)}
-    <ChatEntry {msg} {transcript} assistantName={name} userName="Delegated task"/>
-  {/each}
-  {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
-  {#each snapshot?.liveTools ?? [] as tool, index (transcript.liveToolKey(index))}
-    {#if tool.approval}
-      {#key tool.approval.taskId}
-        <WorkspaceApproval {id} name={tool.name} approval={tool.approval} {unauthorized}/>
-      {/key}
-    {:else if !transcript.liveCall(tool)}
-      <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>
-    {/if}
-  {/each}
-  {#if snapshot?.partial}
-    <article><div class="speaker"><Mark size={20} />{name} · generating</div><Markdown text={snapshot.partial}/></article>
-  {:else if live && snapshot?.status === 'running' && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
-    <p role="status">Waiting for {name}…</p>
-  {/if}
+  <TranscriptView {transcript} {unauthorized} assistantName={name} userName="Delegated task" waitingFor={live ? name : null}/>
   {#if failed && result}<div class="error">{result}</div>{/if}
 </section>
 

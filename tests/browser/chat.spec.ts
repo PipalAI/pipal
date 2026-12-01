@@ -718,44 +718,39 @@ test('opens a live specialist transcript and keeps it readable after completion 
   await expect(transcript.getByText('Clear the cache on writes.')).toBeVisible();
 });
 
-test('uses consistent spacing between tool calls and results, including expanded results', async ({page,harness}) => {
+test('groups consecutive tool rounds and starts a new row after assistant prose', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['System health']);
   const calls = ['system_overview', 'top_processes', 'top_processes'].map((name, index) => ({
-    id: 'call-' + index, name, arguments: '{}'
+    id:'call-' + index, name, arguments:'{}'
   }));
   snapshot.messages = [
     {id:'1', role:'user', text:'How is my system looking?'},
-    {id:'2', role:'assistant', text:'', calls},
-    ...calls.map((call, index) => ({
-      id:String(3 + index), role:'tool' as const, name:call.name, text:'Diagnostic output ' + index
-    })),
-    {id:'6', role:'assistant', text:'Your system looks healthy.'}
+    {id:'2', role:'assistant', text:'', calls:[calls[0]]},
+    {id:'3', role:'tool', name:calls[0].name, callId:calls[0].id, text:'System ready'},
+    {id:'4', role:'assistant', text:'', calls:[calls[1]]},
+    {id:'5', role:'tool', name:calls[1].name, callId:calls[1].id, text:'Process lookup timed out', failed:true},
+    {id:'6', role:'assistant', text:'I’ll retry the process lookup.', calls:[calls[2]]},
+    {id:'7', role:'tool', name:calls[2].name, callId:calls[2].id, text:'No busy processes'}
   ];
   await streamSnapshot(page, snapshot);
   await page.goto(harness.url + '/chats/' + snapshot.id);
-  const rows = page.locator('.transcript details');
-  await expect(rows.locator('summary .tool')).toHaveText([
-    ...calls.map(call => call.name + ' · call'),
-    ...calls.map(call => call.name + ' · result')
-  ]);
-  await expect(rows.nth(3).locator('summary')).toContainText('Diagnostic output 0');
 
-  async function measureGaps() {
-    return rows.evaluateAll(elements => {
-      const bounds = elements.map(element => element.getBoundingClientRect());
-      return bounds.slice(1).map((row, index) => row.top - bounds[index].bottom);
-    });
-  }
-  const collapsed = await measureGaps();
-  const expectedGap = collapsed[0];
-  expect(expectedGap).toBeGreaterThan(0);
-  for (const gap of collapsed) expect(gap).toBeCloseTo(expectedGap, 0);
+  const group = page.locator('.tool-group');
+  const toggle = group.locator(':scope > summary');
+  await expect(toggle).toContainText('2 tool calls');
+  await expect(toggle).toContainText('1 failed');
+  await expect(group).not.toHaveAttribute('open');
+  const speakers = page.locator('.thread .speaker').filter({hasText:'Pipal'});
+  await expect(speakers).toHaveCount(1);
+  await expect(page.getByText('I’ll retry the process lookup.', {exact:true})).toBeVisible();
+  await expect(page.getByText('No busy processes', {exact:true}).first()).toBeVisible();
 
-  await rows.nth(3).locator('summary').click();
-  const expanded = rows.nth(3).locator('pre');
-  await expect(expanded).toBeVisible();
-  await expect(expanded).toHaveText('Diagnostic output 0');
-  for (const gap of await measureGaps()) expect(gap).toBeCloseTo(expectedGap, 0);
+  await toggle.click();
+  const rows = group.locator('.tool-activity');
+  await expect(rows.locator('summary .tool')).toHaveText(['system_overview · completed', 'top_processes · failed']);
+  await rows.nth(1).locator(':scope > summary').click();
+  await expect(rows.nth(1).locator(':scope > pre')).toHaveText('Process lookup timed out');
+  await expect(rows.nth(1).locator(':scope > pre')).toBeVisible();
 });
 
 function toolLines(first: number, last: number) {
@@ -876,6 +871,7 @@ test('opens long call arguments and successful results at the start and failed r
   await streamSnapshot(page, snapshot);
   await page.goto(harness.url + '/chats/' + snapshot.id);
 
+  await page.locator('.tool-group > summary').click();
   for (const status of ['call', 'result']) {
     const activity = page.locator('.tool-activity').filter({hasText:`read · ${status}`});
     await activity.evaluate(details => new Promise<void>(resolve => {
@@ -971,6 +967,7 @@ for (const location of ['chat', 'specialist transcript']) {
     snapshot.liveTools = [replacement];
     snapshot.partial = 'Received the second call.';
     await expect(page.getByText(snapshot.partial, {exact:true})).toBeVisible();
+    await page.locator('.tool-group > summary').click();
     if (specialist) expect(await specialist.evaluate(element => element.isConnected)).toBe(true);
     await expect(running).not.toContainText('First call only.');
     await expect(running).toHaveText(replacement.output);

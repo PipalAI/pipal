@@ -2,8 +2,11 @@ import type { ChatMessage, ConversationSnapshot } from '@pipal/core/contracts';
 import { api } from './api';
 
 type Page = Pick<ConversationSnapshot, 'messages' | 'before'>;
-type ToolCall = NonNullable<ChatMessage['calls']>[number];
+export type ToolCall = NonNullable<ChatMessage['calls']>[number];
 type LiveTool = ConversationSnapshot['liveTools'][number];
+type Row =
+  | { kind: 'message'; key: string; message: ChatMessage }
+  | { kind: 'tools'; key: string; calls: ToolCall[] };
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
   const ids = new Set(window.map(message => message.id));
@@ -22,25 +25,35 @@ export class Transcript {
   #toolHistory = $derived.by(() => {
     const round = new Map<string, ToolCall>();
     const results = new Map<ToolCall, ChatMessage>();
-    const entries = this.messages.filter(message => {
+    const rows: Row[] = [];
+    for (const message of this.messages) {
       if (message.role !== 'tool') {
         round.clear();
         for (const call of message.calls ?? []) round.set(call.id, call);
-      } else if (message.callId && !message.delegation) {
+      } else if (message.callId && !message.artifact) {
         const call = round.get(message.callId);
         if (call && call.name === message.name && !results.has(call)) {
           results.set(call, message);
-          return false;
+          // The result updates its call, but a specialist also has a transcript of its own.
+          if (!message.delegation) continue;
         }
       }
-      return true;
-    });
-    return { entries, results, round };
+      const calls = message.role === 'assistant' && !message.artifact ? message.calls : undefined;
+      if (!calls?.length || message.text.trim() || message.searches?.length || message.sources?.length) {
+        rows.push({ kind: 'message', key: message.id, message });
+      }
+      if (calls?.length) {
+        const previous = rows.at(-1);
+        if (previous?.kind === 'tools') previous.calls.push(...calls);
+        else rows.push({ kind: 'tools', key: 'tools:' + message.id, calls: [...calls] });
+      }
+    }
+    return { rows, results, round };
   });
-  get entries() { return this.#toolHistory.entries; }
+  get rows() { return this.#toolHistory.rows; }
 
   liveCall(tool: LiveTool) {
-    if (!tool.callId || tool.approval || tool.delegation) return;
+    if (!tool.callId) return;
     const call = this.#toolHistory.round.get(tool.callId);
     return call?.name === tool.name ? call : undefined;
   }

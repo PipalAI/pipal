@@ -150,10 +150,9 @@ h1,h2,p { margin:0; }
 .markdown tr > :last-child { border-inline-end:1px solid var(--line); }
 details,.delegation { margin:.45rem 0; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); }
 details { padding:.55rem .8rem; font-size:.78rem; }
-.transcript .transcript-flow > *, .transcript article > .tool-activity { margin-block:0; }
+.transcript .transcript-flow > * { margin-block:0; }
 .transcript .transcript-flow > * + * { margin-block-start:var(--entry-gap); }
-.transcript-flow > :is(.tool-activity,.delegation,article:has(> .tool-activity:last-child)) + :is(.tool-activity,.delegation),
-.transcript article > .tool-activity:not(:first-child) { margin-block-start:var(--activity-gap); }
+.transcript .transcript-flow > :is(.tool-activity,.tool-group,.delegation) + :is(.tool-activity,.tool-group,.delegation) { margin-block-start:var(--activity-gap); }
 .thread details { padding:0; }
 .thread summary { padding:.45rem .7rem; color:var(--muted); }
 .thread details[open] summary { color:var(--pipal-foreground); }

@@ -23,10 +23,7 @@
   import { locationOptions, workspaceLabel, workspaceSettingsKey, preferredProject, rememberProject, projectAccess } from './lib/workspace-choice';
   import RuntimePicker from './lib/RuntimePicker.svelte';
   import Icon from './lib/Icon.svelte';
-  import Markdown from './lib/Markdown.svelte';
-  import SearchActivity from './lib/SearchActivity.svelte';
-  import ToolActivity from './lib/ToolActivity.svelte';
-  import ChatEntry from './lib/ChatEntry.svelte';
+  import TranscriptView from './lib/TranscriptView.svelte';
   import DelegateTranscript from './lib/DelegateTranscript.svelte';
   import { Transcript } from './lib/transcript.svelte';
   import { watchConversation } from './lib/watch-conversation';
@@ -990,32 +987,7 @@
           {:else}
             <div class="thread transcript-flow">
               {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
-              {#each chat.entries as msg (msg.id)}
-                {#if msg.role === 'tool' && msg.delegation}
-                  {@render delegateActivity(msg.delegation, msg.failed ? 'failed' : 'completed', false, msg.text)}
-                {:else}
-                  <ChatEntry {msg} transcript={chat} anchor/>
-                {/if}
-              {/each}
-              {#if current?.worker}
-                {@render delegateActivity(current.worker, current.worker.status, current.worker.status === 'running', '')}
-              {/if}
-              {#if current?.liveSearches?.length}<SearchActivity searches={current.liveSearches} live/>{/if}
-              {#if running && !current?.partial && !current?.liveSearches?.length && !current?.liveTools.length}
-                <div class="waiting-response" role="status"><Mark size={20} /> Waiting for response…</div>
-              {/if}
-              {#if current?.partial}<article><div class="speaker"><Mark size={20} /> Pipal · generating</div><Markdown text={current.partial}/></article>{/if}
-              {#each current?.liveTools ?? [] as tool, index (chat.liveToolKey(index))}
-                {#if tool.delegation}
-                  {@render delegateActivity(tool.delegation, tool.status, true, '')}
-                {:else if tool.approval && current}
-                  {#key tool.approval.taskId}
-                    <WorkspaceApproval id={current.id} name={tool.name} approval={tool.approval} unauthorized={report}/>
-                  {/key}
-                {:else if !chat.liveCall(tool)}
-                  <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>
-                {/if}
-              {/each}
+              <TranscriptView transcript={chat} unauthorized={report} {delegateActivity} anchor/>
             </div>
           {/if}
         </div>

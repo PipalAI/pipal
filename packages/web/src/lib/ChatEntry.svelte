@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { ChatMessage } from '@pipal/core/contracts';
-  import type { Transcript } from './transcript.svelte';
   import ToolActivity from './ToolActivity.svelte';
   import Markdown from './Markdown.svelte';
   import Mark from './Mark.svelte';
@@ -9,8 +8,8 @@
   import SentMessage from './SentMessage.svelte';
   import WebArtifact from './WebArtifact.svelte';
 
-  let { msg, transcript, anchor = false, assistantName = 'Pipal', userName = 'You' }: {
-    msg: ChatMessage; transcript: Transcript; anchor?: boolean; assistantName?: string; userName?: string;
+  let { msg, anchor = false, assistantName = 'Pipal', userName = 'You' }: {
+    msg: ChatMessage; anchor?: boolean; assistantName?: string; userName?: string;
   } = $props();
 </script>
 
@@ -42,10 +41,6 @@
       {#if msg.text.trim()}
         <MessageActions text={msg.text} timestamp={msg.timestamp} assistant/>
       {/if}
-      {#each msg.calls ?? [] as call}
-        {@const activity = transcript.activity(call)}
-        <ToolActivity name={call.name} args={call.arguments} status={activity?.status ?? 'call'} output={activity?.output ?? ''}/>
-      {/each}
     {/if}
   </article>
 {/if}
