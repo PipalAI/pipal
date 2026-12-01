@@ -14,7 +14,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot, WorkspaceApprovalRequest } from '../src/contracts.ts';
-import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
+import { createRuntime, type PipalRuntime, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
@@ -1029,6 +1029,63 @@ it('shows hidden and direction-changing characters as escapes and keeps reviewed
   expect(details).toEqual([{}, {}]);
 }, 15_000);
 
+it('updates an idle chat stream when its SSH binding disappears and releases the binding subscription', async () => {
+  const { extension, developer, workspaceApproval } = workspaceTool();
+  const observers = new Set<() => void>();
+  const binding = { ...workspaceApproval, projects: [{ id: 'app', directory: '/app', scope: 'ssh-app' }] };
+  let online = true;
+  const locations: WorkspaceLocations = {
+    settings: () => ({ revision: 1, enabled: ['ssh'], defaultLocation: 'ssh', locations: [{ id: 'ssh' }] }),
+    binding: id => id === 'ssh' && online ? binding : undefined,
+    save: async () => { throw new Error('Unexpected settings write.'); },
+    subscribe(notify) { observers.add(notify); return () => { observers.delete(notify); }; }
+  };
+  const options = { extensions: [extension], profiles: [developer], workspaceApproval: { ...workspaceApproval, locations } };
+  const runtime = await open(options);
+  const { id } = await runtime.create({ location: 'ssh', project: 'app' });
+  const stream = follow(runtime, id);
+  try {
+    const first = await stream.until('original binding', state => state);
+    expect(first.workspaceUnavailable).toBeUndefined();
+    online = false;
+    for (const notify of observers) notify();
+    expect(await stream.until('connection loss', state => state.workspaceUnavailable && state))
+      .toMatchObject({ status: 'idle', location: 'ssh', project: 'app', messages: [] });
+    online = true;
+    for (const notify of observers) notify();
+    expect(await stream.until('connection recovery', state => state.workspaceUnavailable ? undefined : state)).toMatchObject({ location: 'ssh', project: 'app' });
+  } finally { await stream.close(); }
+  await runtime.close();
+  expect(observers.size).toBe(0);
+  locations.settings = () => { throw new Error('Startup settings failure.'); };
+  await expect(open(options)).rejects.toThrow('Startup settings failure');
+  expect(observers.size).toBe(0);
+});
+
+it('cancels a saved approval on restart when its disabled location is no longer configured', async () => {
+  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  let configured = true;
+  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], mockResponse: runScript,
+    workspaceApproval: { ...workspaceApproval, locations: {
+      settings: () => ({ revision: 1, enabled: configured ? ['docker'] : [], defaultLocation: configured ? 'docker' : null,
+        locations: configured ? [{ id: 'docker' }] : [{ id: 'local' }, { id: 'ssh' }] }),
+      binding: id => configured && id === 'docker' ? workspaceApproval : undefined,
+      save: async () => { throw new Error('Unexpected settings write.'); }
+    } } };
+  let runtime = await open(options);
+  const { id } = await runtime.create({ location: 'docker' });
+  await runtime.submit(id, 'pwd', 'before-restart');
+  const pending = await approval(runtime, id);
+  await runtime.close();
+  // The disable was persisted before Pipal could cancel the parked call. The operator also removed its Docker stanza.
+  configured = false;
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await runtime.waitingForApproval()).toEqual([]);
+  await expect(runtime.approveWorkspace(id, pending.taskId, true, pending.park)).rejects.toMatchObject({ status: 409 });
+  expect(await settled(runtime, id)).toMatchObject({ location: 'docker', workspaceUnavailable: true, status: 'stopped' });
+  expect(calls).toEqual([]);
+});
+
 it('keeps a stale workspace approval decidable and asks again before it runs under a new workspace', async () => {
   const { extension, developer, calls, workspaceApproval } = workspaceTool();
   const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], workspaceApproval, clock: manualClock(), mockResponse: runScript };
@@ -1498,6 +1555,41 @@ it('opens a user-named project on first use and replays a creation receipt witho
   } finally { continueCreation.resolve(); }
   expect((await first).project).toBe('First');
   expect(openProject).not.toHaveBeenCalledWith('Second');
+});
+
+it('recovers pre-location SSH creation receipts only for the same request and destination', async () => {
+  const { developer, extension, workspaceApproval } = workspaceTool();
+  const projects = [{ id: 'Existing', directory: '/remote/Existing', scope: 'ssh-existing' }];
+  const openProject = vi.fn(async (id: string) => {
+    if (!projects.some(p => p.id === id)) projects.push({ id, directory: '/remote/' + id, scope: 'ssh-' + id });
+  });
+  const ssh = { ...workspaceApproval, projects, openProject };
+  const options = { profiles: [developer], extensions: [extension], workspaceApproval: ssh };
+  let runtime = await open(options);
+  const complete = crypto.randomUUID(), pending = crypto.randomUUID();
+  const { id } = await runtime.create({ project: 'Existing' }, complete);
+  openProject.mockRejectedValueOnce(new Error('Interrupted before opening'));
+  await expect(runtime.create({ project: 'New' }, pending)).rejects.toThrow('Interrupted before opening');
+  await runtime.close();
+  const local = { scope: 'local', projects: [{ id: 'Existing', directory: '/local/Existing', scope: 'local-existing' }] };
+  const locations: WorkspaceLocations = {
+    settings: () => ({ revision: 1, enabled: ['ssh', 'local'], defaultLocation: 'local', locations: [{ id: 'ssh' }, { id: 'local' }] }),
+    binding: where => where === 'local' ? local : where === 'ssh' ? ssh : undefined,
+    save: async () => { throw new Error('Unexpected settings write.'); }
+  };
+  runtime = await open({ ...options, dataDir: roots[0], workspaceApproval: { ...workspaceApproval, locations } });
+  for (const [key, project] of [[complete, 'Existing'], [pending, 'New']]) {
+    await expect(runtime.create({ project, location: 'local' }, key)).rejects.toMatchObject({ status: 409 });
+    await expect(runtime.create({ project, location: 'ssh', title: 'Changed' }, key)).rejects.toMatchObject({ status: 409 });
+  }
+  expect(await runtime.create({ project: 'Existing', location: 'ssh' }, complete)).toMatchObject({ id, location: 'ssh' });
+  const finished = await runtime.create({ project: 'New', location: 'ssh' }, pending);
+  expect(finished).toMatchObject({ project: 'New', location: 'ssh' });
+  expect((await runtime.create({ project: 'New' }, pending)).id).toBe(finished.id);
+  expect(await runtime.list()).toHaveLength(2);
+  const current = crypto.randomUUID();
+  expect((await runtime.create({ project: 'Existing' }, current)).location).toBe('local');
+  await expect(runtime.create({ project: 'Existing', location: 'ssh' }, current)).rejects.toMatchObject({ status: 409 });
 });
 
 it('keeps a worker and its approvals across short waits and restarts, then continues its transcript', async () => {

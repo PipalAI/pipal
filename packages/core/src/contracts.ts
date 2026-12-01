@@ -4,6 +4,29 @@ export const messageLimit = 32_768;
 export const conversationHeartbeatMs = 15_000;
 export const searchQueryLimit = 256;
 export const defaultDevelopmentProject = 'pipal-scratch';
+export const workspaceLocations = ['local', 'ssh', 'docker'] as const;
+export type WorkspaceLocation = typeof workspaceLocations[number];
+export type WorkspaceChoice = WorkspaceLocation | 'none';
+export const workspaceLocationLabels = { local: 'This machine', ssh: 'SSH machine', docker: 'Offline Docker' } as const;
+
+export interface WorkspacePreferences {
+  revision: number;
+  enabled: WorkspaceLocation[];
+  defaultLocation: WorkspaceLocation | null;
+}
+export function sameWorkspaceSelection(saved: WorkspacePreferences, next: Omit<WorkspacePreferences, 'revision'>) {
+  return saved.defaultLocation === next.defaultLocation && saved.enabled.length === next.enabled.length
+    && next.enabled.every(id => saved.enabled.includes(id));
+}
+export interface WorkspaceSettings extends WorkspacePreferences {
+  locations: { id: WorkspaceLocation; account?: string; host?: string; directory?: string; setup?: string; error?: string }[];
+}
+export interface WorkspaceLocationInfo {
+  id: WorkspaceLocation;
+  projects?: string[];
+  canCreateProjects?: true;
+  unavailable?: true;
+}
 export const developmentProjectName = /^[a-zA-Z0-9](?:[a-zA-Z0-9 _-]{0,62}[a-zA-Z0-9_-])?$/;
 export const attachmentCount = 4;
 export const uploadLimit = 10 * 1024 * 1024;
@@ -65,6 +88,8 @@ export interface ProfileInfo {
   model: string;
   thinkingLevel?: ThinkingLevel;
   workspace?: true;
+  locations?: WorkspaceLocationInfo[];
+  defaultLocation?: WorkspaceLocation | null;
   projects?: string[];
   canCreateProjects?: true;
 }
@@ -85,6 +110,8 @@ export interface ConversationSummary {
   thinkingLevel: ThinkingLevel | null;
   createdAt: number;
   project?: string;
+  location?: WorkspaceChoice;
+  workspaceUnavailable?: true;
   yolo?: true;
 }
 export interface ConversationSearchResult extends ConversationSummary {
@@ -189,6 +216,7 @@ export interface ConversationInput {
   model?: string;
   thinkingLevel?: ThinkingLevel | null;
   project?: string;
+  location?: WorkspaceChoice;
   yolo?: boolean;
 }
 export interface ConversationPatch extends ConversationInput { archived?: boolean }

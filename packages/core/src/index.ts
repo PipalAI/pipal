@@ -17,9 +17,9 @@ import { createHostedSearchExtension } from './hosted-search.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInfo, ChatMessage, RoutineInput, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, Profile, TextFile, ThinkingLevel,
-  WorkspaceApprovalRequest
+  WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit } from './contracts.ts';
+import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { createDelegateExtension } from './delegate.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
@@ -50,23 +50,35 @@ export type AttachmentBatch = {
 // Pi loads model content, including image bytes, for every entry in a transcript window.
 const transcriptPageSize = 24;
 // One indexed receipt per keyed creation, written in the same commit as the chat.
-const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string }, null>({
+const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string; location?: WorkspaceChoice }, null>({
   kind: 'pipal.chat-creation', scope: 'session', family: true, version: 1,
   initial: () => ({}), checkpointWhen: () => true
 });
 const defaultProfile: Profile = {
   id: 'chat', name: 'Chat', instructions: 'You are a helpful general-purpose assistant.', extensions: []
 };
+export interface WorkspaceBinding {
+  scope: string;
+  projects?: readonly { id: string; directory: string; scope: string }[];
+  openProject?(name: string): Promise<void>;
+  toolNames?: readonly string[];
+}
+export interface WorkspaceLocations {
+  settings(): WorkspaceSettings;
+  save(input: WorkspacePreferences): Promise<WorkspaceSettings>;
+  binding(id: WorkspaceLocation): WorkspaceBinding | undefined;
+  /** Report binding changes discovered outside a settings save, such as a lost connection. */
+  subscribe?(notify: () => void): () => void;
+  legacy?: 'docker';
+  readonly legacyDockerScope?: string;
+}
 export interface RuntimeOptions extends ModelRegistryOptions {
   profiles?: readonly Profile[];
   extensions?: readonly Extension[];
   delegationEnabled?: boolean;
-  workspaceApproval?: {
-    scope: string;
+  workspaceApproval?: WorkspaceBinding & {
     extensions: readonly string[];
-    projects?: readonly { id: string; directory: string; scope: string }[];
-    /** Open or create a directory and publish its binding in projects. */
-    openProject?(name: string): Promise<void>;
+    locations?: WorkspaceLocations;
   };
   maxConcurrentRuns?: number;
   workerMaxTurns?: number;
@@ -83,6 +95,7 @@ const systemClock: NonNullable<RuntimeOptions['clock']> = {
 
 type ToolTime = <T>(limitMs: number, operation: () => Promise<T>) => Promise<T>;
 export const developmentProject = createContextKey<string>('pipal.development-project');
+export const executionLocation = createContextKey<WorkspaceLocation>('pipal.execution-location');
 const workspaceToolTime = createContextKey<ToolTime>('pipal.workspace-tool-time');
 
 /** Run a bounded part of an approved workspace action on its own clock. */
@@ -130,16 +143,46 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   const extensions = [...options.extensions ?? []];
   if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension(profilesById));
   const workspace = options.workspaceApproval;
+  const locations = workspace?.locations;
   function workspaceGranted(profile?: Profile) {
     return !!workspace && !!profile?.extensions.some(name => workspace.extensions.includes(name));
   }
   function workspaceAvailable(profile?: Profile) {
     return workspaceGranted(profile) || !!(delegationEnabled && profile?.delegates?.some(id => workspaceGranted(profilesById.get(id))));
   }
-  function projectScope(meta: Metadata) {
-    if (!workspaceAvailable(profilesById.get(meta.profile))) return;
-    if (!workspace?.projects) return meta.project === undefined ? workspace?.scope : undefined;
-    return workspace.projects.find(p => p.id === meta.project && p.scope === meta.projectScope)?.scope;
+  function locationOf(meta: Metadata): WorkspaceChoice | undefined {
+    if (!locations) return meta.location;
+    // Only the SSH backend wrote named projects before locations were introduced.
+    return meta.location ?? (meta.project ? 'ssh' : locations.legacy ?? 'none');
+  }
+  function at(location?: WorkspaceChoice) {
+    if (location === 'none') return;
+    if (!locations) return workspace;
+    return location ? locations.binding(location) : undefined;
+  }
+  // A pre-upgrade Docker chat can have its original volume identity in the YOLO grant or the migration record.
+  function pinnedScope(meta: Metadata, location: WorkspaceChoice | undefined) {
+    return meta.projectScope ?? (location === 'docker' ? meta.yoloScope ?? locations?.legacyDockerScope : undefined);
+  }
+  function boundWorkspace(meta: Metadata, location = locationOf(meta)) {
+    const backend = at(location);
+    if (!backend) return;
+    if (backend.projects) return backend.projects.some(p => p.id === meta.project && p.scope === meta.projectScope) ? backend : undefined;
+    if (meta.project) return;
+    const scope = pinnedScope(meta, location);
+    if (scope !== undefined) return scope === backend.scope ? backend : undefined;
+    return location === 'docker' ? undefined : backend;
+  }
+  function projectScope(meta: Metadata, backend = boundWorkspace(meta)) {
+    if (backend && workspaceAvailable(profilesById.get(meta.profile))) return meta.projectScope ?? backend.scope;
+  }
+  function workspaceStatus(meta: Metadata) {
+    const location = locationOf(meta);
+    const backend = boundWorkspace(meta, location);
+    return {
+      ...(location && { location, ...(location !== 'none' && !backend && { workspaceUnavailable: true as const }) }),
+      ...(meta.yoloScope && backend && meta.yoloScope === projectScope(meta, backend) && { yolo: true as const })
+    };
   }
   for (const [key, value] of Object.entries({ maxTurns, maxConcurrentRuns, runTimeoutMs, workerMaxTurns, workerTimeoutMs })) {
     if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) throw new Error(`Invalid runtime limit: ${key}`);
@@ -160,19 +203,23 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     const parent = await tx.doc(Chat, parentId);
     const parentModel = (await tx.doc(AgentDoc, parentId)).model;
     const model = profile.model ?? (parentModel && `${parentModel.provider}/${parentModel.modelId}`);
-    await configure(tx, childId, settings(profile, { model }, true));
+    const location = locationOf(parent);
+    await configure(tx, childId, settings(profile, { model }, true, boundWorkspace(parent), location));
     const child = await tx.doc(Chat, childId);
     child.profile = profile.id;
     child.title = task.trim().slice(0, 160);
     child.createdAt = Date.now();
-    if (parent.project) { child.project = parent.project; child.projectScope = parent.projectScope; }
+    if (location) child.location = location;
+    if (parent.project) child.project = parent.project;
+    const inheritedScope = pinnedScope(parent, location);
+    if (inheritedScope) child.projectScope = inheritedScope;
     const scope = projectScope(parent);
     if (scope && parent.yoloScope === scope && workspaceGranted(profile)) child.yoloScope = scope;
   }
   const delegate = createDelegateExtension(authorizeDelegate, prepareChild);
   async function authorizeWorker(tx: Tx, parentId: ConversationId, target: string) {
     const parent = await tx.doc(Chat, parentId);
-    if (!delegationEnabled || !workspace?.projects || !projectScope(parent) || !workspaceGranted(profilesById.get(target))
+    if (!delegationEnabled || !boundWorkspace(parent)?.projects || !projectScope(parent) || !workspaceGranted(profilesById.get(target))
       || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot start that development worker.');
     if (target !== parent.profile) await authorizeDelegate(tx, parentId, target);
     return parent;
@@ -232,8 +279,15 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
             console.warn(JSON.stringify({ event: 'tool_denied', conversation: api.conversationId, tool: tool.name }));
             throw new Error('This profile does not permit the requested tool.');
           }
-          const bound = scope !== undefined && meta ? projectScope(meta) : undefined;
-          if (scope !== undefined && !bound) throw new Error('This chat has no current workspace binding. Start a new chat and select the project.');
+          const location = meta && locationOf(meta);
+          const backend = scope !== undefined && meta ? boundWorkspace(meta, location) : undefined;
+          const bound = meta && backend && projectScope(meta, backend);
+          if (scope !== undefined && !bound) {
+            if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Developer workspace in Settings.');
+            throw new Error('This chat has no current workspace binding. Start a new chat and select the project.');
+          }
+          const supported = backend?.toolNames;
+          if (supported && !supported.includes(tool.name)) throw new Error('This tool is unavailable in the selected workspace.');
           let autoScope = meta?.yoloScope;
           if (meta?.independentWorker && bound) {
             autoScope = await api.commit(async tx => {
@@ -244,7 +298,8 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
             }, ctx);
           }
           const gate = tool.name === 'read' ? undefined : bound;
-          const toolContext = bound && workspace?.projects ? withContextValue(developmentProject, bound, ctx) : ctx;
+          let toolContext = bound ? withContextValue(developmentProject, bound, ctx) : ctx;
+          if (bound && location && location !== 'none') toolContext = withContextValue(executionLocation, location, toolContext);
           // An approval given under a previous workspace never runs here: the call asks again, on a key of its own.
           if (gate !== undefined && autoScope !== gate && decided?.scope !== gate) {
             // The details name the park, so a decision applies only to the request that the user saw.
@@ -279,8 +334,9 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     const thinkingLevel = requested === undefined && fallback && levels.includes(fallback) ? fallback : requested ?? null;
     return { model: { provider: model.provider, modelId: model.id }, thinkingLevel };
   }
-  function grants(profile: Profile, isChild = false) {
-    const selected = profile.extensions.map(name => {
+  function grants(profile: Profile, isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice) {
+    const selected = profile.extensions.filter(name =>
+      (!locations && location !== 'none') || backend || !workspace?.extensions.includes(name)).map(name => {
       const ext = extensions.find(e => e.name === name);
       if (!ext) throw new Error(`Profile ${profile.id} requires a disabled extension: ${name}`);
       return ext;
@@ -290,29 +346,45 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       selected.push(delegate);
       instructions = delegationInstructions(instructions, profile.delegates);
     }
-    if (!isChild && delegationEnabled && workspace?.projects && workspaceAvailable(profile)) {
+    if (backend && location && location !== 'none' && workspaceGranted(profile)) {
+      instructions += '\n\nThis chat uses ' + workspaceLocationLabels[location] + '. '
+        + (location === 'docker' ? 'Bash runs offline in /workspace, backed by a Docker volume.'
+          : 'Run commands in the selected persistent project. The account can download dependencies and run detached services.');
+    }
+    if (!isChild && delegationEnabled && backend?.projects && workspaceAvailable(profile)) {
       selected.push(workers);
       const targets = [...new Set([profile.id, ...profile.delegates ?? []])].filter(id => workspaceGranted(profilesById.get(id)));
       instructions += '\n\nFor multi-step development setup or a long build, start a worker with start_worker using one of these profiles: '
         + targets.join(', ') + '. Wait for it with wait_worker. A wait can expire while the worker keeps running. Check progress, continue the same worker with new findings, and verify the requested outcome before answering.';
     }
-    return { instructions, extensions: selected };
+    const names = backend?.toolNames;
+    const unsupported = names && selected.filter(ext => workspace?.extensions.includes(ext.name))
+      .flatMap(ext => (ext.tools ?? []).filter(tool => !names.includes(tool.name)));
+    return { instructions, extensions: selected, ...(locations && { tools: unsupported?.length ? { remove: unsupported } : null }) };
   }
-  function settings(profile: Profile, input: ConversationInput, isChild = false): AgentChange {
+  function settings(profile: Profile, input: ConversationInput, isChild = false, backend?: WorkspaceBinding, location?: WorkspaceChoice): AgentChange {
     return {
       ...modelSettings(input.model ?? profile.model ?? providers.defaultModel(), input.thinkingLevel, profile.thinkingLevel),
-      ...grants(profile, isChild),
+      ...grants(profile, isChild, locations || location === 'none' ? backend : workspace, location),
       maxTurns: Math.min(profile.maxTurns ?? maxTurns, maxTurns)
     };
   }
   // AgentDoc stores extension names. Reapply current grants on admission, including
   // revocations and older selections saved as edits of the harness default list.
-  function savedChatChange(agent: AgentState, profile?: Profile): AgentChange | undefined {
-    const fresh = profile ? grants(profile) : { instructions: agent.instructions, extensions: [] };
+  function savedChatChange(agent: AgentState, meta: Metadata): AgentChange | undefined {
+    const profile = profilesById.get(meta.profile);
+    const fresh = profile ? grants(profile, false, boundWorkspace(meta), locationOf(meta)) : { instructions: agent.instructions, extensions: [] };
     const stored = agent.extensions;
     const changed = !Array.isArray(stored) || stored.length !== fresh.extensions.length
       || fresh.extensions.some((ext, i) => stored[i] !== ext.name);
-    if (changed || agent.instructions !== fresh.instructions) return fresh;
+    if (changed || agent.instructions !== fresh.instructions || (locations && !sameToolFilter(agent, fresh))) return fresh;
+  }
+  function sameToolFilter(agent: AgentState, fresh: AgentChange) {
+    const stored = agent.tools;
+    const next = fresh.tools;
+    if (!next || !('remove' in next)) return stored === undefined;
+    return !!stored && 'remove' in stored && stored.remove.length === next.remove.length
+      && next.remove.every((tool, i) => stored.remove[i] === tool.name);
   }
   function workspaceToolGranted(profile: Profile | undefined, name: string) {
     return !!workspace && !!profile && extensions.some(extension => workspace.extensions.includes(extension.name)
@@ -417,12 +489,15 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     }
     const ref = (view.docs['pi.agent'] as AgentState).model;
     const limit = ref && providers.recordedModel(ref.provider, ref.modelId)?.contextWindow;
-    const scope = projectScope(meta);
     const approvals = await approvalRequests(meta, (view.docs['pi.live'] as LiveState | undefined)?.tools);
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
-    }, scope, slot => approvals.get(slot), requests ?? await specialistRequests(view, meta), transcript);
+    }, workspaceStatus(meta), slot => approvals.get(slot), requests ?? await specialistRequests(view, meta), transcript);
+  }
+  const locationListeners = new Set<() => void>();
+  function notifyLocations() {
+    for (const notify of locationListeners) notify();
   }
   async function* watch(id: string, signal: AbortSignal, { reuseMessages = false } = {}): AsyncGenerator<ConversationSnapshot> {
     const conv = await find(id);
@@ -433,13 +508,15 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     try {
       const meta = await harness.watchDoc(Chat, conv.id, ctx);
       if (!meta) throw new RuntimeError(404, 'Conversation not found.');
+      let next = Promise.withResolvers<void>();
+      let changedHere = true;
+      const notify = () => { changedHere = true; next.resolve(); };
+      if (locations) locationListeners.add(notify);
       try {
         // Pi keeps each watch's latest value. Coalesce notifications while the reader is slow.
         // A change of this chat sends a snapshot, and a specialist's change only when its requests change.
-        let next = Promise.withResolvers<void>();
         let ended = false;
-        let changedHere = true;
-        const changed = async (call: WatchCall<unknown>) => { if (call.kind === 'value') { changedHere = true; next.resolve(); } };
+        const changed = async (call: WatchCall<unknown>) => { if (call.kind === 'value') notify(); };
         view.start(changed);
         meta.start(changed);
         void Promise.race([view.closed, meta.closed]).then(() => { ended = true; next.resolve(); });
@@ -481,7 +558,10 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
           await next.promise;
           next = Promise.withResolvers<void>();
         }
-      } finally { await meta.stop(); }
+      } finally {
+        locationListeners.delete(notify);
+        await meta.stop();
+      }
     } finally {
       for (const watch of specialists.values()) await watch.stop();
       await view.stop();
@@ -496,40 +576,61 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   }
 
   async function create(input: ConversationInput = {}, requestId?: string) {
+    let location = input.location;
+    let checked: WorkspaceBinding | undefined;
+    const fields = requestId ? { title: input.title, profile: input.profile, model: input.model,
+      thinkingLevel: input.thinkingLevel, yolo: !!input.yolo, project: input.project } : undefined;
+    const signature = fields && JSON.stringify({ ...fields, location: input.location });
     const save = () => harness.commit(async tx => {
       const receipt = requestId ? await tx.doc(ChatCreation, requestId.toLowerCase(), null) : undefined;
-      const signature = receipt && JSON.stringify({ title: input.title, profile: input.profile, model: input.model,
-        thinkingLevel: input.thinkingLevel, yolo: !!input.yolo, project: input.project });
-      if (receipt?.input !== undefined && receipt.input !== signature) throw new RuntimeError(409, 'Request ID was already used for another conversation.');
+      // Before locations, only SSH could leave an unfinished receipt while opening a named project.
+      const reservedLocation = receipt?.location ?? (receipt?.input !== undefined && receipt.id === undefined && input.project ? 'ssh' : undefined);
+      if (receipt?.input !== undefined && receipt.input !== signature) {
+        const pinned = receipt.id === undefined ? reservedLocation : locationOf(await tx.doc(Chat, receipt.id));
+        if (!locations || !input.location || input.location !== pinned || receipt.input !== JSON.stringify(fields)) {
+          throw new RuntimeError(409, 'Request ID was already used for another conversation.');
+        }
+      }
       if (receipt?.id !== undefined) return receipt.id;
       const profile = getProfile(input.profile);
-      const projects = workspaceAvailable(profile) ? workspace?.projects : undefined;
-      if (input.yolo && !workspaceAvailable(profile)) throw new RuntimeError(400, 'This profile has no isolated project.');
-      const canOpen = projects && workspace?.openProject;
+      const eligible = workspaceAvailable(profile);
+      if (locations) location ??= reservedLocation ?? (eligible ? locations.settings().defaultLocation ?? 'none' : 'none');
+      const backend = eligible ? at(location) : undefined;
+      if (location && location !== 'none' && (!locations || !eligible)) throw new RuntimeError(400, 'This profile cannot use the selected workspace.');
+      if (locations && location && location !== 'none' && !backend) {
+        throw new RuntimeError(409, workspaceLocationLabels[location] + ' is unavailable. Choose an enabled location or check Developer workspace in Settings.');
+      }
+      if (input.yolo && !backend) throw new RuntimeError(400, 'This profile has no available workspace.');
+      const projects = backend?.projects;
+      const canOpen = projects && backend?.openProject;
       const name = input.project ?? (canOpen ? defaultDevelopmentProject : projects?.[0]?.id);
       const project = projects?.find(p => p.id === name);
-      const changes = settings(profile, input);
+      const changes = settings(profile, input, false, backend, location);
       const chatTitle = title(input.title ?? 'New conversation');
-      if (name !== undefined && !project) {
-        if (!canOpen) throw new RuntimeError(400, 'Select an available development project.');
+      if (name !== undefined && (!project || (locations && canOpen && !checked))) {
+        if (!backend || !canOpen) throw new RuntimeError(400, 'Select an available development project.');
         if (!developmentProjectName.test(name)) throw new RuntimeError(400, 'Use a project name of 1 to 64 characters, starting with a letter or number. Spaces, hyphens and underscores are allowed.');
-        if (receipt) receipt.input = signature;
-        return { open: name };
+        if (receipt) { receipt.input ??= signature; if (location) receipt.location = location; }
+        return { open: name, backend };
       }
+      if (checked && backend !== checked) throw new RuntimeError(409, 'The workspace changed while opening the project. Review the selected location and retry.');
       const { id } = await tx.createConversation({ ownership: { kind: 'ownerless' } });
       await configure(tx, id, changes);
       const meta = await tx.doc(Chat, id);
       meta.title = chatTitle;
       meta.createdAt = Date.now(); meta.profile = profile.id;
+      if (location) meta.location = location;
       if (project) { meta.project = project.id; meta.projectScope = project.scope; }
+      else if (location === 'docker' && backend) meta.projectScope = backend.scope;
       if (input.yolo) meta.yoloScope = projectScope(meta);
-      if (receipt) { receipt.id = id; receipt.input = signature; }
+      if (receipt) { receipt.id = id; receipt.input ??= signature; }
       return id;
     }, context);
     let saved = await save();
     if (typeof saved === 'object') {
-      // Provision over SSH outside the store transaction. Recheck the creation receipt on retry.
-      await workspace!.openProject!(saved.open);
+      // Opening a directory can require a network round trip. Keep it outside the store transaction.
+      checked = saved.backend;
+      await checked.openProject!(saved.open);
       saved = await save();
       if (typeof saved === 'object') throw new RuntimeError(503, 'The development project could not be opened.');
     }
@@ -539,7 +640,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     const items: ConversationSummary[] = [];
     for await (const id of topLevelConversations(harness)) {
       const meta = await harness.snapshot(Chat, id, context);
-      if (meta) items.push(summary(id, meta, (await harness.snapshot(AgentDoc, id, context))!, projectScope(meta)));
+      if (meta) items.push(summary(id, meta, (await harness.snapshot(AgentDoc, id, context))!, workspaceStatus(meta)));
     }
     return items;
   }
@@ -559,7 +660,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       const rows: ConversationSummary[] = [];
       for (const id of roots) {
         const meta = await tx.doc(Chat, id);
-        rows.push(summary(id, meta, await tx.doc(AgentDoc, id), projectScope(meta)));
+        rows.push(summary(id, meta, await tx.doc(AgentDoc, id), workspaceStatus(meta)));
       }
       return rows;
     }, context);
@@ -571,6 +672,10 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     const scheduled = patch.archived === true && await hasRoutines(harness, conv.id);
     await conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
+      // Old Docker chats could have recorded their only binding in a YOLO grant.
+      // Keep that identity when the owner turns YOLO off or changes profile.
+      if (!meta.location && locationOf(meta) === 'docker' && meta.yoloScope) meta.projectScope ??= meta.yoloScope;
+      if (patch.location !== undefined && patch.location !== locationOf(meta)) throw new RuntimeError(409, 'Start a new chat to select another workspace location.');
       if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project.');
       if (patch.title !== undefined) meta.title = title(patch.title);
       if (patch.archived !== undefined) meta.archived = patch.archived;
@@ -578,7 +683,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
         if ((await tx.doc(LiveDoc, conv.id)).run) throw new RuntimeError(409, 'Wait for this run to finish before changing settings.');
         if (patch.profile !== undefined) {
           const profile = getProfile(patch.profile);
-          await configure(tx, conv.id, settings(profile, patch));
+          await configure(tx, conv.id, settings(profile, patch, false, boundWorkspace(meta), locationOf(meta)));
           if (meta.profile !== profile.id) delete meta.yoloScope;
           meta.profile = profile.id;
         } else if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
@@ -781,8 +886,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
         if (error instanceof ConversationBusy) throw new AdmissionBusy(409, 'This conversation is already running.');
         throw error;
       }
-      const profile = profilesById.get(meta.profile);
-      const change = savedChatChange(agent, profile);
+      const change = savedChatChange(agent, meta);
       if (change) await configure(tx, conv.id, change);
       delete meta.workerWait;
       meta.deadline = clock.now() + runTimeoutMs;
@@ -882,14 +986,60 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       return { id: String(result.id), requestId };
     });
   }
+  let unsubscribeLocations: (() => void) | undefined;
   function close() {
     if (closed) return closed;
     for (const stopTimer of timers.values()) stopTimer();
-    closed = Promise.all([line, searches]).then(() => harness.close(context))
-      .finally(() => index?.close()).finally(() => providers.close()).finally(release);
+    closed = Promise.all([line, searches, changingLocations]).then(() => harness.close(context))
+      .finally(unsubscribeLocations).finally(() => index?.close()).finally(() => providers.close()).finally(release);
     return closed;
   }
+  async function interruptLocations(disabled: readonly WorkspaceLocation[]) {
+    if (!disabled.length) return;
+    const { tasks } = await harness.inspect(context);
+    // Include foreground specialists and independent workers, even if their parent is idle.
+    const chats = new Set(tasks.map(task => task.record.conversationId));
+    const runs = await harness.commit(async tx => {
+      const result = new Set<TaskId>();
+      for (const id of chats) {
+        const meta = await tx.doc(Chat, id);
+        const location = locationOf(meta);
+        if (!location || location === 'none' || !disabled.includes(location)) continue;
+        if (meta.worker?.status === 'running') meta.worker.stopping = true;
+        const live = await tx.doc(LiveDoc, id);
+        const hasWork = live.tools?.some(slot => slot.status !== 'done' && (
+          approvalDetails(slot.details) || workspaceToolGranted(profilesById.get(meta.profile), slot.name) ||
+          workers.tools?.some(tool => tool.name === slot.name)
+        ));
+        if (live.run && (hasWork || meta.independentWorker)) result.add(live.run.taskId);
+      }
+      return [...result];
+    }, context);
+    // Mark these specific runs durably before a subsequent enable can restore access.
+    for (const id of runs) await harness.abortTask(id, context);
+  }
+  let changingLocations = Promise.resolve();
+  function setWorkspaceSettings(input: WorkspacePreferences) {
+    // An SSH probe can take several seconds. Other chats can still submit messages or approve work.
+    const write = changingLocations.then(async () => {
+      if (!locations) throw new RuntimeError(404, 'Developer workspace settings are unavailable.');
+      if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
+      const previous = locations.settings();
+      const saved = await locations.save(input);
+      await exclusive(() => interruptLocations(previous.enabled.filter(id => !saved.enabled.includes(id))));
+      notifyLocations();
+      return saved;
+    });
+    changingLocations = write.then(() => {}, () => {});
+    return write;
+  }
   try {
+    if (locations) {
+      unsubscribeLocations = locations.subscribe?.(notifyLocations);
+      const preferences = locations.settings();
+      // A restart may have interrupted a save after persistence but before cancelling parked calls.
+      await interruptLocations(workspaceLocations.filter(id => !preferences.enabled.includes(id)));
+    }
     const { submissions } = await harness.inspect(context);
     // Project commands are replay-unsafe. Return unused tool time before arming any submission can resume the scheduler.
     if (submissions.length) await harness.commit(async tx => {
@@ -913,12 +1063,27 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   }
   return {
     get models() { return providers.catalog(); }, chatgpt: providers.chatgpt,
+    get workspaceSettings() { return locations?.settings(); },
+    get unavailableWorkspaceExtensions(): readonly string[] {
+      return locations && !locations.settings().enabled.some(id => locations.binding(id)) ? workspace!.extensions : [];
+    },
+    setWorkspaceSettings,
     get profiles() {
+      const prefs = locations?.settings();
+      const backend = prefs ? at(prefs.defaultLocation ?? 'none') : workspace;
+      const projectOptions = (item?: WorkspaceBinding) => ({
+        ...(item?.projects && { projects: item.projects.map(p => p.id) }),
+        ...(item?.openProject && { canCreateProjects: true as const })
+      });
+      const choices = prefs?.enabled.map(id => {
+        const item = at(id);
+        return { id, ...projectOptions(item), ...(!item && { unavailable: true as const }) };
+      });
       return profiles.map(({ id, name, model, thinkingLevel }) => ({
         id, name, model: model ?? providers.defaultModel(), thinkingLevel,
-        ...(workspaceAvailable(profilesById.get(id)) && { workspace: true as const,
-          ...(workspace?.projects && { projects: workspace.projects.map(p => p.id) }),
-          ...(workspace?.openProject && { canCreateProjects: true as const }) })
+        ...(workspaceAvailable(profilesById.get(id)) && {
+          ...(choices && prefs && { locations: choices, defaultLocation: prefs.defaultLocation }),
+          ...(backend && { workspace: true as const, ...projectOptions(backend) }) })
       }));
     },
     routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
@@ -944,7 +1109,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
           const slot = (await tx.doc(LiveDoc, conv.id)).tools?.find(item => item.taskId === taskId && item.status === 'sleeping');
           const request = slot && approvalDetails(slot.details);
           const record = request && await tx.task(taskId);
-          if (!record || record.conversationId !== conv.id || record.state.status !== 'sleeping') return;
+          if (!record || record.abortRequested || record.conversationId !== conv.id || record.state.status !== 'sleeping') return;
           // The call sleeps on the workspace it asked under, which may be a previous one.
           const key = record.state.signals?.find(item => item.signal === WorkspaceDecision.name)?.key;
           if (key === undefined) return;

@@ -4,7 +4,7 @@ import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type {
-  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, TextFile, WebArtifactRef, WorkspaceApprovalRequest
+  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, TextFile, WebArtifactRef, WorkspaceApprovalRequest, WorkspaceChoice
 } from './contracts.ts';
 import type { Worker } from './workers.ts';
 import type { TaskId } from '@earendil-works/pi-durable';
@@ -101,7 +101,7 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
  * chat that delegated. The chat's next accepted message clears it.
  */
 export type Metadata = {
-  project?: string; projectScope?: string;
+  project?: string; projectScope?: string; location?: WorkspaceChoice;
   worker?: Worker; independentWorker?: true;
   workerWait?: { task: TaskId; start: number; until: number };
   title: string; archived: boolean; createdAt: number; profile: string; deadline: number; yoloScope?: string; timeLimit?: true;
@@ -126,17 +126,19 @@ export async function* topLevelConversations(harness: Harness) {
   } while (cursor);
 }
 
-export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspaceScope?: string): ConversationSummary {
+type WorkspaceStatus = Pick<ConversationSummary, 'location' | 'workspaceUnavailable' | 'yolo'>;
+
+export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspace: WorkspaceStatus): ConversationSummary {
   return {
     id: String(id), title: meta.title, profile: meta.profile, ...(meta.project && { project: meta.project }), archived: meta.archived,
     thinkingLevel: agent.thinkingLevel ?? null,
-    ...(workspaceScope && meta.yoloScope === workspaceScope && { yolo: true as const }),
+    ...workspace,
     model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
   };
 }
 
 export function snapshot(
-  meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspaceScope?: string,
+  meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
   approval: (tool: ToolSlot) => WorkspaceApprovalRequest | undefined = () => undefined, requests?: SpecialistRequests,
   transcript = messages(view.entries)
 ): ConversationSnapshot {
@@ -147,7 +149,7 @@ export function snapshot(
   const partial = live.generation?.message;
   const { searches } = readSearchMetadata(partial);
   return {
-    ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspaceScope),
+    ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspace),
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
