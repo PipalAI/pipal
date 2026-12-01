@@ -210,6 +210,7 @@
     return specialistNotice(delegation);
   }).concat(specialistNotice(current?.worker)).join(' '));
   let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
+    current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error) : '');

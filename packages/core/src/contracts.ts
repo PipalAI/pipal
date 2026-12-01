@@ -137,7 +137,7 @@ export interface HostedSearchMetadata {
 export interface Delegation {
   conversationId: string;
   profile: string;
-  /** Web artifacts the specialist published, on the parent's completed delegate result. */
+  /** Artifacts the specialist published, on the parent's completed delegate result. */
   artifacts?: WebArtifactRef[];
   /** On the parent's live delegate call: the workspace actions the specialist waits on, which belong to its conversation. */
   approvals?: { name: string; approval: WorkspaceApprovalRequest }[];
@@ -154,12 +154,14 @@ export interface WorkspaceApprovalRequest {
   /** Requested under a previous workspace or grant. Deny ends it; approving asks again under the current workspace. */
   stale?: true;
 }
-export interface WebArtifactRef {
+export type WebArtifactRef = {
+  /** Omitted on the original HTML artifact cards. */
+  kind?: 'file';
   id: string;
   conversationId: string;
   title: string;
   revises?: string;
-}
+};
 export type AttachmentInfo = {
   id: string;
   name: string;

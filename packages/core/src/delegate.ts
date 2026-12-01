@@ -5,7 +5,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { messageLimit } from './contracts.ts';
-import { webArtifactRefs } from './web-artifacts.ts';
+import { artifactRefs } from './web-artifacts.ts';
 
 type Authorize = (tx: Tx, parentId: ConversationId, profile: string) => Promise<void>;
 type PrepareChild = (tx: Tx, parentId: ConversationId, childId: ConversationId, profile: string, task: string) => Promise<void>;
@@ -31,10 +31,10 @@ export function createDelegateExtension(authorize: Authorize, prepareChild: Prep
         if (signal?.kind === 'value') {
           const settled = signal.value;
           // The parent chat shows the specialist's artifacts with this result and can read or revise them.
-          const artifacts = await webArtifactRefs(api, settled.conversationId, ctx);
+          const artifacts = await artifactRefs(api, settled.conversationId, ctx);
           const details = { conversationId: settled.conversationId, profile, ...(artifacts.length && { artifacts }) };
           const published = artifacts.length
-            ? `\n\nWeb artifacts the specialist published, shown in this chat: ${artifacts.map(item => `${item.id} (${item.title})`).join(', ')}.` : '';
+            ? `\n\nArtifacts the specialist published, shown in this chat: ${artifacts.map(item => `${item.id} (${item.title})`).join(', ')}.` : '';
           if (settled.status !== 'done' || settled.type !== 'input') {
             const reason = settled.status === 'unanswered' ? settled.reason : settled.status;
             return { isError: true, output: [{ type: 'text', text: `Delegate ended without an answer (${reason}).${published}` }], details };

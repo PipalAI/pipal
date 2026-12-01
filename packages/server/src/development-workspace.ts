@@ -59,7 +59,10 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
     const result = await new Promise<{ code: number; stdout: string; stderr: string }>((done, fail) => {
-      const child = local ? spawn(process.execPath, ['--input-type=module', '-e', runner]) : spawn('ssh', ssh, { windowsHide: true });
+      // The service runs in production mode. Project commands choose their own build mode.
+      const child = local
+        ? spawn(process.execPath, ['--input-type=module', '-e', runner], { env: { ...process.env, NODE_ENV: undefined } })
+        : spawn('ssh', ssh, { windowsHide: true });
       const abort = () => { child.stdin.destroy(); child.kill(); };
       signal?.addEventListener('abort', abort, { once: true });
       const timer = setTimeout(() => child.kill('SIGKILL'), (request.timeout + 12) * 1000);

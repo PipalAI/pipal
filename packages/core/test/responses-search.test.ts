@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable';
 import { Chat } from '../src/view.ts';
+import { createRuntime } from '../src/index.ts';
+import { webArtifactsExtension } from '../src/web-artifacts.ts';
 import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
 import { modelRegistry } from '../src/models.ts';
 
@@ -168,4 +170,35 @@ it('keeps hosted search out of Pi compaction requests even in a granted conversa
     expect(request).toHaveBeenCalledOnce();
     expect(request.mock.calls[0][0].tools ?? []).not.toContainEqual({ type: 'web_search' });
   } finally { await harness.close(ctx); }
+});
+
+it('requests a text-only Responses closeout when local and hosted tools are enabled', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const capture = (body: Record<string, unknown>) => { bodies.push(body); };
+  const call = { id: 'fc_1', call_id: 'call_1', type: 'function_call', name: 'read_web_artifact', arguments: '{"id":"1"}' };
+  const answer = { id: 'msg_2', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished.', annotations: [] }] };
+  vi.stubGlobal('fetch', vi.fn()
+    .mockImplementationOnce(transport([
+      { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
+      { type: 'response.output_item.done', output_index: 0, item: call },
+      { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [call] } }
+    ], capture))
+    .mockImplementationOnce(transport([
+      { type: 'response.output_item.added', output_index: 0, item: { ...answer, content: [] } },
+      { type: 'response.output_item.done', output_index: 0, item: answer },
+      { type: 'response.completed', response: { id: 'resp_2', status: 'completed', output: [answer] } }
+    ], capture)));
+  const runtime = await createRuntime({
+    dataDir: dir, maxTurns: 2, hostedSearchEnabled: true, extensions: [webArtifactsExtension],
+    profiles: [{ id: 'test', name: 'Test', model: 'openai/' + modelId, instructions: '', extensions: ['pipal.web-search', webArtifactsExtension.name] }]
+  });
+  try {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Check the artifact.', 'check');
+    await vi.waitFor(async () => expect((await runtime.get(id)).messages.at(-1)?.text).toBe('Finished.'));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0].tools).toContainEqual({ type: 'web_search' });
+    expect(bodies[1].tool_choice).toBe('none');
+    expect((await runtime.get(id)).resumableRunId).toBeDefined();
+  } finally { await runtime.close(); }
 });

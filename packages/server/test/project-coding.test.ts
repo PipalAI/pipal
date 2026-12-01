@@ -1,11 +1,13 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { createRuntime } from '@pipal/core';
+import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createApp } from '../src/app.ts';
 import { createProjectTools } from '../src/project-shell.ts';
 
 const docker = vi.hoisted(() => vi.fn<(args: string[]) => Promise<{ stdout: string }>>());
@@ -82,6 +84,121 @@ it('runs read, edit and write in the worker and sends the request over stdin', a
   expect(attach.mock.calls.map(([args]) => args.slice(0, 3))).toEqual(Array(5).fill(['start', '--attach', '--interactive']));
 });
 
+it('delivers immutable workspace files, including an applicable Git patch, through the authenticated chat', async () => {
+  const filename = 'corrección.patch';
+  const updated = 'pi now keeps the trailing newline.\n';
+  const git = (args: string[], cwd = root) => execFileSync('git', args, { cwd });
+  await writeFile(join(root, 'demo.txt'), 'before\n');
+  git(['init', '--quiet']);
+  git(['add', 'demo.txt']);
+  await writeFile(join(root, 'demo.txt'), updated);
+  const patch = git(['diff', '--binary', '--', 'demo.txt']);
+  await writeFile(join(root, filename), patch);
+  const blob = Buffer.from([0xff, 0, 0x80, 10]);
+  await writeFile(join(root, 'blob.bin'), blob);
+  await symlink(join(root, filename), join(root, 'linked.patch'));
+  await link(join(root, 'blob.bin'), join(root, 'hard-link.bin'));
+  await writeFile(join(root, 'large.bin'), Buffer.alloc(512 * 1024 + 1));
+  const paths = [filename, 'linked.patch', '.git/config', '../outside', 'hard-link.bin', 'large.bin', 'real.bin'];
+  await writeFile(join(root, 'real.bin'), blob);
+
+  const { coding } = await createProjectTools(config);
+  const dataDir = join(root, 'store');
+  let runtime = await createRuntime({
+    dataDir, extensions: [coding],
+    profiles: [{ id: 'developer', name: 'Developer', instructions: '', model: 'faux/faux-1', extensions: [coding.name] }],
+    mockResponse: ctx => {
+      const path = paths[ctx.messages.filter(msg => msg.role === 'toolResult').length];
+      return path ? fauxAssistantMessage(fauxToolCall('publish_file', { path }), { stopReason: 'toolUse' }) : fauxAssistantMessage('Published.');
+    }
+  });
+  try {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Publish these files.', 'publish');
+    for await (const state of runtime.watch(id, AbortSignal.timeout(8000))) {
+      if (state.status === 'running') continue;
+      expect(state.messages.filter(msg => msg.name === 'publish_file').map(msg => msg.failed)).toEqual([false, true, true, true, true, true, false]);
+      const files = state.messages.flatMap(msg => msg.artifact ?? []);
+      expect(files.map(ref => [ref.kind, ref.title])).toEqual([['file', filename], ['file', 'real.bin']]);
+      await rm(join(root, filename));
+      await writeFile(join(root, 'real.bin'), 'this changed after publication');
+      await runtime.close();
+      runtime = await createRuntime({ dataDir });
+      const token = 'project-file-test', origin = 'https://pipal.test';
+      const app = createApp({ dataDir, runtime, origin, token });
+      const api = origin + '/api/v1';
+      const session = await app.request(api + '/session', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+      const Cookie = session.headers.get('set-cookie')!.split(';')[0];
+      const route = (artifact: string, chat = id) => api + `/conversations/${chat}/artifacts/${artifact}`;
+      const url = route(files[0].id);
+      expect((await app.request(url + '/download')).status).toBe(401);
+      expect((await app.request(route(files[0].id, (await runtime.create()).id) + '/download', { headers: { Cookie } })).status).toBe(404);
+      expect((await app.request(url + '/preview', { headers: { Cookie, 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(404);
+      const response = await app.request(url + '/download', { headers: { Cookie } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Disposition')).toContain("filename*=UTF-8''" + encodeURIComponent(filename));
+      expect(response.headers.get('Content-Type')).toBe('application/octet-stream');
+      const downloaded = Buffer.from(await response.arrayBuffer());
+      expect(downloaded).toEqual(patch);
+      const binary = await app.request(route(files[1].id) + '/download', { headers: { Cookie } });
+      expect(Buffer.from(await binary.arrayBuffer())).toEqual(blob);
+      const clean = join(root, 'clean');
+      await mkdir(clean);
+      git(['init', '--quiet'], clean);
+      await writeFile(join(clean, 'demo.txt'), 'before\n');
+      await writeFile(join(clean, filename), downloaded);
+      git(['apply', '--check', filename], clean);
+      git(['apply', filename], clean);
+      expect(await readFile(join(clean, 'demo.txt'), 'utf8')).toBe(updated);
+      return;
+    }
+    throw new Error('The publish run did not finish.');
+  } finally { await runtime.close(); }
+});
+
+it('updates a published file while preserving both versions and checking revision ownership and kind', async () => {
+  const { coding } = await createProjectTools(config);
+  const path = 'change.patch';
+  let call = fauxToolCall('publish_file', { path });
+  const runtime = await createRuntime({
+    dataDir: join(root, 'store'), extensions: [coding, webArtifactsExtension],
+    profiles: [{ id: 'developer', name: 'Developer', instructions: '', model: 'faux/faux-1', extensions: [coding.name, webArtifactsExtension.name] }],
+    mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
+      ? fauxAssistantMessage('Published.') : fauxAssistantMessage(call, { stopReason: 'toolUse' })
+  });
+  async function run(id: string) {
+    await runtime.submit(id, 'Publish.', crypto.randomUUID());
+    for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
+      if (state.status !== 'running') return state.messages;
+    }
+    throw new Error('The publish run did not finish.');
+  }
+  try {
+    const { id } = await runtime.create();
+    await writeFile(join(root, path), 'original');
+    const original = (await run(id)).find(msg => msg.artifact)?.artifact;
+    expect(original).toMatchObject({ kind: 'file', title: path });
+    await writeFile(join(root, path), 'corrected');
+    call = fauxToolCall('publish_file', { path, revises: original!.id });
+    const versions = (await run(id)).flatMap(msg => msg.artifact ?? []);
+    expect(versions).toEqual([original, { kind: 'file', title: path, conversationId: id, id: expect.any(String), revises: original!.id }]);
+    for (const [index, text] of ['original', 'corrected'].entries()) {
+      expect(await runtime.downloadArtifact(id, versions[index].id)).toMatchObject({ title: path, base64: Buffer.from(text).toString('base64') });
+    }
+    const other = await runtime.create();
+    const denied = await run(other.id);
+    expect(denied.find(msg => msg.name === 'publish_file')).toMatchObject({ failed: true });
+    expect(denied.some(msg => msg.artifact)).toBe(false);
+
+    call = fauxToolCall('publish_web_artifact', { title: 'Demo', html: '<p>Hello</p>' });
+    const demo = (await run(id)).flatMap(msg => msg.artifact ?? []).at(-1)!;
+    call = fauxToolCall('publish_file', { path, revises: demo.id });
+    const wrongKind = await run(id);
+    expect(wrongKind.filter(msg => msg.name === 'publish_file').at(-1)).toMatchObject({ failed: true });
+    expect(wrongKind.flatMap(msg => msg.artifact ?? [])).toHaveLength(3);
+  } finally { await runtime.close(); }
+});
+
 it('reads like Pi: truncation notices with continuation offsets, an error past the end, and images', async () => {
   await writeFile(join(root, 'data.csv'), Array.from({ length: 3000 }, (_, index) => `row ${index + 1}`).join('\n') + '\n');
   await writeFile(join(root, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
@@ -124,6 +241,16 @@ it('writes and edits files up to 512 KiB with the content kept out of the comman
   const launched = creates().length;
   await expect(call('write', { path: 'huge.txt', content: 'x'.repeat(512 * 1024 + 1) })).rejects.toThrow('512 KiB write limit');
   expect(creates()).toHaveLength(launched);
+});
+
+it('rejects linked directories and files when writing into a nested project', async () => {
+  const call = await tools();
+  const write = (path: string) => call('write', { path, content: 'changed' });
+  await write('src/nested/ordinary.txt');
+  await symlink(join(root, 'src/nested'), join(root, 'alias'), 'dir');
+  await link(join(root, 'src/nested/ordinary.txt'), join(root, 'src/nested/linked.txt'));
+  await expect(write('alias/other.txt')).rejects.toThrow('without symbolic or hard links');
+  await expect(write('src/nested/linked.txt')).rejects.toThrow('without symbolic or hard links');
 });
 
 it('finds files like Pi, reports a missing one after one container, and edits only UTF-8 text', async () => {

@@ -15,7 +15,9 @@ dir = "./agents"
 
 [runtime]
 max_concurrent_runs = 2
-max_turns = 20
+# Top-level Developer chats default to 50 tool rounds. Other chats and delegated specialists default to 20.
+# Set a global limit to override those defaults. A lower profile limit still applies.
+# max_turns = 50
 # Shared by the chat and its specialists. Approval waits pause the clock. Git clones and Bash
 # use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
 # After a timeout or Stop, choose Resume response to continue in the same chat.

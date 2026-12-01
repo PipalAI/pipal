@@ -1,27 +1,33 @@
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 
 const limit = 512 * 1024;
 const root = process.cwd();
 
-async function projectFile(path) {
+async function projectFile(path, createParents = false) {
   const target = resolve(root, path);
   const parts = relative(root, target).split(sep);
-  if (!path.trim() || path.includes('\0') || !parts[0] || parts[0] === '..' || parts.some(part => part === '.git')) {
+  if (!path.trim() || path.includes('\0') || !parts[0] || parts[0] === '..' || parts.some(part => part.toLowerCase() === '.git')) {
     throw new Error('Choose a file inside the project, outside .git.');
   }
-  let current = root;
-  for (const [index, part] of parts.entries()) {
-    current = join(current, part);
-    const info = await lstat(current).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
+  // Each request has its own process. Pin each existing parent as its cwd
+  // before resolving the next component, even if another process renames it.
+  for (const part of parts.slice(0, -1)) {
+    if (createParents) await mkdir(part).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
     });
-    if (!info) break;
-    const valid = index === parts.length - 1 ? info.isFile() && info.nlink === 1 : info.isDirectory();
-    if (!valid) throw new Error('Use a regular project file without symbolic or hard links.');
+    const info = await lstat(part);
+    if (!info.isDirectory()) throw new Error('Use a regular project file without symbolic or hard links.');
+    process.chdir(part);
+    const pinned = await lstat('.');
+    if (pinned.dev !== info.dev || pinned.ino !== info.ino) throw new Error('Project directory changed during the operation.');
   }
-  return target;
+  return parts.at(-1);
+}
+
+function requireRegularFile(info) {
+  if (!info.isFile() || info.nlink !== 1) throw new Error('Use a regular project file without symbolic or hard links.');
 }
 
 // The request arrives on stdin as JSON: a project-relative path, plus base64 content for a write.
@@ -40,30 +46,36 @@ async function request() {
 
 try {
   const { path, content } = await request();
-  const target = await projectFile(path);
   if (content === undefined) {
-    const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const target = await projectFile(path);
+    requireRegularFile(await lstat(target));
+    const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const { size, mtimeMs } = await file.stat();
+      const info = await file.stat();
+      requireRegularFile(info);
+      const { size, mtimeMs } = info;
       if (size > limit) throw new Error('This file exceeds the 512 KiB file-tool limit. Use bash to read a range.');
       const bytes = Buffer.alloc(size + 1);
       const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-      if (bytesRead !== size) throw new Error('Project file changed during the read.');
+      const after = await file.stat();
+      if (bytesRead !== size || after.ctimeMs !== info.ctimeMs || after.size !== size) throw new Error('Project file changed during the read.');
       console.log(JSON.stringify({ data: bytes.subarray(0, size).toString('base64'), size, mtimeMs }));
     } finally { await file.close(); }
   } else {
     const bytes = Buffer.from(content, 'base64');
     if (bytes.length > limit) throw new Error('The file exceeds the 512 KiB write limit. Use bash for larger files.');
-    const parent = dirname(target);
-    await mkdir(parent, { recursive: true });
-    const stage = await mkdtemp(join(parent, '.pipal-write-'));
+    const target = await projectFile(path, true);
+    const stage = await mkdtemp('.pipal-write-');
     try {
       const file = join(stage, 'file');
       await writeFile(file, bytes, { mode: 0o600 });
       const previous = await lstat(target).catch(error => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (previous) await chmod(file, previous.mode & 0o777);
+      if (previous) {
+        requireRegularFile(previous);
+        await chmod(file, previous.mode & 0o777);
+      }
       await rename(file, target);
     } finally { await rm(stage, { recursive: true, force: true }); }
     console.log('{}');

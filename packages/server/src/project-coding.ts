@@ -1,7 +1,9 @@
 import { posix } from 'node:path';
-import { defineExtension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { err, FileError, LineScanner, ok, type BinaryReader, type ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
+import { obj, opt, str } from '@earendil-works/pi-schema';
+import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
 import { photonImages } from './uploads.ts';
 import { projectCodingName } from './extension-names.ts';
 
@@ -24,11 +26,20 @@ const reader = createReadTool({
     }
   }
 });
-export const projectFileTools: readonly ToolRegistration[] = [
+const editingTools: readonly ToolRegistration[] = [
   { ...reader, description: reader.description + ' Files come from the selected project, up to 512 KiB each.', replay: 'safe' },
   { ...createEditTool(), replay: 'unsafe' },
   { ...createWriteTool(), replay: 'unsafe' }
 ];
+
+const publishFileDefinition = {
+  name: 'publish_file',
+  description: 'Attach an exact copy of a file from the selected project to this chat for download. Supply a project-relative path to a regular file up to 512 KiB. To update a published file, set revises to its previous artifact ID.',
+  parameters: obj({ path: str({ minLength: 1, maxLength: 4096 }), revises: opt(artifactId) }),
+  replay: 'safe'
+} as const;
+
+export const projectFileTools = [...editingTools, publishFileDefinition];
 
 export function projectCoding({ exclusive, file, root }: Workspace) {
   async function request(path: string, ctx: Context, content?: string) {
@@ -104,6 +115,15 @@ export function projectCoding({ exclusive, file, root }: Workspace) {
   }
   return defineExtension({
     name: projectCodingName,
-    tools: projectFileTools.map(wrap)
+    tools: [...editingTools.map(wrap), defineTool({
+      ...publishFileDefinition,
+      execute({ path, revises }, api, ctx) {
+        const name = posix.basename(path);
+        if (!path.isWellFormed() || posix.isAbsolute(path) || path.split('/').includes('..') || !name || name === '.' || /[\\\p{Cc}\p{Cf}]/u.test(name)) {
+          throw new Error('Choose a relative path inside the selected project with a printable filename.');
+        }
+        return publishProjectFile(api, ctx, name, () => exclusive(ctx, async () => (await read(path, ctx)).data), revises);
+      }
+    })]
   });
 }

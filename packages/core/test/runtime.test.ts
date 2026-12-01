@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
-  Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
+  AgentDoc, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
   type AgentChange, type Conversation, type ConversationId
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -484,6 +484,35 @@ it('inherits profile effort at creation and allows an explicit provider default'
   expect((await runtime.configure(chosen.id, { profile: 'plain' })).thinkingLevel).toBe('off');
 });
 
+it('gives Developer a larger parent turn budget and applies explicit caps when setting a profile', async () => {
+  const profiles = [developer, reviewer, { ...developer, id: 'limited', maxTurns: 3 }];
+  let runtime = await open({ profiles });
+  const original = await runtime.create({ profile: 'developer' });
+  const ordinary = await runtime.create({ profile: 'reviewer' });
+  const limited = await runtime.create({ profile: 'limited' });
+  const reapplied = await runtime.create({ profile: 'developer' });
+  await runtime.close();
+  const dataDir = roots[0];
+  runtime = await open({ dataDir, profiles, maxTurns: 7 });
+  await runtime.configure(reapplied.id, { profile: 'developer' });
+  await runtime.submit(original.id, 'Hello', 'existing');
+  await settled(runtime, original.id);
+  await runtime.close();
+
+  const providers = modelRegistry({ dataDir });
+  const harness = await Harness.open(await openNodeSqliteStorage(join(dataDir, 'durable.sqlite')), {
+    models: providers.models, registry: createRegistry()
+  }, BACKGROUND_CONTEXT);
+  try {
+    const budgets = await Promise.all([original, ordinary, limited, reapplied].map(async chat =>
+      (await harness.snapshot(AgentDoc, Number(chat.id) as ConversationId, BACKGROUND_CONTEXT))?.maxTurns));
+    expect(budgets).toEqual([50, 20, 3, 7]);
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+    await providers.close();
+  }
+});
+
 it('reports a run that its wall-clock deadline ended as a failure, in the chat and in its routine', async () => {
   using setTimer = vi.spyOn(routineSchedule, 'wallClockTimer');
   const runtime = await open({ runTimeoutMs: 120 });
@@ -550,6 +579,76 @@ it('gives a streaming reply one finishing window and resumes from its saved text
   expect(resumedPrompt).toContain(JSON.stringify(partial));
   expect(calls).toEqual(['create patch']);
   expect(await runtime.resume(id, run)).toEqual(first);
+});
+
+it('warns with time to publish and reserves a resumable final answer after completed tool rounds', async () => {
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const options: Partial<RuntimeOptions> = {
+    extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 3,
+    mockResponse: ctx => {
+      const tools = getCurrentTools(ctx.messages);
+      const prompt = getCurrentSystemPrompt(ctx.messages);
+      const completed = ctx.messages.filter(message => message.role === 'toolResult').length;
+      if (contentText(ctx.messages.findLast(message => message.role === 'user')!.content).includes('Continue the previous request')) {
+        expect(tools.map(tool => tool.name)).toContain('bash');
+        expect(completed).toBe(2);
+        return fauxAssistantMessage('Verified the saved result.');
+      }
+      if (!tools.length) {
+        expect(prompt).toContain('Give your final answer now');
+        return fauxAssistantMessage('The patch is ready. Tests remain pending.');
+      }
+      expect(prompt).toContain(completed === 0 ? '2 tool rounds left' : '1 tool round left');
+      return fauxAssistantMessage(fauxToolCall('bash', { command: completed === 0 ? 'prepare' : 'publish' }), { stopReason: 'toolUse' });
+    }
+  };
+  let runtime = await open(options);
+  const { id } = await runtime.create({ yolo: true });
+  await runtime.submit(id, 'Make a patch.', 'patch');
+  const closeout = await settled(runtime, id);
+  expect(closeout).toMatchObject({ status: 'idle', resumableRunId: expect.any(String) });
+  expect(closeout.messages.at(-1)?.text).toContain('Tests remain pending');
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.resume(id, closeout.resumableRunId!);
+  const done = await settled(runtime, id);
+  expect(done.messages.at(-1)?.text).toBe('Verified the saved result.');
+  expect(done.resumableRunId).toBeUndefined();
+  expect(calls).toEqual(['prepare', 'publish']);
+});
+
+it('blocks tools requested in a forced final answer and invalidates the resume button after another input', async () => {
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const runtime = await open({
+    extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 2,
+    mockResponse: ctx => {
+      const user = ctx.messages.findLast(message => message.role === 'user');
+      if (contentText(user?.content ?? '') === 'Done') return fauxAssistantMessage('Done.');
+      return fauxAssistantMessage(fauxToolCall('bash', { command: 'work' }), { stopReason: 'toolUse' });
+    }
+  });
+  const { id } = await runtime.create({ yolo: true });
+  await runtime.submit(id, 'Work', 'work');
+  const failed = await settled(runtime, id);
+  expect(failed).toMatchObject({ status: 'failed', error: 'turn limit', resumableRunId: expect.any(String) });
+  expect(calls).toEqual(['work']);
+  await runtime.submit(id, 'Done', 'other');
+  expect((await settled(runtime, id)).resumableRunId).toBeUndefined();
+  await expect(runtime.resume(id, failed.resumableRunId!)).rejects.toMatchObject({ status: 409 });
+});
+
+it('resumes an exhausted one-round tool budget from its saved tool result', async () => {
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 1,
+    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Resumed.')
+      : fauxAssistantMessage(fauxToolCall('bash', { command: 'prepare' }), { stopReason: 'toolUse' }) });
+  const { id } = await runtime.create({ yolo: true });
+  await runtime.submit(id, 'Prepare', 'one');
+  const failed = await settled(runtime, id);
+  expect(failed.error).toBe('turn limit');
+  await runtime.resume(id, failed.resumableRunId!);
+  expect((await settled(runtime, id)).messages.at(-1)?.text).toBe('Resumed.');
+  expect(calls).toEqual(['prepare']);
 });
 
 it('checks the current profile policy when a formerly permitted tool executes after restart', async () => {
@@ -1285,7 +1384,7 @@ it('shows artifacts a specialist published with its delegate result and shares t
   const delegation = made.messages.find(message => message.name === 'delegate')?.delegation;
   artifact = delegation?.artifacts?.[0]?.id ?? '';
   expect(delegation?.artifacts).toEqual([{ id: artifact, conversationId: delegation?.conversationId, title: 'Child demo' }]);
-  expect(results.get('make')?.text).toBe(`Published.\n\nWeb artifacts the specialist published, shown in this chat: ${artifact} (Child demo).`);
+  expect(results.get('make')?.text).toBe(`Published.\n\nArtifacts the specialist published, shown in this chat: ${artifact} (Child demo).`);
   expect((await runtime.history(parent, Number.MAX_SAFE_INTEGER)).messages).toEqual(made.messages);
   for (const id of [delegation!.conversationId, parent]) expect(await runtime.webArtifact(id, artifact)).toEqual({ title: 'Child demo', html: '<p>CHILD</p>' });
   await runtime.submit(parent, 'revise', 'revise');

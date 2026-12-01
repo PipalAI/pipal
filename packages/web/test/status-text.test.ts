@@ -4,6 +4,7 @@ import { describeRoutineRun, describeRunError } from '../src/lib/status-text';
 describe('status text', () => {
   it('says that a run reached its time limit and keeps other errors', () => {
     expect(describeRunError('time limit reached')).toBe('This response reached its time limit.');
+    expect(describeRunError('turn limit')).toBe('This response reached its turn limit.');
     expect(describeRunError('model error')).toBe('model error');
   });
 

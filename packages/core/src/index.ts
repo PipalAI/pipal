@@ -14,6 +14,7 @@ import {
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { createHostedSearchExtension } from './hosted-search.ts';
+import { createTurnBudget } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInfo, ChatMessage, RoutineInput, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, Profile, TextFile, ThinkingLevel,
@@ -24,13 +25,13 @@ import { createWorkers } from './workers.ts';
 import { createDelegateExtension } from './delegate.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
-  Chat, RoutineMessage, ResumeMessage, AttachmentMessage, delegatedConversation, messages, snapshot, summary, topLevelConversations, type Metadata,
+  Chat, RoutineMessage, ResumeMessage, AttachmentMessage, delegatedConversation, messages, resumableTask, snapshot, summary, topLevelConversations, type Metadata,
   type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
 import { readSessionInfo } from './session-info.ts';
 import { createTranscriptIndex } from './transcript-search.ts';
-import { findWebArtifact } from './web-artifacts.ts';
+import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines } from './routines.ts';
@@ -189,6 +190,8 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   }
 
   const registry = createRegistry();
+  const turnBudget = createTurnBudget(() => harness);
+  registry.install(turnBudget);
   // A stored call can wake after the host configuration changes. Keep its definition
   // available for recovery and check the current grant at each execution.
   async function authorizeDelegate(tx: Tx, parentId: ConversationId, target: string) {
@@ -252,7 +255,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   // Pi calls execute again on a parked wake or a replay-safe recovery, without
   // rerunning beforeTool. Check the current allowlist at that same execution boundary.
   for (const extension of extensions) {
-    if (extension.name === routines.extension.name || extension.name === workers.name) throw new Error(extension.name + ' is reserved by the runtime.');
+    if (extension.name === routines.extension.name || extension.name === workers.name || extension.name === turnBudget.name) throw new Error(extension.name + ' is reserved by the runtime.');
     const scope = workspace?.extensions.includes(extension.name) ? workspace.scope : undefined;
     registry.install({
       ...extension,
@@ -354,19 +357,20 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     if (!isChild && delegationEnabled && backend?.projects && workspaceAvailable(profile)) {
       selected.push(workers);
       const targets = [...new Set([profile.id, ...profile.delegates ?? []])].filter(id => workspaceGranted(profilesById.get(id)));
-      instructions += '\n\nFor multi-step development setup or a long build, start a worker with start_worker using one of these profiles: '
-        + targets.join(', ') + '. Wait for it with wait_worker. A wait can expire while the worker keeps running. Check progress, continue the same worker with new findings, and verify the requested outcome before answering.';
+      instructions += '\n\nRun short setup and verification commands directly when you have the tools. For longer independent work, start_worker can use these profiles: '
+        + targets.join(', ') + '. Give the worker a complete assignment, including the checks it should run. Use wait_worker to collect the result. A timed wait leaves the worker running.';
     }
     const names = backend?.toolNames;
     const unsupported = names && selected.filter(ext => workspace?.extensions.includes(ext.name))
       .flatMap(ext => (ext.tools ?? []).filter(tool => !names.includes(tool.name)));
-    return { instructions, extensions: selected, ...(locations && { tools: unsupported?.length ? { remove: unsupported } : null }) };
+    return { instructions, extensions: [...selected, turnBudget], ...(locations && { tools: unsupported?.length ? { remove: unsupported } : null }) };
   }
   function settings(profile: Profile, input: ConversationInput, isChild = false, backend?: WorkspaceBinding, location?: WorkspaceChoice): AgentChange {
+    const turnLimit = options.maxTurns === undefined && profile.id === 'developer' && !isChild ? 50 : maxTurns;
     return {
       ...modelSettings(input.model ?? profile.model ?? providers.defaultModel(), input.thinkingLevel, profile.thinkingLevel),
       ...grants(profile, isChild, locations || location === 'none' ? backend : workspace, location),
-      maxTurns: Math.min(profile.maxTurns ?? maxTurns, maxTurns)
+      maxTurns: Math.min(profile.maxTurns ?? turnLimit, turnLimit)
     };
   }
   // AgentDoc stores extension names. Reapply current grants on admission, including
@@ -441,6 +445,11 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       ? await harness.conversation(numeric as ConversationId, context) : undefined;
     if (!conv || !(await harness.snapshot(Chat, conv.id, context))) throw new RuntimeError(404, 'Conversation not found.');
     return conv;
+  }
+  async function artifactData(id: string, artifactId: string) {
+    const conv = await find(id);
+    const entry = await conv.commit(tx => findArtifact(tx, conv.id, artifactId), context);
+    return entry?.data;
   }
   async function writable(id: string) {
     const conv = await find(id);
@@ -887,6 +896,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
       delete meta.toolTime;
       delete meta.timeLimit;
+      delete meta.closeoutRun;
       return id;
     }
     return { model, place };
@@ -963,16 +973,19 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
         const { place } = await admission(tx, conv, submissions);
-        const failure = (await tx.doc(LiveDoc, conv.id)).runFailure;
-        if (failure?.reason !== 'aborted' || String(failure.taskId) !== runId) {
+        const live = await tx.doc(LiveDoc, conv.id);
+        if (resumableTask(await tx.doc(Chat, conv.id), live) !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
         }
-        // Pi omits aborted assistant messages from model context. Supply the visible tail of this attempt only.
-        const last = (await tx.scanEntries({ conversationId: conv.id, minEntryId: failure.first }, 1)).items[0];
-        const partial = last?.byTaskId === failure.taskId && last.model?.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
-        const tail = partial ? contentText(partial.content).slice(-messageLimit / 2) : '';
-        const content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.'
-          + (tail ? '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail) : '');
+        let content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.';
+        const failure = live.runFailure;
+        if (failure?.reason === 'aborted') {
+          // Pi omits aborted assistant messages from model context. Supply the visible tail of this attempt only.
+          const { items: [last] } = await tx.scanEntries({ conversationId: conv.id, minEntryId: failure.first }, 1);
+          const partial = last?.byTaskId === failure.taskId && last.model?.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
+          const tail = partial ? contentText(partial.content).slice(-messageLimit / 2) : '';
+          if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
+        }
         const receipt = await place({ type: 'input', requestId, content, entry: { kind: ResumeMessage.kind }, whenBusy: 'reject' });
         return { id: receipt, fresh: true };
       }, context);
@@ -1085,10 +1098,14 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     list, waitingForApproval, search, create, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
     async get(id: string) { return currentSnapshot(await find(id)); },
     async webArtifact(id: string, artifactId: string) {
-      const conv = await find(id);
-      const entry = await conv.commit(tx => findWebArtifact(tx, conv.id, artifactId), context);
-      if (!entry) throw new RuntimeError(404, 'Web artifact not found.');
-      return entry.data;
+      const data = await artifactData(id, artifactId);
+      if (!data || !('html' in data)) throw new RuntimeError(404, 'Web artifact not found.');
+      return data;
+    },
+    async downloadArtifact(id: string, artifactId: string) {
+      const data = await artifactData(id, artifactId);
+      if (!data) throw new RuntimeError(404, 'Artifact not found.');
+      return data;
     },
     async sessionInfo(id: string) {
       return readSessionInfo(await find(id), databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead);

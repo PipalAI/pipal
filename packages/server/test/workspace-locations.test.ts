@@ -196,6 +196,20 @@ localTest('keeps the project bound after a failed command and revokes it when th
   expect(await runtime.create({ profile: 'developer', project: 'After' })).toMatchObject({ location: 'local' });
 });
 
+localTest('runs local project commands independently of the Pipal service build mode', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  try {
+    await open();
+    expect((await save(['local'], 'local')).status).toBe(200);
+    const chat = await runtime.create({ profile: 'developer', yolo: true });
+    const output = await run(chat.id, 'bash', {
+      command: 'node -p \'process.env.NODE_ENV ?? "unset"\' && NODE_ENV=production node -p process.env.NODE_ENV'
+    });
+    expect(output).toContain('unset\nproduction');
+    expect(process.env.NODE_ENV).toBe('production');
+  } finally { vi.unstubAllEnvs(); }
+});
+
 localTest('disabling local execution terminates a running foreground process', async () => {
   await open();
   expect((await save(['local'], 'local')).status).toBe(200);

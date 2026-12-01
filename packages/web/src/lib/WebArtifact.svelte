@@ -10,10 +10,14 @@
 <section class="artifact" aria-label={artifact.title}>
   <div class="controls">
     <strong>{artifact.title}</strong>
-    <button type="button" aria-expanded={open} onclick={() => open = !open}>{open ? 'Close preview' : 'Open preview'}</button>
-    <a href={path + '/download'} download>Download HTML</a>
+    {#if artifact.kind === 'file'}
+      <a href={path + '/download'} download>{artifact.revises ? 'Download updated file' : 'Download file'}</a>
+    {:else}
+      <button type="button" aria-expanded={open} onclick={() => open = !open}>{open ? 'Close preview' : 'Open preview'}</button>
+      <a href={path + '/download'} download>Download HTML</a>
+    {/if}
   </div>
-  {#if open}
+  {#if open && artifact.kind !== 'file'}
     <iframe title={artifact.title + ' preview'} src={path + '/preview'} sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"></iframe>
   {/if}
 </section>

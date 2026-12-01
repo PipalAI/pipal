@@ -2,6 +2,7 @@ import { timeLimitError, type RoutineRun } from '@pipal/core/contracts';
 
 /** A failed run's error as the chat shows it. */
 export function describeRunError(error: string) {
+  if (error === 'turn limit') return 'This response reached its turn limit.';
   return error === timeLimitError ? 'This response reached its time limit.' : error;
 }
 

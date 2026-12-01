@@ -120,7 +120,9 @@ To build under another account or on another machine, open **Advanced** in the W
 
 In a new Developer chat, **Runtime** shows the location and suggests `pipal-scratch`. Select an existing project or enter your own name before sending. That chat and its workers keep their location and project when the default changes. File edits and shell commands ask for approval unless you select **YOLO in this chat**. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
 
-If a reply times out or you stop it, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
+Ask Developer for a Git patch or another project file. Its **Download file** link saves the published version, even if the workspace changes later.
+
+If a reply reaches its turn or time limit, or you stop it, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
 
 In the **Docker** workspace, shell commands run without network access. With web search enabled, Developer can look up a package’s documentation. With `extensions.project_shell.allow_git_clone = true`, you can also ask “Clone `https://github.com/pallets/flask.git` into `flask`.” The checkout persists at `/workspace/flask` across calls and chats. To download dependencies with `npm install` or `pip install`, select **This machine** or **SSH machine** in a new chat. [Docker setup and clone requirements](docs/server.md#project-tools-and-shells)
 

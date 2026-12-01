@@ -23,14 +23,23 @@ const resumeRun = compileRequest(obj({ runId: str({ pattern: '^[1-9][0-9]{0,15}$
 // default-src 'none' blocks fetches and external subresources. No directive stops WebRTC.
 const artifactPreviewPolicy = "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
+// RFC 5987 permits fewer literal characters than encodeURIComponent.
+function encodedFilename(name: string) {
+  return encodeURIComponent(name).replace(/['()*]/g, ch => '%' + ch.charCodeAt(0).toString(16));
+}
+
+function attachmentDisposition(name: string, fallback = name.replace(/[^a-zA-Z0-9._-]/g, '_')) {
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodedFilename(name)}`;
+}
+
 // filename* (RFC 5987) keeps the title's letters and digits in any script, joined by hyphens.
 // The plain filename is an ASCII fallback. Neither can carry quotes, separators, or controls.
-function artifactDisposition(title: string) {
+function webArtifactDisposition(title: string) {
   const slug = (text: string, separators: RegExp) =>
     Array.from(text.replace(separators, '-')).slice(0, 60).join('').replace(/^-+|-+$/g, '') || 'web-artifact';
   const ascii = slug(title.normalize('NFKD'), /[^a-z0-9]+/gi);
   const unicode = slug(title.normalize('NFC'), /[^\p{L}\p{M}\p{N}]+/gu);
-  return `attachment; filename="${ascii}.html"; filename*=UTF-8''${encodeURIComponent(unicode)}.html`;
+  return attachmentDisposition(unicode + '.html', ascii + '.html');
 }
 const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
@@ -166,8 +175,7 @@ export function createApp(options: {
     c.header('Content-Type', info.mimeType);
     c.header('Content-Length', String(info.size));
     c.header('Content-Security-Policy', "sandbox; default-src 'none'");
-    const filename = encodeURIComponent(info.name).replace(/['()*]/g, ch => '%' + ch.charCodeAt(0).toString(16));
-    c.header('Content-Disposition', "inline; filename*=UTF-8''" + filename);
+    c.header('Content-Disposition', "inline; filename*=UTF-8''" + encodedFilename(info.name));
     if (c.req.method === 'HEAD') return c.body(null);
     return c.body((await uploads.original(info)).stream());
   });
@@ -242,9 +250,14 @@ export function createApp(options: {
     return c.html(html);
   });
   api.get('/conversations/:id/artifacts/:artifactId/download', async c => {
-    const { title, html } = await runtime.webArtifact(c.req.param('id'), c.req.param('artifactId'));
-    c.header('Content-Disposition', artifactDisposition(title));
-    return c.text(html);
+    const artifact = await runtime.downloadArtifact(c.req.param('id'), c.req.param('artifactId'));
+    if ('base64' in artifact) {
+      c.header('Content-Disposition', attachmentDisposition(artifact.title));
+      c.header('Content-Type', 'application/octet-stream');
+      return c.body(Buffer.from(artifact.base64, 'base64'));
+    }
+    c.header('Content-Disposition', webArtifactDisposition(artifact.title));
+    return c.text(artifact.html);
   });
   api.post('/conversations/:id/messages', async c => {
     const { text, requestId, attachmentIds, textFiles } = await body(c, message);

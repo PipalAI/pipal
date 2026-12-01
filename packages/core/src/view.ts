@@ -10,7 +10,7 @@ import type { Worker } from './workers.ts';
 import type { TaskId } from '@earendil-works/pi-durable';
 import { timeLimitError } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { publishArtifactTool, readArtifactTool, WebArtifactEntry } from './web-artifacts.ts';
+import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
 
 export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
 export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number }>('pipal.routine-message');
@@ -28,7 +28,7 @@ function artifactRef(value: unknown): WebArtifactRef[] {
   if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('conversationId' in value)
       || typeof value.conversationId !== 'string' || !('title' in value) || typeof value.title !== 'string') return [];
   const revises = 'revises' in value && typeof value.revises === 'string' ? value.revises : undefined;
-  return [{ id: value.id, conversationId: value.conversationId, title: value.title, ...(revises !== undefined && { revises }) }];
+  return [{ id: value.id, conversationId: value.conversationId, title: value.title, ...('kind' in value && value.kind === 'file' && { kind: 'file' }), ...(revises !== undefined && { revises }) }];
 }
 
 /** The workspace requests that the specialists of a chat's sleeping delegate calls wait on, by specialist conversation. */
@@ -83,12 +83,8 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
 export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
   const result: ChatMessage[] = [];
   for (const entry of entries) {
-    if (WebArtifactEntry.is(entry)) {
-      const { title, revises } = entry.data;
-      result.push({ id: `${entry.id}.0`, role: 'tool', text: '', artifact: {
-        id: String(entry.id), conversationId: String(entry.conversationId), title, ...(revises !== undefined && { revises })
-      } });
-    }
+    const artifact = artifactMetadata(entry);
+    if (artifact) result.push({ id: `${entry.id}.0`, role: 'tool', text: '', artifact });
     entry.model?.forEach((message, index) => {
       if (message.role !== 'system') result.push(chatMessage(entry, message, index));
     });
@@ -109,6 +105,8 @@ export type Metadata = {
   toolTime?: { startedAt: number; limitMs: number };
   /** One final window for a reply already streaming when the deadline arrives. */
   replyGraceMs?: number;
+  /** The run whose last provider request was reserved for a text response. */
+  closeoutRun?: TaskId;
 };
 export const Chat = defineDoc<Metadata>({
   kind: 'pipal.chat', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
@@ -137,6 +135,12 @@ export function summary(id: ConversationId, meta: Metadata, agent: AgentState, w
   };
 }
 
+export function resumableTask(meta: Metadata, live: LiveState) {
+  if (live.run) return;
+  if (!live.runFailure) return meta.closeoutRun;
+  if (live.runFailure.reason === 'aborted' || live.runFailure.reason === 'turn_limit') return live.runFailure.taskId;
+}
+
 export function snapshot(
   meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
   approvals: ReadonlyMap<ToolSlot, WorkspaceApprovalRequest>, requests: SpecialistRequests,
@@ -148,13 +152,13 @@ export function snapshot(
   const error = reason === 'aborted' ? meta.timeLimit && timeLimitError : reason?.replaceAll('_', ' ');
   const partial = live.generation?.message;
   const { searches } = readSearchMetadata(partial);
+  const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live);
   return {
     ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspace),
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
-    ...(!live.run && !view.conversation.owner && !meta.archived && live.runFailure?.reason === 'aborted'
-      && { resumableRunId: String(live.runFailure.taskId) }),
+    ...(resumable && { resumableRunId: String(resumable) }),
     ...(meta.worker && { worker: { conversationId: String(meta.worker.child), profile: meta.worker.profile,
       status: meta.worker.status, approvals: requests?.get(meta.worker.child) } }),
     partial: contentText(partial?.content ?? []),
