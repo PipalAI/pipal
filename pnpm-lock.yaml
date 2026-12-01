@@ -251,6 +251,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@earendil-works/chord':
+        specifier: 'catalog:'
+        version: 1.7.0(ws@8.23.0)
       '@earendil-works/pi-codemode':
         specifier: 'catalog:'
         version: 1.7.0

@@ -8,6 +8,7 @@
     "check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@earendil-works/chord": "catalog:",
     "@earendil-works/pi-codemode": "catalog:",
     "@earendil-works/pi-durable": "catalog:",
     "@earendil-works/pi-schema": "catalog:",

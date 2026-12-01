@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { defineExtension, defineTool, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { FileError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import { int, obj, opt, str } from '@earendil-works/pi-schema';
+import { bashDefinition, cloneDefinition } from './project-tool-definitions.ts';
 import { withWorkspaceToolTime } from '@pipal/core';
 import { projectCoding } from './project-coding.ts';
 import { projectShellName } from './extension-names.ts';
@@ -196,14 +196,7 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   }
 
   const gitClone = defineTool({
-    name: 'git_clone',
-    description: 'Clone a user-requested HTTP(S) Git repository into a new directory in /workspace. Returns its persistent path.',
-    parameters: obj({
-      url: str({ minLength: 1, maxLength: 4096, description: 'Repository clone URL, without credentials, query, or fragment.' }),
-      directory: str({ minLength: 1, maxLength: 255, description: 'New directory name directly under /workspace.' })
-    }),
-    replay: 'unsafe',
-    outputLimits: { retain: 'tail' },
+    ...cloneDefinition,
     async execute({ url, directory }, api, ctx) {
       const remote = URL.parse(url);
       if (!remote || !/^https?:\/\//i.test(url) || /[\s\\]/u.test(url) || remote.username || remote.password || /[?#]/.test(url)) {
@@ -236,16 +229,7 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   const shell: Extension = defineExtension({
     name: projectShellName,
     tools: [defineTool({
-      name: 'bash',
-      description: 'Run offline Bash in the isolated project at /workspace. Writes persist in the project volume.',
-      parameters: obj({
-        command: str({ minLength: 1 }),
-        description: opt(str({ description: 'Short action label for the transcript, e.g. "Check Docker access".' })),
-        working_dir: opt(str({ description: 'Directory inside /workspace. Relative paths start at /workspace.' })),
-        timeout: opt(int({ minimum: 1, maximum: 3600, description: 'Command timeout in seconds, separate from the response deadline. Defaults to 60. Allow more time for slow commands.' }))
-      }),
-      replay: 'unsafe',
-      outputLimits: { retain: 'tail' },
+      ...bashDefinition,
       async execute({ command, working_dir = '.', timeout = 60 }, api, ctx) {
         if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
         const cwd = posix.resolve(workspace, working_dir);

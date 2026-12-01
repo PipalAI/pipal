@@ -11,7 +11,7 @@ import { createRuntime } from '@pipal/core';
 import { loadProfiles } from '@pipal/core/profiles';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manualClock } from '../../../tests/manual-clock.ts';
-import { loadIsolatedProject } from '../src/isolated-project.ts';
+import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
 import { createProjectTools } from '../src/project-shell.ts';
 
 const docker = vi.hoisted(() => vi.fn<(program: string, args: string[]) => Promise<{ stdout: string }>>());
@@ -34,7 +34,7 @@ const engine = async (_program: string, [kind, ...args]: string[]) => {
     const create = docker.mock.calls.find(([, command]) => command[0] === 'create' && command[2] === args.at(-1))![1];
     return { stdout: create[create.indexOf('--mount') + 1].split('volume-subpath=')[1] };
   }
-  return { stdout: kind === 'volume' ? JSON.stringify({ Name: projectShell.volume, Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z' })
+  return { stdout: kind === 'volume' ? JSON.stringify({ Name: args.at(-1), Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z' })
     : kind === 'image' ? 'linux sha256:' + 'a'.repeat(64) : kind === 'info' ? '4' : '' };
 };
 let root: string;
@@ -54,11 +54,14 @@ afterEach(async () => {
 
 it('installs the enabled Docker tools behind the approval gate, which exempts read', async () => {
   const profiles = await loadProfiles(profilesDir, enabledExtensions);
-  const project = await loadIsolatedProject({ enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } }, profiles);
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } }, profiles);
+  expect(project.workspaceApproval.locations.settings()).toMatchObject({ enabled: [], defaultLocation: null });
+  expect(docker).not.toHaveBeenCalled();
+  await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   expect(project.profiles).toBe(profiles);
   expect(project.extensions.map(extension => extension.name)).toEqual(['pipal.bash', 'pipal.coding']);
-  expect(project.workspaceApproval).toEqual({ scope: expect.stringMatching(/^[a-f0-9]{64}$/), extensions: ['pipal.bash', 'pipal.coding'] });
-  const shellOnly = await loadIsolatedProject({ enabledExtensions: ['pipal.bash'], projectShell }, profiles);
+  expect(project.workspaceApproval.locations.binding('docker')).toMatchObject({ scope: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  const shellOnly = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: ['pipal.bash'], projectShell }, profiles);
   expect(shellOnly.workspaceApproval?.extensions).toEqual(['pipal.bash']);
 
   await writeFile(join(root, 'notes.txt'), 'hello\n');
@@ -141,17 +144,21 @@ it.each([
   expect(cause).toContain(stderr);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const profiles = await loadProfiles(profilesDir, enabledExtensions);
-  const project = await loadIsolatedProject({ enabledExtensions, projectShell }, profiles);
-  expect(warn.mock.calls).toEqual([[`Disabled pipal.coding and pipal.bash until Pipal restarts: ${cause}`]]);
-  expect(project).toEqual({
-    profiles: profiles.map(profile => ({ ...profile, extensions: profile.extensions.filter(name => !['pipal.coding', 'pipal.bash'].includes(name)) })),
-    extensions: []
-  });
-  // The runtime still starts, with no project grant to approve or to opt into with YOLO.
-  const runtime = await createRuntime({ dataDir: join(root, '.data'), ...project });
+  const dataDir = join(root, '.data');
+  await (await createRuntime({ dataDir })).close();
+  const project = await loadWorkspaceLocations({ dataDir, enabledExtensions, projectShell }, profiles);
+  expect(warn.mock.calls).toEqual([[`Workspace docker unavailable: ${cause}`]]);
+  const locations = project.workspaceApproval.locations;
+  expect(locations.binding('docker')).toBeUndefined();
+  expect(locations.settings()).toMatchObject({ defaultLocation: 'docker', enabled: ['docker'],
+    locations: expect.arrayContaining([{ id: 'docker', directory: '/workspace', error: cause }]) });
+  const runtime = await createRuntime({ dataDir, ...project });
   try {
     expect(runtime.profiles.find(profile => profile.id === 'developer')).not.toHaveProperty('workspace');
-    await expect(runtime.create({ profile: 'developer', yolo: true })).rejects.toMatchObject({ status: 400 });
+    await expect(runtime.create({ profile: 'developer', yolo: true })).rejects.toMatchObject({ status: 409 });
+    docker.mockImplementation(engine);
+    await locations.save({ ...locations.settings() });
+    expect(locations.binding('docker')).toBeDefined();
   } finally { await runtime.close(); }
 });
 
@@ -162,7 +169,10 @@ it('keeps a request from before a restart without Docker visible and decidable',
     mockResponse: (ctx: { messages: { role: string }[] }) => ctx.messages.some(message => message.role === 'toolResult')
       ? fauxAssistantMessage('Done.') : fauxAssistantMessage(fauxToolCall('bash', { command: 'npm test' }), { stopReason: 'toolUse' })
   };
-  const before = await createRuntime({ ...options, ...await loadIsolatedProject({ enabledExtensions, projectShell }, profiles) });
+  // Simulate an installation that saved its waiting chat before workspace locations existed.
+  const old = await createProjectTools(projectShell);
+  const before = await createRuntime({ ...options, profiles, extensions: [old.shell, old.coding],
+    workspaceApproval: { scope: old.scope, extensions: [old.shell.name, old.coding.name] } });
   let id: string;
   try {
     ({ id } = await before.create({ profile: 'developer' }));
@@ -172,7 +182,7 @@ it('keeps a request from before a restart without Docker visible and decidable',
 
   docker.mockRejectedValue(Object.assign(new Error('Command failed: docker info'), { code: 1, stderr: 'Cannot connect to the Docker daemon.\n' }));
   vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const after = await createRuntime({ ...options, ...await loadIsolatedProject({ enabledExtensions, projectShell }, profiles) });
+  const after = await createRuntime(options, () => loadWorkspaceLocations({ dataDir: options.dataDir, enabledExtensions, projectShell }, profiles));
   try {
     const [waiting] = (await after.get(id)).liveTools;
     expect(waiting).toMatchObject({ name: 'bash', status: 'sleeping', approval: { stale: true } });
@@ -187,12 +197,37 @@ it('keeps a request from before a restart without Docker visible and decidable',
   } finally { await after.close(); }
 });
 
+it('keeps pre-upgrade chats on their original Docker volume through a replacement and restart', async () => {
+  const profiles = await loadProfiles(profilesDir, enabledExtensions);
+  const old = await createProjectTools(projectShell);
+  const dataDir = join(root, 'store');
+  let runtime = await createRuntime({ dataDir, profiles, extensions: [old.coding, old.shell],
+    workspaceApproval: { scope: old.scope, extensions: [old.coding.name, old.shell.name] } });
+  const reopen = (volume: string) => createRuntime({ dataDir }, () => loadWorkspaceLocations({
+    dataDir, enabledExtensions, projectShell: { ...projectShell, volume }
+  }, profiles));
+  try {
+    const { id } = await runtime.create({ profile: 'developer' });
+    await runtime.close();
+    runtime = await reopen(projectShell.volume);
+    expect(await runtime.get(id)).toMatchObject({ location: 'docker' });
+    expect((await runtime.get(id)).workspaceUnavailable).toBeUndefined();
+    await runtime.close();
+    runtime = await reopen('replacement-volume');
+    expect(await runtime.get(id)).toMatchObject({ location: 'docker', workspaceUnavailable: true });
+    expect((await runtime.create({ profile: 'developer', location: 'docker' })).workspaceUnavailable).toBeUndefined();
+  } finally { await runtime.close(); }
+});
+
 it('rejects a profile with both project readers and leaves Docker alone without project tools', async () => {
   const both = { id: 'custom', name: 'Custom', model: 'faux/faux-1', instructions: '', extensions: ['pipal.project-read', 'pipal.coding'] };
-  await expect(loadIsolatedProject({ enabledExtensions: [...enabledExtensions, 'pipal.project-read'], projectShell }, [both]))
+  await expect(loadWorkspaceLocations({ dataDir: root, enabledExtensions: [...enabledExtensions, 'pipal.project-read'], projectShell }, [both]))
     .rejects.toThrow('A profile must choose either the isolated project reader or the host project reader.');
   const profiles = await loadProfiles(profilesDir, ['pipal.delegate']);
-  expect(await loadIsolatedProject({ enabledExtensions: ['pipal.delegate'] }, profiles)).toEqual({ profiles, extensions: [] });
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: ['pipal.delegate'] }, profiles);
+  expect(project).toMatchObject({ profiles, extensions: [] });
+  await expect(project.workspaceApproval.locations.save({ revision: 0, enabled: ['local'], defaultLocation: 'local' }))
+    .rejects.toThrow('extensions.enabled');
   expect(docker).not.toHaveBeenCalled();
 });
 
@@ -268,8 +303,9 @@ it.each([
   const clock = manualClock();
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const answering = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
-  const project = await loadIsolatedProject({ enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } },
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } },
     await loadProfiles(profilesDir, enabledExtensions));
+  await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async (_argv, options, ctx) => {
     options?.onOutput?.('working\n', ctx, { stream: 'stderr' });
     ctx.abortSignal?.addEventListener('abort', () => finish.resolve(), { once: true });

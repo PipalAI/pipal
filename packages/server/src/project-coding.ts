@@ -16,14 +16,28 @@ type Workspace = {
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+const reader = createReadTool({
+  images: {
+    async prepare(bytes, mimeType, limits) {
+      // Pi transfers a slice to the worker. Buffer.slice() would retain the pooled backing store.
+      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return (await photonImages()).prepare(view, mimeType, limits);
+    }
+  }
+});
+export const projectFileTools: readonly ToolRegistration[] = [
+  { ...reader, description: reader.description + ' Files come from the selected project, up to 512 KiB each.', replay: 'safe' },
+  { ...createEditTool(), replay: 'unsafe' },
+  { ...createWriteTool(), replay: 'unsafe' }
+];
+
 export function projectCoding({ exclusive, read, write, root }: Workspace) {
-  function wrap<T extends object>(tool: ToolRegistration<T>, replay: 'safe' | 'unsafe'): ToolRegistration<T> {
+  function wrap(tool: ToolRegistration): ToolRegistration {
     return {
       ...tool,
-      replay,
       async execute(args, api, context) {
         return exclusive(context, async () => {
-          // Pi's file tools get only the container-backed operations they use. A call reads each path at most once.
+          // Pi's file tools get only the selected project's file operations. A call reads each path at most once.
           const files = new Map<string, Promise<ProjectFile>>();
           const load = (path: string, ctx: Context) => {
             const file = files.get(path) ?? read(path, ctx);
@@ -76,21 +90,8 @@ export function projectCoding({ exclusive, read, write, root }: Workspace) {
       }
     };
   }
-  const reader = createReadTool({
-    images: {
-      async prepare(bytes, mimeType, limits) {
-        // Pi transfers a slice to the worker. Buffer.slice() would retain the pooled backing store.
-        const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return (await photonImages()).prepare(view, mimeType, limits);
-      }
-    }
-  });
   return defineExtension({
     name: projectCodingName,
-    tools: [
-      wrap({ ...reader, description: `${reader.description} ${root ? 'Files come from the selected development project' : 'Files come from the isolated project at /workspace'}, up to 512 KiB each.` }, 'safe'),
-      wrap(createEditTool(), 'unsafe'),
-      wrap(createWriteTool(), 'unsafe')
-    ]
+    tools: projectFileTools.map(wrap)
   });
 }

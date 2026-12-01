@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { nextOccurrence, type PipalRuntime, type ConversationSnapshot, RuntimeError } from '@pipal/core';
-import { attachmentCount, conversationHeartbeatMs, messageLimit, thinkingLevels, uploadLimit, type RoutineSchedule } from '@pipal/core/contracts';
+import { attachmentCount, conversationHeartbeatMs, messageLimit, thinkingLevels, uploadLimit, workspaceLocations, type RoutineSchedule } from '@pipal/core/contracts';
 import { arr, bool, int, lit, nullable, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { createUploads } from './uploads.ts';
 import { providerLogin } from './provider-login.ts';
@@ -52,8 +52,14 @@ const replaceRoutine = compileRequest(obj({ ...routine, revision: opt(int({ mini
 const pause = compileRequest(obj({ paused: bool() }));
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
 const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }));
+const workspacePreferences = compileRequest(obj({
+  revision: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  enabled: arr(oneOf(workspaceLocations), { uniqueItems: true }),
+  defaultLocation: nullable(oneOf(workspaceLocations))
+}));
 const conversationFields = {
-  title: opt(name), profile: opt(name), project: opt(name), model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
+  title: opt(name), profile: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),
+  model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
 const conversation = compileRequest(obj({ ...conversationFields, requestId: opt(uuid) }));
 const patch = compileRequest({ ...obj({ ...conversationFields, archived: opt(bool()) }), minProperties: 1 });
@@ -166,7 +172,10 @@ export function createApp(options: {
     return c.body((await uploads.original(info)).stream());
   });
   const enabledExtensions = options.enabledExtensions ?? Array.from(options.extensionRoutes?.keys() ?? []);
-  api.get('/extensions', c => c.json(enabledExtensions));
+  api.get('/extensions', c => {
+    const unavailable = runtime.unavailableWorkspaceExtensions;
+    return c.json(enabledExtensions.filter(name => !unavailable?.includes(name)));
+  });
   api.all('/extensions/:name/*', async c => {
     const handler = options.extensionRoutes?.get(c.req.param('name'));
     if (!handler) return c.json({ error: 'Extension is disabled.' }, 404);
@@ -180,6 +189,12 @@ export function createApp(options: {
   });
   api.get('/models', c => c.json(runtime.models));
   api.get('/profiles', c => c.json(runtime.profiles));
+  api.get('/settings/workspace', c => {
+    const settings = runtime.workspaceSettings;
+    if (!settings) throw new RuntimeError(404, 'Developer workspace settings are unavailable.');
+    return c.json(settings);
+  });
+  api.put('/settings/workspace', async c => c.json(await runtime.setWorkspaceSettings(await body(c, workspacePreferences))));
   api.get('/conversations', async c => c.json(await runtime.list()));
   api.get('/conversations/awaiting-approval', async c => c.json(await runtime.waitingForApproval()));
   api.post('/conversations', async c => {

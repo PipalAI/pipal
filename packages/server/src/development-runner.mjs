@@ -1,13 +1,14 @@
-// Sent to Node over OpenSSH. The open input stream is the foreground command's lease.
+// Run by Node on the selected machine. The open input stream is the foreground command's lease.
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { resolve, relative, isAbsolute } from 'node:path';
 
 async function run(request) {
   const { user, directory, identity, operation } = request;
-  if (process.getuid() === 0 || userInfo().username !== user) throw new Error('Unexpected development account.');
-  const machine = (await readFile('/etc/machine-id', 'utf8')).trim();
+  if (process.getuid() === 0 || process.geteuid() === 0 || userInfo().username !== user) throw new Error('Unexpected development account.');
+  const machine = request.localMachineId ?? (await readFile('/etc/machine-id', 'utf8')).trim();
   if (!machine) throw new Error('The development machine has no machine ID.');
   async function identify(path) {
     const root = await realpath(path);
@@ -15,12 +16,21 @@ async function run(request) {
     if (path !== root || !info.isDirectory()) throw new Error('Use a canonical development directory.');
     return [machine, process.getuid(), root, String(info.dev), String(info.ino), String(info.birthtimeNs)].join(':');
   }
-  const actual = await identify(directory);
+  const actual = await identify(directory).catch(error => {
+    if (operation === 'inspect') throw error;
+    return undefined;
+  });
   if (operation === 'inspect') {
+    await access(directory, constants.W_OK | constants.X_OK);
+    await access('/bin/bash', constants.X_OK);
     console.log(JSON.stringify({ identity: actual, machine, uid: process.getuid() }));
     return;
   }
-  if (identity !== actual) throw new Error('The development account or directory changed. Select the new project in a new chat.');
+  if (!actual || identity !== actual) {
+    console.error('The development account or directory changed. Select the new project in a new chat.');
+    process.exitCode = 254; // The caller verifies this status separately from Bash output.
+    return;
+  }
   if (operation === 'listProjects' || operation === 'openProject') {
     const names = new RegExp(request.namePattern);
     const parent = request.nested ? resolve(directory, '.pipal-projects') : directory;
@@ -31,7 +41,10 @@ async function run(request) {
     }
     if (request.nested) {
       if (operation === 'openProject') await openDirectory(parent);
-      else try { await identify(parent); } catch (error) {
+      else try {
+        await identify(parent);
+        await access(parent, constants.W_OK | constants.X_OK);
+      } catch (error) {
         if (error.code !== 'ENOENT') throw error;
         console.log('[]');
         return;

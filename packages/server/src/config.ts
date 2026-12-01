@@ -93,7 +93,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     }
   }
   const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
-    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, ...(dev ? workspaceExtensions : [])
+    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, ...workspaceExtensions
   ];
   if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
   const modules = new Map(Object.entries(parsed.extensions?.modules ?? {}).map(([name, file]) => [name.trim(), file.trim()]));
@@ -107,18 +107,15 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   const projectShell = parsed.extensions?.project_shell;
   const enabledExtensions = [...new Set(enabled.flatMap(name => {
     if (name === 'pipal.powershell') {
-      console.warn('Ignored pipal.powershell: host shells are no longer supported. Use the Docker project tools, pipal.coding and pipal.bash with extensions.project_shell.');
+      console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Developer workspace settings.');
       return [];
     }
-    const extension = name === 'pipal.project-shell' ? projectShellName : name;
-    if (workspaceExtensions.includes(extension) && !projectShell && !dev) {
-      console.warn(`Disabled ${name}: configure an isolated Docker project in extensions.project_shell.`);
-      return [];
-    }
-    return [extension];
+    return [name === 'pipal.project-shell' ? projectShellName : name];
   }))];
   const projectToolsEnabled = enabledExtensions.some(name => workspaceExtensions.includes(name));
-  if (projectShell && !projectToolsEnabled) {
+  // The legacy offline Docker configuration also required an explicit tool grant.
+  const dockerGranted = projectToolsEnabled && parsed.extensions?.enabled !== undefined;
+  if (projectShell && !dockerGranted) {
     console.warn('Ignored extensions.project_shell: add "pipal.coding" or "pipal.bash" to extensions.enabled to use the Docker project.');
   }
   const extensionModules = enabledExtensions.flatMap(name => {
@@ -145,7 +142,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     codingRoot: project ? resolve(root, project) : undefined,
     developmentWorkspace: projectToolsEnabled && dev ? { ...dev, user: dev.user ?? 'pipal-dev',
       ssh_config: dev.ssh_config && resolve(root, dev.ssh_config) } : undefined,
-    projectShell: projectToolsEnabled ? projectShell : undefined,
+    projectShell: dockerGranted ? projectShell : undefined,
     workspaceRoot: workspaceEnabled && workspace ? resolve(root, workspace) : undefined,
     maxTurns: parsed.runtime?.max_turns,
     maxConcurrentRuns: parsed.runtime?.max_concurrent_runs,

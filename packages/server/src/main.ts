@@ -14,9 +14,9 @@ import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
-import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
+import { codemodeExtensionName, projectReadExtensionName } from './extension-names.ts';
 import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
-import { loadIsolatedProject } from './isolated-project.ts';
+import { loadWorkspaceLocations } from './workspace-locations.ts';
 import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
 import { systemDiagnosticsExtension } from './system-diagnostics.ts';
 
@@ -44,7 +44,6 @@ async function start() {
   let app: ReturnType<typeof createApp> | undefined;
   let passkeys: PasskeyStore | undefined;
   try {
-    const available = new Set(config.enabledExtensions);
     runtime = await createRuntime({ ...config, dataDir: data }, async () => {
       const profiles = await loadProfiles(config.profilesDir, config.enabledExtensions);
       const modules = await loadExtensionModules(config.extensionModules, data);
@@ -56,7 +55,7 @@ async function start() {
         const { createProjectReadExtension } = await import('./coding.ts');
         extensions.push(await createProjectReadExtension(config.codingRoot, data));
       }
-      const project = await loadIsolatedProject(config, profiles);
+      const project = await loadWorkspaceLocations({ ...config, dataDir: data }, profiles);
       extensions.push(...project.extensions);
       if (config.workspaceRoot) extensions.push(await createWorkspaceExtension(config.workspaceRoot, data));
       if (config.enabledExtensions.includes(codemodeExtensionName)) {
@@ -67,13 +66,9 @@ async function start() {
         sandbox = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
         extensions.push(createCodemodeExtension({ sandbox, models: false }));
       }
-      if ((config.projectShell || config.developmentWorkspace) && !project.extensions.length) {
-        available.delete(projectCodingName);
-        available.delete(projectShellName);
-      }
       return { profiles: project.profiles, extensions, workspaceApproval: project.workspaceApproval };
     });
-    const options = { ...config, enabledExtensions: [...available], extensionRoutes, shutdown: shutdown.signal, runtime, dataDir: data, webRoot: web, basePath };
+    const options = { ...config, extensionRoutes, shutdown: shutdown.signal, runtime, dataDir: data, webRoot: web, basePath };
     if (config.authMode === 'passkey') {
       passkeys = await openPasskeyStore(data, config.origin, recovery);
       app = createApp({ ...options, passkeys });

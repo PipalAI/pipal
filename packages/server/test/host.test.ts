@@ -212,7 +212,7 @@ it('grants the optional workspace to both coding profiles and keeps review deleg
   }
 });
 
-it('keeps project access opt-in and grants web artifacts locally and remotely', async () => {
+it('makes the project tools available for Settings and grants web artifacts locally and remotely', async () => {
   const path = join(root, 'settings.toml');
   const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
   await writeFile(path, '[extensions]\ncoding_root="./project"');
@@ -222,17 +222,17 @@ it('keeps project access opt-in and grants web artifacts locally and remotely', 
   expect(config.extensionModules).toEqual([]);
   expect(profiles.map(({ id, extensions }) => [id, extensions])).toEqual([
     ['chat', ['pipal.web-artifacts']],
-    ['developer', ['pipal.web-artifacts']],
+    ['developer', ['pipal.web-artifacts', 'pipal.coding', 'pipal.bash']],
     ['reviewer', []],
     ['sysadmin', ['pipal.system-diagnostics']]
   ]);
   await writeFile(path, '[server]\norigin="https://pipal.example.test"');
-  expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.delegate', 'pipal.system-diagnostics', 'pipal.web-artifacts']);
+  expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.delegate', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.coding', 'pipal.bash']);
   await writeFile(path, '[extensions]\nenabled=["pipal.system-diagnostics"]');
   expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.system-diagnostics']);
 });
 
-it('ignores old host write grants and requires explicit isolated project configuration', async () => {
+it('honors the project tool allowlist and preserves the previous Docker opt-in', async () => {
   const path = join(root, 'settings.toml');
   const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -244,13 +244,11 @@ it('ignores old host write grants and requires explicit isolated project configu
   const project = '\n[extensions.project_shell]\nimage="pipal-project:local"\nvolume="pipal-project"';
   await expect(load('[extensions]\nenabled=["pipal.project-read"]')).rejects.toThrow('extensions.coding_root');
   expect((await load('[extensions]\ncoding_root="./project"\nenabled=["pipal.coding","pipal.bash","pipal.powershell","pipal.project-read"]')).enabledExtensions)
-    .toEqual(['pipal.project-read']);
+    .toEqual(['pipal.coding', 'pipal.bash', 'pipal.project-read']);
   expect(warn.mock.calls).toEqual([
-    ['Disabled pipal.coding: configure an isolated Docker project in extensions.project_shell.'],
-    ['Disabled pipal.bash: configure an isolated Docker project in extensions.project_shell.'],
-    ['Ignored pipal.powershell: host shells are no longer supported. Use the Docker project tools, pipal.coding and pipal.bash with extensions.project_shell.']
+    ['Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Developer workspace settings.']
   ]);
-  expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual([]);
+  expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual(['pipal.bash']);
   // The Docker settings alone grant nothing. Say so instead of starting without the tools in silence.
   for (const source of [project, '[extensions]\nenabled=["pipal.delegate","pipal.project-read"]\ncoding_root="./project"' + project]) {
     expect((await load(source)).projectShell).toBeUndefined();

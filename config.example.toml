@@ -30,7 +30,9 @@ run_timeout_ms = 120000
 
 [extensions]
 # Omit enabled to use the default tool extensions. An explicit list replaces them.
-# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts"]
+# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+# In Settings → Workspace, enable This machine to run approved commands as the
+# Pipal service user. Projects live under data_dir/projects. Local execution starts off.
 # Add "pipal.web-search" to let Chat search the public web through a compatible model provider.
 # Add "codemode" to enabled to let Sysadmin combine and filter diagnostics.
 # Relative paths are resolved from this configuration file.
@@ -48,8 +50,8 @@ run_timeout_ms = 120000
 # Enable on-demand HTTP(S) clones from Developer chat. Requires pipal.bash, Git in the image,
 # and Docker volume-subpath support. Files and Bash stay offline.
 # allow_git_clone = true
-# For a persistent development account, choose this backend in place of project_shell.
-# With the default extension list this enables the project tools. With an explicit
+# For a separate persistent SSH account, configure this backend in place of project_shell.
+# On upgrade, a previously configured SSH workspace stays enabled. With an explicit
 # list, include pipal.coding and pipal.bash (and pipal.delegate for workers).
 # [extensions.development_workspace]
 # host = "development"
