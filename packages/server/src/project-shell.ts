@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
+import { locks } from 'node:worker_threads';
 import { defineExtension, defineTool, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { FileError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { bashDefinition, cloneDefinition } from './project-tool-definitions.ts';
 import { withWorkspaceToolTime } from '@pipal/core';
@@ -15,7 +15,6 @@ import { projectShellName } from './extension-names.ts';
 const exec = promisify(execFile);
 const workspace = '/workspace';
 const label = 'pipal.project';
-const fileLimit = 512 * 1024;
 // Docker Desktop can take several seconds to leave Resource Saver.
 const dockerTimeout = 60_000;
 const cloneTimeoutSeconds = 3600;
@@ -111,24 +110,10 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   const cloneStageSource = allowClone ? await readFile(new URL('./clone-stage.mjs', import.meta.url), 'utf8') : '';
   const environment = new NodeExecutionEnv({ cwd: process.cwd() });
 
-  // Calls share the volume, so they run one at a time in arrival order. Stopping a queued call removes it.
-  let queue = Promise.resolve();
-  async function exclusive<T>(ctx: Context, operation: () => Promise<T>) {
-    const signal = ctx.abortSignal;
-    signal?.throwIfAborted();
-    const previous = queue;
-    let release = () => {};
-    const done = new Promise<void>(resolve => { release = resolve; });
-    // A call stopped while it waits releases its slot at once; later calls still wait for the earlier ones.
-    queue = previous.then(() => done);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal?.reason);
-        signal?.addEventListener('abort', abort, { once: true });
-        void previous.then(() => { signal?.removeEventListener('abort', abort); resolve(); });
-      });
-      return await operation();
-    } finally { release(); }
+  // All calls share this backend’s volume. The lock queues them in order and drops canceled waiters.
+  const volumeLock = randomUUID();
+  function exclusive<T>(ctx: Context, operation: () => Promise<T>) {
+    return locks.request(volumeLock, { signal: ctx.abortSignal }, operation);
   }
 
   const createArgs = (name: string, timeout: number, command: readonly string[], interactive: boolean, cloneStage?: string) => [
@@ -246,35 +231,19 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
     }), ...(allowClone ? [gitClone] : [])]
   });
 
-  async function worker(request: object, ctx: Context) {
-    const input = JSON.stringify(request);
-    const { exitCode, stdout, stderr } = await run(['node', '--input-type=module', '-e', source], 15, ctx.abortSignal, true,
-      name => send(name, input, 18_000, ctx.abortSignal));
-    const detail = stderr.trim().slice(0, 1000) || 'no error output';
-    // GNU timeout exits 127 when it cannot find the program.
-    if (exitCode === 127 && /\bnode\b/.test(detail)) throw new Error(`The project image cannot run node: ${detail}. Install Node.js in the image.`);
-    if (exitCode !== 0) throw new Error(`Project file operation failed with exit code ${exitCode}: ${detail}`);
-    let result;
-    try { result = JSON.parse(stdout); }
-    catch { throw new Error(`The project file worker returned no result: ${detail}`); }
-    if (typeof result.error === 'string') throw result.code === 'not_found' ? new FileError('not_found', result.error) : new Error(result.error);
-    return result;
-  }
-  function projectPath(path: string) {
-    if (!path.trim() || path.includes('\0')) throw new Error('Supply a project file path.');
-    if (Buffer.byteLength(path) > 4096) throw new Error('Use a project path up to 4 KiB.');
-    return posix.relative(workspace, posix.resolve(workspace, path));
-  }
   const coding = projectCoding({
     exclusive,
-    async read(path, ctx) {
-      const { data, size, mtimeMs } = await worker({ path: projectPath(path) }, ctx);
-      return { data: Buffer.from(data, 'base64'), size, mtimeMs };
-    },
-    async write(path, text, ctx) {
-      const content = Buffer.from(text);
-      if (content.length > fileLimit) throw new Error('The file exceeds the 512 KiB write limit. Use bash for larger files.');
-      await worker({ path: projectPath(path), content: content.toString('base64') }, ctx);
+    async file(path, ctx, content) {
+      if (!path.trim() || path.includes('\0')) throw new Error('Supply a project file path.');
+      if (Buffer.byteLength(path) > 4096) throw new Error('Use a project path up to 4 KiB.');
+      const input = JSON.stringify({ path: posix.relative(workspace, posix.resolve(workspace, path)), content });
+      const result = await run(['node', '--input-type=module', '-e', source], 15, ctx.abortSignal, true,
+        name => send(name, input, 18_000, ctx.abortSignal));
+      if (result.exitCode === 0) return result;
+      const detail = result.stderr.trim().slice(0, 1000) || 'no error output';
+      // GNU timeout exits 127 when it cannot find the program.
+      if (result.exitCode === 127 && /\bnode\b/.test(detail)) throw new Error(`The project image cannot run node: ${detail}. Install Node.js in the image.`);
+      throw new Error(`Project file operation failed with exit code ${result.exitCode}: ${detail}`);
     }
   });
   return { shell, coding, scope };

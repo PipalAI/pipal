@@ -11,8 +11,7 @@ type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
 type Workspace = {
   root?(ctx: Context): string;
   exclusive<T>(ctx: Context, operation: () => Promise<T>): Promise<T>;
-  read(path: string, ctx: Context): Promise<ProjectFile>;
-  write(path: string, content: string, ctx: Context): Promise<void>;
+  file(path: string, ctx: Context, content?: string): Promise<{ stdout: string; stderr: string }>;
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -31,7 +30,19 @@ export const projectFileTools: readonly ToolRegistration[] = [
   { ...createWriteTool(), replay: 'unsafe' }
 ];
 
-export function projectCoding({ exclusive, read, write, root }: Workspace) {
+export function projectCoding({ exclusive, file, root }: Workspace) {
+  async function request(path: string, ctx: Context, content?: string) {
+    const { stdout, stderr } = await file(path, ctx, content);
+    let result;
+    try { result = JSON.parse(stdout); }
+    catch { throw new Error(`The project file worker returned no result: ${stderr.trim().slice(0, 1000) || 'no error output'}`); }
+    if (typeof result.error === 'string') throw result.code === 'not_found' ? new FileError('not_found', result.error) : new Error(result.error);
+    return result;
+  }
+  async function read(path: string, ctx: Context): Promise<ProjectFile> {
+    const { data, size, mtimeMs } = await request(path, ctx);
+    return { data: Buffer.from(data, 'base64'), size, mtimeMs };
+  }
   function wrap(tool: ToolRegistration): ToolRegistration {
     return {
       ...tool,
@@ -80,8 +91,9 @@ export function projectCoding({ exclusive, read, write, root }: Workspace) {
             },
             async writeFile(path, content, ctx) {
               if (typeof content !== 'string') return err(new FileError('invalid', 'Use UTF-8 text.'));
+              if (Buffer.byteLength(content) > 512 * 1024) throw new Error('The file exceeds the 512 KiB write limit. Use bash for larger files.');
               files.delete(path);
-              await write(path, content, ctx);
+              await request(path, ctx, Buffer.from(content).toString('base64'));
               return ok(undefined);
             }
           } satisfies Partial<ExecutionEnv>;

@@ -79,11 +79,16 @@ it.skipIf(!configFile)('reads and writes the same checkout and reaches a detache
     await call('write', { path: file, content: token });
     // Exercise the projects_root setup in our own temporary directory, including occupied names.
     await call('bash', { command: `mkdir ${token}/Existing && touch ${token}/taken && ln -s .. ${token}/link` });
-    const tools = await createDevelopmentTools({ ...cfg.developmentWorkspace!, projects: undefined, projects_root: join(directory, token) });
+    const projects_root = join(directory, token);
+    const tools = await createDevelopmentTools({ ...cfg.developmentWorkspace!, projects: undefined, projects_root });
     expect(tools.projects.map(p => p.id)).toEqual(['Existing']);
     for (const name of ['taken', 'link']) await expect(tools.openProject(name)).rejects.toMatchObject({ status: 409 });
     await tools.openProject('Nested App');
     expect(tools.projects.map(p => p.id)).toEqual(['Existing', 'Nested App']);
+    const aliased = await createDevelopmentTools({ ...cfg.developmentWorkspace!, projects_root,
+      projects: { Existing: join(projects_root, 'Nested App') } });
+    expect(aliased.projects.map(p => [p.id, p.directory])).toEqual([['Existing', join(projects_root, 'Nested App')]]);
+    await expect(aliased.openProject('Nested App')).rejects.toThrow('already available as “Existing”');
     // Docker picks an unused loopback port. The service serves the exact file written above.
     await call('bash', { command: `docker run -d --name ${token} -p 127.0.0.1::8080 -v "$PWD/${token}:/www:ro" busybox:1.37 httpd -f -p 8080 -h /www`, timeout: 120 });
     await runtime!.close();

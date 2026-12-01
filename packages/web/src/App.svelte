@@ -19,9 +19,8 @@
   import { readDisabledExtensions } from './lib/extension-preferences';
   import { isUiCommandAvailable, type UiContext } from './lib/ui-extensions';
   import WorkspaceApproval from './lib/WorkspaceApproval.svelte';
-  import DelegateApprovals from './lib/DelegateApprovals.svelte';
   import WebArtifact from './lib/WebArtifact.svelte';
-  import { workspaceLabel, workspaceSettingsKey, preferredProject, rememberProject, projectAccess } from './lib/workspace-choice';
+  import { locationOptions, workspaceLabel, workspaceSettingsKey, preferredProject, rememberProject, projectAccess } from './lib/workspace-choice';
   import RuntimePicker from './lib/RuntimePicker.svelte';
   import Icon from './lib/Icon.svelte';
   import Markdown from './lib/Markdown.svelte';
@@ -87,6 +86,7 @@
   let { profile, model, thinkingLevel, yolo, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
   let activeProfile = $derived(profiles.find(item => item.id === profile));
   let activeProjects = $derived(projectAccess(activeProfile, workspaceChoice));
+  let locations = $derived(selected ? [] : locationOptions(activeProfile?.locations, workspaceChoice));
   let unavailableReason = $derived.by(() => {
     if (!workspaceChoice || workspaceChoice === 'none') return '';
     // The stream verifies the pinned identity even when an open tab has an older profile list.
@@ -544,11 +544,12 @@
     // A named draft or create attempt from before workspace selection always used SSH.
     return saved.location ?? (managedWorkspaces && saved.project ? 'ssh' : undefined);
   }
-  function selectDraftProfile(id: string) {
+  function selectDraftProfile(id: string, saved?: DraftSettings) {
     const available = profiles.find(item => item.id === id);
     const model = available?.model ?? '';
-    const location = draftLocation(available);
-    draftSettings = { profile: id, model, location, project: preferredProject(available, location), thinkingLevel: compatibleLevel(model, available?.thinkingLevel) };
+    const settings: DraftSettings = saved ?? { profile: id, model, thinkingLevel: compatibleLevel(model, available?.thinkingLevel) };
+    const location = restoredLocation(settings) ?? draftLocation(available);
+    draftSettings = { ...settings, location, project: settings.project ?? preferredProject(available, location) };
   }
   function changeLocation(location: WorkspaceChoice) {
     if (selected || location === workspaceChoice) return;
@@ -563,11 +564,7 @@
     reset(); archived = false; error = '';
     chatSearch = '';
     const saved = drafts.get('')?.settings;
-    if (saved) {
-      const available = profiles.find(item => item.id === saved.profile);
-      const location = restoredLocation(saved) ?? draftLocation(available);
-      draftSettings = { ...saved, location, project: saved.project ?? preferredProject(available, location) };
-    } else selectDraftProfile(profiles[0]?.id ?? '');
+    selectDraftProfile(saved?.profile ?? profiles[0]?.id ?? '', saved);
     if (refresh && managedWorkspaces) void refreshProfiles(epoch, true);
     try { sessionStorage.removeItem('pipal.current'); } catch { /* Storage is optional. */ }
   }
@@ -881,7 +878,11 @@
         <DelegateTranscript id={child.conversationId} {name} {live} {result} failed={status === 'failed'} unauthorized={report}/>
       {/key}
     {:else if waiting}
-      <DelegateApprovals delegation={child} unauthorized={report}/>
+      <div class="delegate-approvals">
+        {#each child.approvals ?? [] as { name, approval } (approval.taskId)}
+          <WorkspaceApproval id={child.conversationId} {name} {approval} unauthorized={report}/>
+        {/each}
+      </div>
     {/if}
   </div>
   {#each child.artifacts ?? [] as artifact (artifact.id)}<WebArtifact {artifact}/>{/each}
@@ -1040,8 +1041,8 @@
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
         {#if unavailableReason && workspaceChoice}
           <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
-            {#if selected}This chat needs its original workspace. <button type="button" onclick={() => panel = 'workspace-settings'}>Open workspace settings</button>
-            {:else}Choose an available location in Runtime or <button type="button" onclick={() => panel = 'workspace-settings'}>review workspace settings</button>.{/if}
+            {#if selected}This chat needs its original workspace.{:else if locations.length}Choose an available location in Runtime.{/if}
+            <button type="button" onclick={() => panel = 'workspace-settings'}>{selected ? 'Open' : 'Review'} workspace settings</button>
           </p>
         {/if}
         {#if invalidProject}<p role="status" class="error">Choose a valid project name in runtime settings.</p>{/if}
@@ -1060,7 +1061,7 @@
             onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
             commands={slashCommands} {send} {busy} archived={!!current?.archived}>
             <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
-              location={workspaceChoice === 'none' && !activeProfile?.locations ? undefined : workspaceChoice} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
+              location={workspaceChoice === 'none' && !activeProfile?.locations ? undefined : workspaceChoice} {locations} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
               usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}

@@ -139,7 +139,7 @@ export function summary(id: ConversationId, meta: Metadata, agent: AgentState, w
 
 export function snapshot(
   meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
-  approval: (tool: ToolSlot) => WorkspaceApprovalRequest | undefined = () => undefined, requests?: SpecialistRequests,
+  approvals: ReadonlyMap<ToolSlot, WorkspaceApprovalRequest>, requests: SpecialistRequests,
   transcript = messages(view.entries)
 ): ConversationSnapshot {
   const live: LiveState = view.docs['pi.live'] ?? {};
@@ -160,7 +160,7 @@ export function snapshot(
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
     liveTools: (live.tools ?? []).map(tool => {
-      const request = approval(tool);
+      const request = approvals.get(tool);
       return {
         callId: tool.callId, name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
         ...delegateDetails(tool.name, tool.details, requests), ...(request && { approval: request })

@@ -392,26 +392,22 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   }
   // A call parked under a previous workspace, or for a profile that lost the tool, is stale. It can still
   // be decided: deny ends it, and approve makes it ask again or fail.
-  async function approvalRequest(meta: Metadata, slot: ToolSlot): Promise<WorkspaceApprovalRequest | undefined> {
-    const request = slot.status === 'sleeping' && slot.taskId !== undefined ? approvalDetails(slot.details) : undefined;
-    if (!request) return;
-    // A call parked by an earlier build names its park only in the key it sleeps on.
-    let park = request.park;
-    if (park === undefined) {
-      const task = (await harness.getTask(slot.taskId!, context))?.state;
-      const key = task?.status === 'sleeping' ? task.signals?.find(item => item.signal === WorkspaceDecision.name)?.key : undefined;
-      park = key === undefined ? undefined : decisionPark(key, request.workspaceScope);
-      if (park === undefined) return;
-    }
-    const current = request.workspaceScope === projectScope(meta) && workspaceToolGranted(profilesById.get(meta.profile), slot.name);
-    return { taskId: String(slot.taskId), park, ...visibleArguments(request.arguments), ...(!current && { stale: true as const }) };
-  }
-  /** The workspace requests of a chat's live tool slots. */
   async function approvalRequests(meta: Metadata, slots: readonly ToolSlot[] = []) {
     const requests = new Map<ToolSlot, WorkspaceApprovalRequest>();
     for (const slot of slots) {
-      const request = await approvalRequest(meta, slot);
-      if (request) requests.set(slot, request);
+      if (slot.status !== 'sleeping' || slot.taskId === undefined) continue;
+      const request = approvalDetails(slot.details);
+      if (!request) continue;
+      let park = request.park;
+      if (park === undefined) {
+        // Older records name their park only in the key the task sleeps on.
+        const task = (await harness.getTask(slot.taskId, context))?.state;
+        const key = task?.status === 'sleeping' ? task.signals?.find(item => item.signal === WorkspaceDecision.name)?.key : undefined;
+        park = key === undefined ? undefined : decisionPark(key, request.workspaceScope);
+        if (park === undefined) continue;
+      }
+      const current = request.workspaceScope === projectScope(meta) && workspaceToolGranted(profilesById.get(meta.profile), slot.name);
+      requests.set(slot, { taskId: String(slot.taskId), park, ...visibleArguments(request.arguments), ...(!current && { stale: true as const }) });
     }
     return requests;
   }
@@ -465,16 +461,13 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     if (meta.worker?.status === 'running') children.push(meta.worker.child);
     return children;
   }
-  async function specialistRequests(view: ConversationView, meta: Metadata) {
+  async function specialistRequests(children: ConversationId[]) {
     const requests = new Map<ConversationId, { name: string; approval: WorkspaceApprovalRequest }[]>();
-    for (const child of sleepingDelegations(view, meta)) {
+    for (const child of children) {
       const [chat, live] = await Promise.all([harness.snapshot(Chat, child, context), harness.snapshot(LiveDoc, child, context)]);
-      const approvals = chat ? await approvalRequests(chat, live?.tools) : new Map();
-      const waiting = (live?.tools ?? []).flatMap(slot => {
-        const approval = approvals.get(slot);
-        return approval ? [{ name: slot.name, approval }] : [];
-      });
-      if (waiting.length) requests.set(child, waiting);
+      if (!chat) continue;
+      const approvals = await approvalRequests(chat, live?.tools);
+      if (approvals.size) requests.set(child, Array.from(approvals, ([{ name }, approval]) => ({ name, approval })));
     }
     return requests;
   }
@@ -493,7 +486,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
-    }, workspaceStatus(meta), slot => approvals.get(slot), requests ?? await specialistRequests(view, meta), transcript);
+    }, workspaceStatus(meta), approvals, requests ?? await specialistRequests(sleepingDelegations(view, meta)), transcript);
   }
   const locationListeners = new Set<() => void>();
   function notifyLocations() {
@@ -527,7 +520,8 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
           const send = changedHere;
           changedHere = false;
           const current = view.value;
-          const children = sleepingDelegations(current, meta.value);
+          const metadata = meta.value;
+          const children = sleepingDelegations(current, metadata);
           for (const [child, watch] of specialists) {
             if (!children.includes(child)) { specialists.delete(child); await watch.stop(); }
           }
@@ -544,7 +538,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
               });
             }
           }
-          const requests = await specialistRequests(current, meta.value);
+          const requests = await specialistRequests(children);
           const key = JSON.stringify([...requests]);
           if (send || key !== shown) {
             shown = key;
@@ -553,7 +547,7 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
               previousEntries = current.entries;
               transcript = messages(current.entries);
             }
-            yield await readSnapshot(conv, meta.value, current, requests, transcript);
+            yield await readSnapshot(conv, metadata, current, requests, transcript);
           }
           await next.promise;
           next = Promise.withResolvers<void>();

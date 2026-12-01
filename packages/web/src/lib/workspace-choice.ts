@@ -6,6 +6,17 @@ export function workspaceLabel(location: WorkspaceChoice) {
   return location === 'none' ? 'No workspace' : workspaceLocationLabels[location];
 }
 
+export function locationOptions(locations: ProfileInfo['locations'] = [], current?: WorkspaceChoice) {
+  const hasAlternative = locations.length ? locations.some(item => !item.unavailable && item.id !== current) : current !== 'none';
+  if (!current || !hasAlternative) return [];
+  const options: { id: WorkspaceChoice; name: string; disabled?: boolean }[] = locations.map(({ id, unavailable }) => ({
+    id, name: workspaceLabel(id) + (unavailable ? ' (unavailable)' : ''), disabled: unavailable
+  }));
+  if (!options.length || current === 'none') options.push({ id: 'none', name: workspaceLabel('none') });
+  if (!options.some(option => option.id === current)) options.unshift({ id: current, name: workspaceLabel(current) + ' (disabled)', disabled: true });
+  return options;
+}
+
 export function projectAccess(profile: ProfileInfo | undefined, location?: WorkspaceChoice) {
   if (profile?.locations) return profile.locations.find(item => item.id === location);
   return location ? undefined : profile;

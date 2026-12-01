@@ -113,7 +113,7 @@ For projects that download dependencies or run services between tool calls, choo
    projects_root = "/home/pipal-dev/projects"
    ```
 
-4. Restart Pipal to load the SSH configuration and open **Settings → Workspace**. Enable **SSH machine** if needed and save. In a new Developer chat, open Runtime and select the SSH location. Keep `pipal-scratch`, type a project name, or select an existing project. The first send opens the folder on the remote account. Ask for `pwd` and `docker info` to verify the destination and its engine. After a connection failure, restore connectivity and use **Retry connection** in Settings to reconnect existing chats to their original projects.
+4. Restart Pipal to load the SSH configuration and open **Settings → Workspace**. Enable **SSH machine** and save. If SSH is your only enabled location, a new Developer chat uses it automatically. With multiple locations enabled, you can choose SSH in **Runtime** before sending. Keep `pipal-scratch`, type a project name, or select an existing project. The first send opens the folder on the remote account. Ask for `pwd` and `docker info` to verify the destination and its engine. After a connection failure, restore connectivity and use **Retry connection** in Settings to reconnect existing chats to their original projects.
 
 Pipal lists direct project directories under `projects_root`. A name can contain up to 64 letters, numbers, internal spaces, hyphens or underscores and must start with a letter or number. Existing `[extensions.development_workspace.projects]` entries still map their names to their original directories. With only those entries configured, Pipal creates user-named directories under `.pipal-projects` inside the first configured directory.
 

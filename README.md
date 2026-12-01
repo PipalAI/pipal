@@ -112,7 +112,9 @@ To enable web search, add `"pipal.web-search"` to `extensions.enabled`, restart,
 
 ### Project access
 
-Open **Settings → Workspace**, enable **This machine** or a configured **SSH machine**, and save. The first enabled location becomes the default for new chats. On this machine, Bash runs as the Pipal service user and has that account’s access to files, including chats and the saved model login. Local projects live under `<storage.data_dir>/projects/`. SSH puts the files, dependency downloads and services on the configured development account. Settings shows the exact account and directory. [Compare the two locations](docs/development-workspace-comparison.md)
+To work locally, open **Settings → Workspace**, check **This machine**, and save. New Developer chats can then use projects under `<storage.data_dir>/projects/`. Commands run as the Pipal service user and can read that account’s files, including chats and the saved model login.
+
+To build under another account or on another machine, open **Advanced** in the Workspace tab for SSH setup instructions. A configured **SSH machine** appears alongside **This machine**. If you enable both, choose a default for new chats and switch locations in **Runtime** before your first message. [Compare the two locations](docs/development-workspace-comparison.md)
 
 In a new Developer chat, **Runtime** shows the location and suggests `pipal-scratch`. Select an existing project or enter your own name before sending. That chat and its workers keep their location and project when the default changes. File edits and shell commands ask for approval unless you select **YOLO in this chat**. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
 

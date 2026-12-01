@@ -409,24 +409,22 @@ test('suggests scratch and lets a user name a project before sending the first m
     await signIn(page, url, token);
     const settings = page.getByRole('button', { name: /^Runtime settings/ });
     const close = page.getByRole('button', { name: 'Close runtime settings' });
-    const name = page.getByRole('textbox', { name: 'Project name', exact: true });
     const project = page.getByRole('combobox', { name: 'Project', exact: true });
     const message = page.getByRole('textbox', { name: 'Message', exact: true });
     await settings.click();
     await expect(project).toHaveValue('pipal-scratch');
-    await expect(name).toHaveValue('pipal-scratch');
-    await name.fill('Discourse Dev');
+    await project.fill('Discourse Dev');
     await close.click();
     await page.reload();
     await settings.click();
-    await expect(name).toHaveValue('Discourse Dev');
-    await name.fill('../outside');
-    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    await expect(project).toHaveValue('Discourse Dev');
+    await project.fill('../outside');
+    await expect(project).toHaveAttribute('aria-invalid', 'true');
     await close.click();
     await message.fill('Use my project');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     await settings.click();
-    await name.fill('Discourse Dev');
+    await project.fill('Discourse Dev');
     expect(projects.map(p => p.id)).toEqual(['source']);
     await close.click();
     await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -435,17 +433,13 @@ test('suggests scratch and lets a user name a project before sending the first m
     await settings.click();
     await expect(project).toHaveValue('Discourse Dev');
     await expect(project).toBeDisabled();
-    await expect(name).toHaveCount(0);
     await close.click();
     await send(page, '/new');
     await page.reload();
     await settings.click();
     await expect(project).toHaveValue('Discourse Dev');
-    await project.selectOption('source');
+    await project.fill('source');
     await expect(project).toHaveValue('source');
-    await project.selectOption({ label: 'New project…' });
-    await expect(name).toBeFocused();
-    await expect(name).toHaveValue('pipal-scratch');
     expect(projects.map(p => p.id)).toEqual(['source', 'Discourse Dev']);
   });
 });
@@ -460,16 +454,15 @@ test('offers scratch directly alongside a remembered project before its director
     const settings = page.getByRole('button', { name: /^Runtime settings/ });
     const close = page.getByRole('button', { name: 'Close runtime settings' });
     const project = page.getByRole('combobox', { name: 'Project', exact: true });
+    const suggestions = page.getByRole('dialog', { name: 'Runtime settings' }).locator('datalist option');
     await settings.click();
-    await project.selectOption('source');
+    await project.fill('source');
     await close.click();
     await page.reload();
     await settings.click();
     await expect(project).toHaveValue('source');
-    await expect(project.getByRole('option')).toHaveText(['pipal-scratch', 'source', 'New project…']);
-    await project.selectOption('pipal-scratch');
-    await expect(project).toHaveValue('pipal-scratch');
-    await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('pipal-scratch');
+    await expect(suggestions).toHaveText(['pipal-scratch', 'source']);
+    await project.fill('pipal-scratch');
     expect(projects.map(p => p.id)).toEqual(['source']);
     await close.click();
     await send(page, 'Use the scratch project');
@@ -479,8 +472,7 @@ test('offers scratch directly alongside a remembered project before its director
     await page.reload();
     await settings.click();
     await expect(project).toHaveValue('pipal-scratch');
-    await expect(project.getByRole('option')).toHaveText(['pipal-scratch', 'source', 'New project…']);
-    await expect(page.getByLabel('Project name', { exact: true })).toHaveCount(0);
+    await expect(suggestions).toHaveText(['pipal-scratch', 'source']);
     expect(projects.map(p => p.id)).toEqual(['source', 'pipal-scratch']);
   });
 });
@@ -518,6 +510,8 @@ test('keeps the Workspace tab available when an older server returns 404 and rec
       status: 404, json: { error: 'Unknown endpoint.' }
     }), { times: 1 });
     await send(page, '/settings');
+    await expect(page.getByRole('tab', { name: 'Account', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Developer workspace', { exact: true })).toHaveCount(0);
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const panel = page.getByRole('tabpanel', { name: 'Workspace' });
     await expect(panel.getByRole('alert')).toContainText('Update or restart the Pipal server');
@@ -557,7 +551,8 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await page.getByRole('button', { name: 'Close settings' }).click();
     await expect(chip).toContainText('This machine · pipal-scratch');
     await chip.click();
-    await page.getByLabel('Project name', { exact: true }).fill('Discourse');
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toHaveValue('local');
+    await page.getByRole('combobox', { name: 'Project', exact: true }).fill('Discourse');
     await page.getByRole('button', { name: 'Close runtime settings' }).click();
     await send(page, 'Use my local checkout');
     await expect(page).toHaveURL(/chats\/\d+/);
@@ -573,14 +568,15 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await send(page, '/settings');
     await workspaceTab.click();
     await local.uncheck();
-    await expect(preferences).toContainText('Default for new chatsSSH machine');
+    await expect(ssh).toBeChecked();
+    await expect(preferences.getByLabel('Default for new chats')).toHaveCount(0);
     await save.click();
     await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');
     await page.getByRole('button', { name: 'Close settings' }).click();
     await expect(page).toHaveURL(pinnedUrl);
     await expect(page.getByText(/This chat needs its original workspace/)).toBeVisible();
     await chip.click();
-    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toBeDisabled();
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toHaveCount(0);
     await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: 'Close runtime settings' }).click();
 
@@ -589,7 +585,7 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await expect(text).toHaveValue('Use the same checkout');
     await destination.click();
     await draft.getByRole('combobox', { name: 'Location', exact: true }).selectOption('ssh');
-    await expect(draft.getByLabel('Project name', { exact: true })).toHaveValue('pipal-scratch');
+    await expect(draft.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('pipal-scratch');
     await expect(draft.getByLabel('Workspace approvals')).toHaveValue('ask');
     await draft.getByRole('button', { name: 'Close runtime settings' }).click();
     const creation = draft.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
@@ -612,9 +608,19 @@ test('pins the displayed location and project and keeps stale drafts on their or
 test('an open chat sees its pinned workspace recover after a change outside the browser', async ({ page }) => {
   const options = locationFixture();
   const locations = options.workspaceApproval.locations;
-  await locations.save({ revision: 0, enabled: ['local'], defaultLocation: 'local' });
   await withBrowserHost(options, async ({ url, token }) => {
     await signIn(page, url, token);
+    await send(page, '/settings');
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'This machine', exact: true }).check();
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByText('Workspace settings saved.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    const runtime = page.getByRole('button', { name: /^Runtime settings/ });
+    await expect(runtime).toContainText('This machine · pipal-scratch');
+    await runtime.click();
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
     await send(page, 'Use this checkout');
     await expect(page).toHaveURL(/chats\/\d+$/);
     const warning = page.getByText(/This chat needs its original workspace/);
@@ -657,20 +663,26 @@ test('a competing settings save restores the winning selection and lets the owne
   });
 });
 
-test('shows SSH setup guidance and explicitly creates chats with the workspace off', async ({ page }) => {
+test('keeps SSH setup under Advanced and explicitly creates chats with the workspace off', async ({ page }) => {
   const options = locationFixture();
-  const ssh = options.workspaceApproval.locations.settings().locations.find(row => row.id === 'ssh')!;
-  ssh.setup = 'Configure a pinned host key on the server and restart Pipal.';
+  const settings = options.workspaceApproval.locations.settings();
+  const setup = 'Configure a pinned host key on the server and restart Pipal.';
+  settings.locations = settings.locations.map(row => row.id === 'ssh' ? { id: 'ssh', setup } : row);
   await withBrowserHost(options, async ({ url, token }) => {
     await signIn(page, url, token);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const preferences = page.getByRole('region', { name: 'Developer workspace' });
-    await expect(preferences.getByLabel('SSH machine', { exact: true })).toBeDisabled();
-    await preferences.getByText('Set up SSH', { exact: true }).click();
-    await expect(preferences.getByText(ssh.setup!)).toBeVisible();
-    await expect(preferences.getByText('Off', { exact: true })).toBeVisible();
+    await expect(preferences.getByRole('checkbox')).toHaveCount(1);
+    await expect(preferences.getByRole('checkbox', { name: 'This machine' })).not.toBeChecked();
+    await expect(preferences.getByLabel('Default for new chats')).toHaveCount(0);
+    await expect(preferences.getByText(setup)).toBeHidden();
+    await preferences.getByText('Advanced', { exact: true }).click();
+    await expect(preferences.getByText(setup)).toBeVisible();
     await page.getByRole('button', { name: 'Close settings' }).click();
+    await page.getByRole('button', { name: /^Runtime settings/ }).click();
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
     const creation = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
     await send(page, 'Chat without a workspace');
     expect((await creation).postDataJSON()).toMatchObject({ location: 'none' });
@@ -702,7 +714,8 @@ test('retries an unavailable SSH workspace and retains the saved default after a
     await preferences.getByRole('button', { name: 'Save changes' }).click();
     await expect(preferences.getByRole('alert')).toHaveText('The local projects folder is read-only.');
     await expect(local).not.toBeChecked();
-    await expect(preferences).toContainText('Default for new chatsSSH machine');
+    await expect(preferences.getByLabel('SSH machine', { exact: true })).toBeChecked();
+    await expect(preferences.getByLabel('Default for new chats')).toHaveCount(0);
     await page.getByRole('button', { name: 'Close settings' }).click();
     await expect(page.getByRole('button', { name: /^Runtime settings/ })).toContainText('SSH machine · pipal-scratch');
     await expect(message).toHaveValue('Keep this on the build machine');

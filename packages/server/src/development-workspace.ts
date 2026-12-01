@@ -1,11 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
+import { locks } from 'node:worker_threads';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { FileError } from '@earendil-works/pi-durable/env';
 import { bashDefinition } from './project-tool-definitions.ts';
 import { developmentProject, RuntimeError, withWorkspaceToolTime } from '@pipal/core';
 import { developmentProjectName } from '@pipal/core/contracts';
@@ -130,8 +130,10 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
     const scope = createHash('sha256').update(JSON.stringify([local ? 'local' : 'ssh', config.host, config.user, project.id, project.identity])).digest('hex');
     return { ...project, scope };
   }
-  const configured = Object.entries(config.projects ?? {});
-  const bindings = await Promise.all(configured.map(async ([id, directory]) =>
+  const configured = new Map(Object.entries(config.projects ?? {}));
+  const aliasByDirectory = new Map<string, string>();
+  for (const [id, directory] of configured) aliasByDirectory.set(directory, id);
+  const bindings = await Promise.all(Array.from(configured, async ([id, directory]) =>
     scoped({ id, directory, identity: await inspect(directory) })
   ));
   const directory = config.projects_root ?? bindings[0]?.directory;
@@ -144,17 +146,16 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
   if (listed.code) throw new Error(`Cannot list development projects: ${listed.stderr.trim()}`);
   const discovered: RemoteProject[] = JSON.parse(listed.stdout);
   for (const project of discovered.sort((a, b) => a.id.localeCompare(b.id))) {
-    if (!bindings.some(item => item.id === project.id || item.directory === project.directory)) bindings.push(scoped(project));
+    if (!configured.has(project.id) && !aliasByDirectory.has(project.directory)) bindings.push(scoped(project));
   }
   async function openProject(name: string) {
     if (!developmentProjectName.test(name)) throw new RuntimeError(400, 'Choose a valid project name.');
     let project: RemoteProject;
-    const directory = configured.find(([id]) => id === name)?.[1];
+    const directory = configured.get(name);
     if (directory) {
       project = { id: name, directory, identity: await inspect(directory) };
     } else {
-      const target = posix.join(parent, name);
-      const alias = configured.find(([, path]) => path === target)?.[0];
+      const alias = aliasByDirectory.get(posix.join(parent, name));
       if (alias) throw new RuntimeError(409, `This directory is already available as “${alias}”.`);
       const result = await invoke({ ...catalog, operation: 'openProject', name });
       if (result.code) throw new RuntimeError(503, `Cannot open the development project: ${result.stderr.trim()}`);
@@ -187,35 +188,20 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
         message: `Project command exited with code ${result.code}.` }] };
     }
   })] });
-  async function file(path: string, ctx: Context, content?: string) {
-    const { directory, identity } = binding(ctx);
-    const result = await invoke({ directory, identity, worker: fileWorker, operation: 'file', timeout: 20,
-      file: { path: posix.relative(directory, posix.resolve(directory, path)), content } }, ctx.abortSignal);
-    if (result.code) throw new Error(result.stderr.trim() || 'Development file operation failed.');
-    const value = JSON.parse(result.stdout);
-    if (value.error) throw value.code === 'not_found' ? new FileError('not_found', value.error) : new Error(value.error);
-    return value;
-  }
   // Keep Pi read-modify-write edits ordered within each project. A foreground build
   // can run concurrently with a log or health check from another chat.
-  const queues = new Map<string, Promise<unknown>>();
+  const fileLock = randomUUID();
   const coding = projectCoding({
     root: ctx => binding(ctx).directory,
-    async exclusive(ctx, operation) {
-      const key = binding(ctx).scope;
-      const prior = queues.get(key) ?? Promise.resolve();
-      const next = prior.catch(() => {}).then(() => { ctx.abortSignal?.throwIfAborted(); return operation(); });
-      queues.set(key, next);
-      try { return await next; } finally { if (queues.get(key) === next) queues.delete(key); }
+    exclusive(ctx, operation) {
+      return locks.request(fileLock + ':' + binding(ctx).scope, { signal: ctx.abortSignal }, operation);
     },
-    async read(path, ctx) {
-      const { data, size, mtimeMs } = await file(path, ctx);
-      return { data: Buffer.from(data, 'base64'), size, mtimeMs };
-    },
-    async write(path, text, ctx) {
-      const data = Buffer.from(text);
-      if (data.length > 512 * 1024) throw new Error('The file exceeds the 512 KiB write limit.');
-      await file(path, ctx, data.toString('base64'));
+    async file(path, ctx, content) {
+      const { directory, identity } = binding(ctx);
+      const result = await invoke({ directory, identity, worker: fileWorker, operation: 'file', timeout: 20,
+        file: { path: posix.relative(directory, posix.resolve(directory, path)), content } }, ctx.abortSignal);
+      if (result.code) throw new Error(result.stderr.trim() || 'Development file operation failed.');
+      return result;
     }
   });
   return { shell, coding, scope: 'development', projects: bindings, openProject };

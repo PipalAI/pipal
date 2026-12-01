@@ -31,6 +31,7 @@
   let dialog: HTMLDialogElement;
   const compact = new MediaQuery('(max-width: 760px)');
   let active = $derived(initialSection);
+  let visitedWorkspace = $state(false);
   let signingOut = $state(false);
   let signOutError = $state('');
   let extensionError = $state('');
@@ -43,6 +44,7 @@
 
   function select(section: Section) {
     active = section;
+    if (section === 'Workspace') visitedWorkspace = true;
     dialog.querySelector<HTMLButtonElement>('#settings-tab-' + section)?.focus();
   }
 
@@ -108,9 +110,7 @@
             <button disabled={busy || signingOut} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
           </div>
           {#if signOutError}<p class="error" role="alert">{signOutError}</p>{/if}
-        {:else if section === 'Workspace'}
-          <DeveloperWorkspace disabled={signingOut} {unauthorized} changed={workspaceChanged}/>
-        {:else}
+        {:else if section === 'Extensions'}
           <section class="extensions" aria-labelledby="extensions-title">
             <h3 id="extensions-title">Browser extensions</h3>
             <p>Changes apply in this browser when you reload the workspace.</p>
@@ -133,6 +133,8 @@
             {/if}
             {#if extensionError}<p class="error" role="alert">{extensionError}</p>{/if}
           </section>
+        {:else if visitedWorkspace}
+          <DeveloperWorkspace disabled={signingOut} {unauthorized} changed={workspaceChanged}/>
         {/if}
       </div>
     {/each}

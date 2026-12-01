@@ -34,7 +34,7 @@ I would choose SSH for an unfamiliar build that should have no access to the cha
 A fresh installation starts with local and SSH execution off. The first location the owner enables becomes the default. A default picker appears when there is more than one choice.
 
 ```text
-Allowed locations
+Run project tools on
 [x] This machine     pipal@app-server
 [x] SSH machine      pipal-dev@build-box
 
@@ -43,7 +43,7 @@ Default for new chats    [ This machine ▾ ]
 ```
 
 - **This machine** shows the actual hostname, OS user and projects folder. The panel explains the consequence before enabling it. For the account in the example, it says “Commands run as pipal and can read this account’s files, including chats and the saved model login.”
-- **SSH machine** shows the configured login and remote projects folder. If a connection still needs configuring, open **Set up SSH**. Enabling it checks the connection, pinned host key and folder before saving. An unsuccessful check keeps the previous selection and shows the reason.
+- For first-time SSH setup, expand **Advanced**. Once configured, **SSH machine** appears in the main list with its login and remote projects folder. Enabling it checks the connection, pinned host key and folder before saving. An unsuccessful check keeps the previous selection and shows the reason.
 - **Existing installations** keep their explicitly configured SSH or offline Docker workspace. The offline workspace keeps its own label. Upgrading alone never grants local shell access.
 
 ### Starting a chat
@@ -60,4 +60,4 @@ The first message pins the chat to the location and project shown in the compose
 | Disable a location | Block new tool calls there, cancel pending approvals and request cancellation of active calls. Chat history stays readable. The UI explains which location a chat needs. Detached Docker services keep running until explicitly stopped. |
 | Lose the SSH connection | Mark that location unavailable and keep the chat bound to it. Let the owner retry on the same destination when it returns. Running work locally requires an explicit choice in a new chat. |
 
-When disabling the current default, Settings shows the replacement or **Off** before the owner saves. With every location off, chats can continue and workspace tools are unavailable. Re-enabling a location lets a chat use its original project again once its identity is verified. Interrupted commands require a fresh request.
+With one location checked, new chats use it automatically. Unchecking every location turns workspace tools off. Re-enabling a location lets a chat use its original project again once its identity is verified. Interrupted commands require a fresh request.

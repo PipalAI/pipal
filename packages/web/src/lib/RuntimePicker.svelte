@@ -1,13 +1,16 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import { projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
   import type { ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
 
   type Choice = { id: string; name: string; disabled?: boolean };
+  const approvalOptions = [
+    { id: 'ask', name: 'Ask before edits and commands' },
+    { id: 'yolo', name: 'YOLO in this chat' }
+  ];
   let {
-    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
+    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
   }: {
     profiles: ProfileInfo[];
     models: ModelInfo[];
@@ -17,6 +20,7 @@
     disabled: boolean;
     usingChatGPTPlan: boolean;
     location?: WorkspaceChoice;
+    locations: Choice[];
     workspaceUnavailable: boolean;
     onlocation: (id: WorkspaceChoice) => void;
     project?: string;
@@ -36,41 +40,16 @@
   }
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
-  let nameInput = $state<HTMLInputElement>();
-  let editingFor = $state('');
   let activeProfile = $derived(profiles.find(item => item.id === profile));
   let access = $derived(projectAccess(activeProfile, location));
-  let projects = $derived(access?.projects ?? []);
   let canName = $derived(!projectLocked && !!access?.canCreateProjects);
-  let locations = $derived.by((): Choice[] => {
-    if (!location) return [];
-    if (projectLocked) return [{ id: location, name: workspaceLabel(location) }];
-    const choices: Choice[] = (activeProfile?.locations ?? []).map(item => ({
-      id: item.id, name: workspaceLabel(item.id) + (item.unavailable ? ' (unavailable)' : ''), disabled: item.unavailable
-    }));
-    if (!choices.length || location === 'none') choices.push({ id: 'none', name: workspaceLabel('none') });
-    if (!choices.some(item => item.id === location)) choices.unshift({ id: location, name: workspaceLabel(location) + ' (disabled)', disabled: true });
-    return choices;
-  });
   let hasWorkspace = $derived(!!location && location !== 'none');
   let destination = $derived(location && [workspaceLabel(location), project].filter(Boolean).join(' · '));
   let projectNames = $derived.by(() => {
     if (projectLocked) return project ? [project] : [];
-    if (canName) return [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)];
-    return projects;
+    const projects = access?.projects ?? [];
+    return canName ? [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)] : projects;
   });
-  let selectedProject = $derived(canName && editingFor === profile ? '' : projectNames.find(id => id === project) ?? '');
-  let naming = $derived(canName && (!selectedProject || !projects.includes(selectedProject)));
-  let projectOptions = $derived(projectNames.map(id => ({ id, name: id }))
-    .concat(canName ? [{ id: '', name: 'New project…' }] : []));
-  async function chooseProject(id: string) {
-    editingFor = id ? '' : profile;
-    if (id) return onproject(id);
-    onproject(projects.includes(defaultDevelopmentProject) ? '' : defaultDevelopmentProject);
-    await tick();
-    nameInput?.focus();
-    nameInput?.select();
-  }
   let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
   let specialistName = $derived(profile === 'chat' ? '' : (activeProfile?.name ?? profile));
@@ -96,11 +75,11 @@
   }
 </script>
 
-{#snippet field(label: string, value: string, options: Choice[], update: (id: string) => void)}
+{#snippet field(label: string, value: string, options: Choice[], update: (id: string) => void, locked = false)}
   <label>
     <span>{label}</span>
     <span class="select-wrap">
-      <select {value} data-field={label.toLowerCase()} disabled={disabled || !options.length || (options.length === 1 && options[0].id === value)}
+      <select {value} data-field={label.toLowerCase()} disabled={disabled || locked || !options.length || (options.length === 1 && options[0].id === value)}
         onchange={(event) => {
           const next = event.currentTarget.value;
           // The server confirms changes to an existing conversation.
@@ -137,8 +116,7 @@
     <path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
 </button>
-<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}
-  ontoggle={event => { if (event.newState === 'closed') editingFor = ''; }}>
+<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}>
   <div class="panel-heading">
     <div>
       <h2>Runtime</h2>
@@ -148,47 +126,32 @@
   </div>
   {@render field('Profile', profile, profiles, onprofile)}
   {#if locations.length && location}
-    {@render field('Location', location, locations, id => { editingFor = ''; onlocation(id as WorkspaceChoice); })}
+    {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice))}
   {/if}
-  {#if projectOptions.length}
-    {@render field('Project', selectedProject, projectOptions, chooseProject)}
-  {/if}
-  {#if naming}
+  {#if canName}
     <label>
-      <span>Project name</span>
-      <input bind:this={nameInput} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
+      <span>Project</span>
+      <input list={panelId + '-projects'} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
         {disabled} aria-describedby={panelId + '-project-hint'} aria-invalid={!!project && !developmentProjectName.test(project)}
-        oninput={event => { editingFor = profile; onproject(event.currentTarget.value); }}
-        onkeydown={event => { if (event.key === 'Enter') { event.preventDefault(); if (developmentProjectName.test(project ?? '')) panel.hidePopover(); } }}>
+        onfocus={event => event.currentTarget.select()} oninput={event => onproject(event.currentTarget.value)}>
     </label>
+    <datalist id={panelId + '-projects'}>{#each projectNames as name}<option>{name}</option>{/each}</datalist>
     <p class="project-hint" id={panelId + '-project-hint'}>
       {#if project && !developmentProjectName.test(project)}
         Start with a letter or number. Use letters, numbers, spaces, hyphens or underscores and end with a non-space character.
-      {:else if project && projects.includes(project)}
-        This chat will use the existing project.
       {:else}
-        Your first message creates this project.
+        Clear the field to see all projects, or type a new name to create one on your first message.
       {/if}
     </p>
+  {:else if projectNames.length}
+    {@render field('Project', project ?? '', projectNames.map(id => ({ id, name: id })), onproject)}
   {/if}
   {@render field('Model', model, models, onmodel)}
   {#if levels.length}
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => onthinking(levels.find(level => level === id) ?? null))}
   {/if}
   {#if location ? hasWorkspace && activeProfile?.locations : activeProfile?.workspace}
-    <label>
-      <span>Workspace approvals</span>
-      <span class="select-wrap">
-        <select value={yolo ? 'yolo' : 'ask'} disabled={disabled || workspaceUnavailable} onchange={event => {
-          const enabled = event.currentTarget.value === 'yolo';
-          event.currentTarget.value = yolo ? 'yolo' : 'ask';
-          onyolo(enabled);
-        }}>
-          <option value="ask">Ask before edits and commands</option>
-          <option value="yolo">YOLO in this chat</option>
-        </select>
-      </span>
-    </label>
+    {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => onyolo(id === 'yolo'), workspaceUnavailable)}
   {/if}
   {#if usingChatGPTPlan}
     <p class="plan-usage">Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>
