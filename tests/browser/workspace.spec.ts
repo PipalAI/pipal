@@ -4,7 +4,8 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import type { ConversationSnapshot } from '@pipal/core/contracts';
+import { RuntimeError, type WorkspaceBinding, type WorkspaceLocations } from '@pipal/core';
+import type { ConversationSnapshot, WorkspaceLocation, WorkspaceSettings } from '@pipal/core/contracts';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
 import { manualClock } from '../manual-clock.ts';
 
@@ -481,5 +482,245 @@ test('offers scratch directly alongside a remembered project before its director
     await expect(project.getByRole('option')).toHaveText(['pipal-scratch', 'source', 'New project…']);
     await expect(page.getByLabel('Project name', { exact: true })).toHaveCount(0);
     expect(projects.map(p => p.id)).toEqual(['source', 'pipal-scratch']);
+  });
+});
+
+function locationFixture() {
+  const { developer, extension, workspaceApproval } = workspaceTools();
+  let settings: WorkspaceSettings = { revision: 0, enabled: [], defaultLocation: null, locations: [
+    { id: 'local', account: 'pipal', host: 'chat', directory: '/local/projects' },
+    { id: 'ssh', account: 'builder', host: 'build', directory: '/remote/projects' }
+  ] };
+  const bindings = new Map<WorkspaceLocation, WorkspaceBinding>();
+  for (const id of ['local', 'ssh'] as const) {
+    const projects: { id: string; directory: string; scope: string }[] = [];
+    bindings.set(id, { scope: id, projects, async openProject(name) {
+      if (!projects.some(p => p.id === name)) projects.push({ id: name, directory: '/' + id + '/' + name, scope: id + '/' + name });
+    } });
+  }
+  const locations: WorkspaceLocations = {
+    settings: () => settings,
+    binding: id => settings.enabled.includes(id) && !settings.locations.find(item => item.id === id)?.error ? bindings.get(id) : undefined,
+    async save(input) {
+      if (input.revision !== settings.revision) throw new RuntimeError(409, 'Another session changed the workspace settings.');
+      settings = { ...settings, ...input, revision: settings.revision + 1,
+        locations: settings.locations.map(item => input.enabled.includes(item.id) ? { ...item, error: undefined } : item) };
+      return settings;
+    }
+  };
+  return { profiles: [developer], extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
+}
+
+test('pins the displayed location and project and keeps stale drafts on their original machine', async ({ page, context }) => {
+  await withBrowserHost(locationFixture(), async ({ url, token }) => {
+    await signIn(page, url, token);
+    const chip = page.getByRole('button', { name: /^Runtime settings/ });
+    await expect(chip).toContainText('No workspace');
+    await send(page, '/settings');
+    const workspaceTab = page.getByRole('tab', { name: 'Workspace', exact: true });
+    await workspaceTab.click();
+    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const local = preferences.getByLabel('This machine', { exact: true });
+    const ssh = preferences.getByLabel('SSH machine', { exact: true });
+    const save = preferences.getByRole('button', { name: 'Save changes' });
+    await expect(local).not.toBeChecked();
+    await expect(preferences).toContainText('pipal@chat');
+    await expect(preferences).toContainText('/remote/projects');
+    await expect(preferences).toContainText('including chats and the saved model login');
+    await local.check();
+    await ssh.check();
+    await page.getByRole('tab', { name: 'Extensions' }).click();
+    await expect(preferences).toBeHidden();
+    await workspaceTab.click();
+    await expect(local).toBeChecked();
+    await expect(ssh).toBeChecked();
+    await expect(preferences.getByLabel('Default for new chats')).toHaveValue('local');
+    await save.click();
+    await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    await expect(chip).toContainText('This machine · pipal-scratch');
+    await chip.click();
+    await page.getByLabel('Project name', { exact: true }).fill('Discourse');
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
+    await send(page, 'Use my local checkout');
+    await expect(page).toHaveURL(/chats\/\d+/);
+    const pinnedUrl = page.url();
+    await expect(chip).toContainText('This machine · Discourse');
+
+    const draft = await context.newPage();
+    await draft.goto(url + 'chats/new');
+    const text = draft.getByRole('textbox', { name: 'Message', exact: true });
+    await text.fill('Use the same checkout');
+    const destination = draft.getByRole('button', { name: /^Runtime settings/ });
+    await expect(destination).toContainText('This machine · Discourse');
+    await send(page, '/settings');
+    await workspaceTab.click();
+    await local.uncheck();
+    await expect(preferences).toContainText('Default for new chatsSSH machine');
+    await save.click();
+    await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    await expect(page).toHaveURL(pinnedUrl);
+    await expect(page.getByText(/This chat needs its original workspace/)).toBeVisible();
+    await chip.click();
+    await expect(page.getByRole('combobox', { name: 'Location', exact: true })).toBeDisabled();
+    await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
+
+    await expect(draft.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await expect(destination).toContainText('This machine · Discourse');
+    await expect(text).toHaveValue('Use the same checkout');
+    await destination.click();
+    await draft.getByRole('combobox', { name: 'Location', exact: true }).selectOption('ssh');
+    await expect(draft.getByLabel('Project name', { exact: true })).toHaveValue('pipal-scratch');
+    await expect(draft.getByLabel('Workspace approvals')).toHaveValue('ask');
+    await draft.getByRole('button', { name: 'Close runtime settings' }).click();
+    const creation = draft.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
+    await draft.getByRole('button', { name: 'Send', exact: true }).click();
+    expect((await creation).postDataJSON()).toMatchObject({ location: 'ssh', project: 'pipal-scratch' });
+    await expect(draft).toHaveURL(/chats\/\d+/);
+    await draft.reload();
+    await expect(destination).toContainText('SSH machine · pipal-scratch');
+    await page.getByRole('button', { name: 'Open workspace settings' }).click();
+    await expect(workspaceTab).toBeFocused();
+    await local.check();
+    await save.click();
+    await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    await expect(page.getByText(/This chat needs its original workspace/)).toBeHidden();
+    await expect(chip).toContainText('This machine · Discourse');
+  });
+});
+
+test('an open chat sees its pinned workspace recover after a change outside the browser', async ({ page }) => {
+  const options = locationFixture();
+  const locations = options.workspaceApproval.locations;
+  await locations.save({ revision: 0, enabled: ['local'], defaultLocation: 'local' });
+  await withBrowserHost(options, async ({ url, token }) => {
+    await signIn(page, url, token);
+    await send(page, 'Use this checkout');
+    await expect(page).toHaveURL(/chats\/\d+$/);
+    const warning = page.getByText(/This chat needs its original workspace/);
+    const update = (enabled: WorkspaceLocation[]) => page.request.put(url + 'api/v1/settings/workspace', {
+      headers: { Origin: new URL(url).origin },
+      data: { revision: locations.settings().revision, enabled, defaultLocation: enabled[0] ?? null }
+    });
+    await expect(await update([])).toBeOK();
+    await expect(warning).toBeVisible();
+    await page.reload();
+    await expect(warning).toBeVisible();
+    await expect(await update(['local'])).toBeOK();
+    await expect(warning).toBeHidden();
+    await expect(page.getByRole('button', { name: /^Runtime settings/ })).toContainText('This machine · pipal-scratch');
+  });
+});
+
+test('a competing settings save restores the winning selection and lets the owner try again', async ({ page }) => {
+  await withBrowserHost(locationFixture(), async ({ url, token }) => {
+    await signIn(page, url, token);
+    await send(page, '/settings');
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    const panel = page.getByRole('tabpanel', { name: 'Workspace' });
+    const local = panel.getByLabel('This machine', { exact: true });
+    const ssh = panel.getByLabel('SSH machine', { exact: true });
+    const save = panel.getByRole('button', { name: 'Save changes' });
+    await local.check();
+    await expect(await page.request.put(url + 'api/v1/settings/workspace', {
+      headers: { Origin: new URL(url).origin }, data: { revision: 0, enabled: ['ssh'], defaultLocation: 'ssh' }
+    })).toBeOK();
+    await save.click();
+    await expect(panel.getByRole('alert')).toContainText('Another session');
+    await expect(local).not.toBeChecked();
+    await expect(ssh).toBeChecked();
+    await expect(save).toBeDisabled();
+    await local.check();
+    await save.click();
+    await expect(panel.getByRole('status')).toHaveText('Workspace settings saved.');
+    await expect(panel.getByRole('alert')).toHaveCount(0);
+  });
+});
+
+test('shows SSH setup guidance and explicitly creates chats with the workspace off', async ({ page }) => {
+  const options = locationFixture();
+  const ssh = options.workspaceApproval.locations.settings().locations.find(row => row.id === 'ssh')!;
+  ssh.setup = 'Configure a pinned host key on the server and restart Pipal.';
+  await withBrowserHost(options, async ({ url, token }) => {
+    await signIn(page, url, token);
+    await send(page, '/settings');
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    await expect(preferences.getByLabel('SSH machine', { exact: true })).toBeDisabled();
+    await preferences.getByText('Set up SSH', { exact: true }).click();
+    await expect(preferences.getByText(ssh.setup!)).toBeVisible();
+    await expect(preferences.getByText('Off', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    const creation = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
+    await send(page, 'Chat without a workspace');
+    expect((await creation).postDataJSON()).toMatchObject({ location: 'none' });
+    await expect(page).toHaveURL(/chats\/\d+/);
+  });
+});
+
+test('retries an unavailable SSH workspace and retains the saved default after a failed change', async ({ page }) => {
+  const options = locationFixture();
+  const prefs = options.workspaceApproval.locations.settings();
+  prefs.enabled = ['ssh'];
+  prefs.defaultLocation = 'ssh';
+  prefs.locations.find(item => item.id === 'ssh')!.error = 'SSH connection timed out.';
+  await withBrowserHost(options, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    await message.fill('Keep this on the build machine');
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'review workspace settings' }).click();
+    await expect(page.getByRole('tab', { name: 'Workspace', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    await expect(preferences).toContainText('SSH connection timed out.');
+    await preferences.getByRole('button', { name: 'Retry connection' }).click();
+    await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');
+    const local = preferences.getByLabel('This machine', { exact: true });
+    await local.check();
+    await preferences.getByLabel('Default for new chats').selectOption('local');
+    await page.route('**/settings/workspace', route => route.fulfill({ status: 503, json: { error: 'The local projects folder is read-only.' } }), { times: 1 });
+    await preferences.getByRole('button', { name: 'Save changes' }).click();
+    await expect(preferences.getByRole('alert')).toHaveText('The local projects folder is read-only.');
+    await expect(local).not.toBeChecked();
+    await expect(preferences).toContainText('Default for new chatsSSH machine');
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    await expect(page.getByRole('button', { name: /^Runtime settings/ })).toContainText('SSH machine · pipal-scratch');
+    await expect(message).toHaveValue('Keep this on the build machine');
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+  });
+});
+
+test('recovers an older SSH draft and its lost create reply after the default changes', async ({ page }) => {
+  const options = locationFixture();
+  const prefs = options.workspaceApproval.locations.settings();
+  prefs.enabled = ['local', 'ssh'];
+  prefs.defaultLocation = 'ssh';
+  await withBrowserHost(options, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const chip = page.getByRole('button', { name: /^Runtime settings/ });
+    await expect(chip).toContainText('SSH machine · pipal-scratch');
+    const headers = { Origin: new URL(url).origin };
+    const settings = { profile: 'developer', model: 'faux/faux-1', thinkingLevel: null, project: 'Old checkout' };
+    const attempt = { ...settings, title: 'Continue the original checkout', requestId: crypto.randomUUID() };
+    const created = await page.request.post(url + 'api/v1/conversations', { headers, data: attempt });
+    await expect(created).toBeOK();
+    const original: ConversationSnapshot = await created.json();
+    await expect(await page.request.put(url + 'api/v1/settings/workspace', {
+      headers, data: { revision: prefs.revision, enabled: prefs.enabled, defaultLocation: 'local' }
+    })).toBeOK();
+    await page.evaluate(({base, settings, attempt}) => {
+      sessionStorage.setItem('pipal.draft:' + base + ':', JSON.stringify({
+        text: attempt.title, attachments: [], settings, creation: attempt
+      }));
+    }, {base: new URL(url).pathname, settings, attempt});
+    await page.reload();
+    await expect(chip).toContainText('SSH machine · Old checkout');
+    const creation = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    expect((await creation).postDataJSON()).toMatchObject({ ...attempt, location: 'ssh' });
+    await expect(page).toHaveURL(url + 'chats/' + original.id);
   });
 });

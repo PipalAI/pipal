@@ -6,16 +6,19 @@
   import type { ApiError } from './api';
   import { readDisabledExtensions, setExtensionEnabled } from './extension-preferences';
   import Icon from './Icon.svelte';
+  import DeveloperWorkspace from './DeveloperWorkspace.svelte';
   import Passkeys from './Passkeys.svelte';
 
-  const sections = ['Account', 'Extensions'] as const;
+  const sections = ['Account', 'Workspace', 'Extensions'] as const;
   type Section = typeof sections[number];
-  let { installedExtensions, disabledAtLoad, extensionErrors, unsavedDrafts, reattachFiles, provider, busy, passkeyMode, unauthorized, openProvider, logout, close }: {
+  let { initialSection = 'Account', installedExtensions, disabledAtLoad, extensionErrors, unsavedDrafts, reattachFiles, workspaceChanged, provider, busy, passkeyMode, unauthorized, openProvider, logout, close }: {
+    initialSection?: Section;
     installedExtensions: readonly string[];
     disabledAtLoad: ReadonlySet<string>;
     extensionErrors: string[];
     unsavedDrafts: boolean;
     reattachFiles: boolean;
+    workspaceChanged: () => Promise<void>;
     provider: ProviderStatus;
     busy: boolean;
     passkeyMode: boolean;
@@ -27,7 +30,7 @@
 
   let dialog: HTMLDialogElement;
   const compact = new MediaQuery('(max-width: 760px)');
-  let active = $state<Section>('Account');
+  let active = $derived(initialSection);
   let signingOut = $state(false);
   let signOutError = $state('');
   let extensionError = $state('');
@@ -105,6 +108,8 @@
             <button disabled={busy || signingOut} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
           </div>
           {#if signOutError}<p class="error" role="alert">{signOutError}</p>{/if}
+        {:else if section === 'Workspace'}
+          <DeveloperWorkspace disabled={signingOut} {unauthorized} changed={workspaceChanged}/>
         {:else}
           <section class="extensions" aria-labelledby="extensions-title">
             <h3 id="extensions-title">Browser extensions</h3>

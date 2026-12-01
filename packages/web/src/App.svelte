@@ -1,8 +1,8 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { MediaQuery, SvelteSet } from 'svelte/reactivity';
-  import { conversationHeartbeatMs, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
-  import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, ProfileInfo, ThinkingLevel } from '@pipal/core/contracts';
+  import { conversationHeartbeatMs, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
+  import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
   import type { ProviderStatus } from './lib/ChatGPTLogin.svelte';
   import ContextMeter from './lib/ContextMeter.svelte';
   import type CommandSwitcher from './lib/CommandSwitcher.svelte';
@@ -21,6 +21,7 @@
   import WorkspaceApproval from './lib/WorkspaceApproval.svelte';
   import DelegateApprovals from './lib/DelegateApprovals.svelte';
   import WebArtifact from './lib/WebArtifact.svelte';
+  import { workspaceLabel, workspaceSettingsKey, preferredProject, rememberProject, projectAccess } from './lib/workspace-choice';
   import RuntimePicker from './lib/RuntimePicker.svelte';
   import Icon from './lib/Icon.svelte';
   import Markdown from './lib/Markdown.svelte';
@@ -50,7 +51,7 @@
   let passkeyMode = $state(false);
   let provider = $state<ProviderStatus>({enabled:false,connected:false,model:''});
   let showLogin = $state(false);
-  let panel = $state<'settings' | 'session' | 'switcher' | 'all-routines' | 'routines' | 'schedule' | null>(null);
+  let panel = $state<'settings' | 'workspace-settings' | 'session' | 'switcher' | 'all-routines' | 'routines' | 'schedule' | null>(null);
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
   let switcher = $state<ReturnType<typeof CommandSwitcher>>();
   let appearancePicker = $state<ReturnType<typeof AppearancePicker>>();
@@ -66,10 +67,15 @@
     const wasDefault = model === defaultFor(profile);
     [catalog, profiles] = await Promise.all([api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles')]);
     provider = next;
-    if (!selected && (wasDefault || !catalog.some(m => m.id === model))) await change({ profile });
+    if (!selected && (wasDefault || !catalog.some(m => m.id === model))) {
+      const nextModel = defaultFor(profile);
+      draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: compatibleLevel(nextModel, thinkingLevel) };
+      if (drafts.has('')) updateDraft(draft);
+    }
   }
   let catalog = $state.raw<ModelInfo[]>([]);
   let profiles = $state.raw<ProfileInfo[]>([]);
+  let managedWorkspaces = $derived(profiles.some(item => item.locations));
   let rows = $state<ConversationSummary[]>([]);
   let chat = $state.raw(new Transcript());
   let current = $derived(chat.snapshot);
@@ -78,7 +84,18 @@
     profile: '', model: '', thinkingLevel: null
   });
   let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
-  let { profile, model, thinkingLevel, yolo, project } = $derived(rowsById.get(selected) ?? draftSettings);
+  let { profile, model, thinkingLevel, yolo, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
+  let activeProfile = $derived(profiles.find(item => item.id === profile));
+  let activeProjects = $derived(projectAccess(activeProfile, workspaceChoice));
+  let unavailableReason = $derived.by(() => {
+    if (!workspaceChoice || workspaceChoice === 'none') return '';
+    // The stream verifies the pinned identity even when an open tab has an older profile list.
+    if (selected && !rowsById.get(selected)?.workspaceUnavailable) return '';
+    const destination = activeProfile?.locations?.find(item => item.id === workspaceChoice);
+    if (!destination && (!selected || activeProfile?.locations)) return 'disabled';
+    if (selected || destination?.unavailable) return 'unavailable';
+    return '';
+  });
   let activeModel = $derived(catalog.find(item => item.id === model));
   let archived = $state(false);
   let chatSearch = $state('');
@@ -201,8 +218,8 @@
   let runError = $derived(current?.error ? describeRunError(current.error) : '');
   let controlsDisabled = $derived(busy || running || (!!selected && !current));
   let missingFiles = $derived(draft.attachments.some(file => file.kind === 'missing'));
-  let invalidProject = $derived(!selected && profiles.find(item => item.id === profile)?.canCreateProjects && !developmentProjectName.test(project ?? ''));
-  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
+  let invalidProject = $derived(!selected && activeProjects?.canCreateProjects && !developmentProjectName.test(project ?? ''));
+  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason) && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
 
   type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
   let uiContext: UiContext = $derived.by(() => {
@@ -331,8 +348,8 @@
     error = e instanceof Error ? e.message : 'Could not reach Pipal.';
   }
   function remember(s: ConversationSummary) {
-    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project} = s;
-    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project};
+    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable} = s;
+    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable};
     const row = rowsById.get(id);
     if (row) Object.assign(row, summary);
     else rows = [summary, ...rows].sort((a,b) => b.createdAt - a.createdAt);
@@ -478,7 +495,7 @@
     const id = row?.id ?? '';
     if (initial || selected !== id || missing) {
       if (id) select(id);
-      else openDraft();
+      else openDraft(!initial);
     }
     drawer = false;
     showLogin = false;
@@ -519,28 +536,39 @@
   function compatibleLevel(modelId: string, level?: ThinkingLevel | null) {
     return level && catalog.find(item => item.id === modelId)?.thinkingLevels?.includes(level) ? level : null;
   }
-  const projectKey = 'pipal.project:' + import.meta.env.BASE_URL;
-  function preferredProject(id: string, preferred?: string) {
-    const available = profiles.find(item => item.id === id);
-    const choices = available?.projects;
-    if (!choices) return;
-    if (preferred !== undefined && available.canCreateProjects) return preferred;
-    try { preferred ??= localStorage.getItem(projectKey) ?? undefined; } catch { /* Storage is optional. */ }
-    return preferred && choices.includes(preferred) ? preferred : available.canCreateProjects ? defaultDevelopmentProject : choices[0];
+  function draftLocation(available?: ProfileInfo) {
+    // Every managed profile pins a location, including a workspace-free profile on a create retry.
+    return managedWorkspaces ? available?.defaultLocation ?? 'none' : undefined;
   }
-  function rememberProject(value?: string) {
-    if (value) try { localStorage.setItem(projectKey, value); } catch { /* Storage is optional. */ }
+  function restoredLocation(saved: DraftSettings) {
+    // A named draft or create attempt from before workspace selection always used SSH.
+    return saved.location ?? (managedWorkspaces && saved.project ? 'ssh' : undefined);
   }
   function selectDraftProfile(id: string) {
-    const model = defaultFor(id);
-    draftSettings = { profile: id, model, project: preferredProject(id), thinkingLevel: compatibleLevel(model, profiles.find(p => p.id === id)?.thinkingLevel) };
+    const available = profiles.find(item => item.id === id);
+    const model = available?.model ?? '';
+    const location = draftLocation(available);
+    draftSettings = { profile: id, model, location, project: preferredProject(available, location), thinkingLevel: compatibleLevel(model, available?.thinkingLevel) };
   }
-  function openDraft() {
+  function changeLocation(location: WorkspaceChoice) {
+    if (selected || location === workspaceChoice) return;
+    if (workspaceChoice && activeProjects?.canCreateProjects && project && developmentProjectName.test(project)) {
+      rememberProject(project, workspaceChoice);
+    }
+    draftSettings = { ...draftSettings, location, project: preferredProject(activeProfile, location), yolo: undefined };
+    updateDraft(draft);
+    error = '';
+  }
+  function openDraft(refresh = true) {
     reset(); archived = false; error = '';
     chatSearch = '';
     const saved = drafts.get('')?.settings;
-    if (saved) draftSettings = { ...saved, project: preferredProject(saved.profile, saved.project) };
-    else selectDraftProfile(profiles[0]?.id ?? '');
+    if (saved) {
+      const available = profiles.find(item => item.id === saved.profile);
+      const location = restoredLocation(saved) ?? draftLocation(available);
+      draftSettings = { ...saved, location, project: saved.project ?? preferredProject(available, location) };
+    } else selectDraftProfile(profiles[0]?.id ?? '');
+    if (refresh && managedWorkspaces) void refreshProfiles(epoch, true);
     try { sessionStorage.removeItem('pipal.current'); } catch { /* Storage is optional. */ }
   }
   function newChat() {
@@ -565,7 +593,8 @@
         if (stamp === epoch && follow && transcript) scrollToLatest();
       });
     }
-    rememberProject(initial?.project ?? rowsById.get(id)?.project);
+    const bound = initial ?? rowsById.get(id);
+    if (bound?.project) rememberProject(bound.project, bound.location);
     if (initial) apply(initial);
     stopWatching = watchConversation(id, next => {
       if (connection === 'Reconnecting') refreshProfiles(stamp);
@@ -576,10 +605,36 @@
       refreshProfiles(stamp);
     }, () => { error = 'Reload to use this server version.'; });
   }
-  // A restarted host can give profiles other project access. A 401 tells an ended session from a lost stream.
-  function refreshProfiles(stamp: number) {
-    void api<ProfileInfo[]>('profiles').then(list => { if (stamp === epoch) profiles = list; },
-      e => { if (stamp === epoch && e instanceof ApiError && e.status === 401) report(e); });
+  let profileRequest = 0;
+  // Preserve a composed draft's displayed destination across changes from other browsers.
+  async function refreshProfiles(stamp: number, applyDefault = false) {
+    const requestId = ++profileRequest;
+    try {
+      const list = await api<ProfileInfo[]>('profiles');
+      if (stamp !== epoch || requestId !== profileRequest || stage !== 'ready') return;
+      const previousDefault = draftLocation(activeProfile);
+      profiles = list;
+      if (selected) return; // Pinned chats receive workspace changes on their existing stream.
+
+      const previous = draftSettings.location;
+      const followDefault = !drafts.has('') && (applyDefault || (previous === previousDefault && !unavailableReason));
+      const location = followDefault ? draftLocation(activeProfile) : previous;
+      const sameLocation = location === previous;
+      const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(activeProfile, location);
+      if (location !== previous || project !== draftSettings.project) {
+        draftSettings = { ...draftSettings, location, project, yolo: sameLocation ? draftSettings.yolo : undefined };
+        if (drafts.has('')) updateDraft(draft);
+      }
+    } catch (e) {
+      if (stamp === epoch && requestId === profileRequest && (applyDefault || (e instanceof ApiError && e.status === 401))) report(e);
+    }
+  }
+  async function workspaceChanged() {
+    try { localStorage.setItem(workspaceSettingsKey, crypto.randomUUID()); } catch { /* Storage is optional. */ }
+    await refreshProfiles(epoch, true);
+  }
+  function checkWorkspace() {
+    if (stage === 'ready' && managedWorkspaces) void refreshProfiles(epoch);
   }
   async function executeCommand(action: Action) {
     if (action.available === false) { error = action.command + ' is unavailable here.'; return; }
@@ -625,23 +680,24 @@
       if (!id) {
         const title = (text || pending.attachments[0].name).split(/\r?\n/,1)[0].slice(0,72);
         const settings = { ...draftSettings };
-        const retry = pending.creation?.project === settings.project ? pending.creation : undefined;
-        const creation = retry ?? { ...settings, title, requestId: crypto.randomUUID() };
+        const attempt = pending.creation;
+        const sameBinding = attempt && attempt.project === settings.project && restoredLocation(attempt) === settings.location;
+        const creation = sameBinding ? { ...attempt, location: settings.location } : { ...settings, title, requestId: crypto.randomUUID() };
         pending = { ...pending, creation };
         drafts.set('', pending);
         let result = await api<ConversationSnapshot>('conversations','POST',creation);
         const opened = result.project;
-        if (opened && profiles.find(p => p.id === creation.profile)?.canCreateProjects) {
+        // Managed locations refresh their project list on opening a draft. Older hosts expose one shared list.
+        if (opened && !result.location) {
           profiles = profiles.map(p => p.canCreateProjects && p.projects && !p.projects.includes(opened)
             ? { ...p, projects: [...p.projects, opened] } : p);
         }
         if (drafts.get('') !== pending) return;
         id = result.id;
-        rememberProject(result.project);
         // A lost create reply still names the original chat if the user changes their selections before retrying.
         if (creation.profile !== settings.profile || creation.model !== settings.model ||
           creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo) {
-          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', { ...settings, yolo: !!settings.yolo });
+          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', { profile: settings.profile, model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo });
           if (drafts.get('') !== pending) return;
         }
         pending = { text: pending.text, attachments: pending.attachments };
@@ -673,6 +729,7 @@
       if (!id && e instanceof ApiError && e.status === 400 && drafts.get('') === pending) {
         drafts.set('', { ...pending, creation: undefined });
       }
+      if (!id && e instanceof ApiError && e.status !== 401 && workspaceChoice) await refreshProfiles(stamp);
       report(e);
     } finally { uploading = false; busy = false; await returnToComposer(id, trigger); }
   }
@@ -684,8 +741,8 @@
         draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
       } else if (patch.thinkingLevel !== undefined) draftSettings.thinkingLevel = patch.thinkingLevel;
       else if (patch.project !== undefined) {
-        draftSettings.project = preferredProject(profile, patch.project);
-        if (profiles.find(p => p.id === profile)?.projects?.includes(patch.project)) rememberProject(patch.project);
+        draftSettings.project = patch.project;
+        if (activeProjects?.projects?.includes(patch.project)) rememberProject(patch.project, workspaceChoice);
       }
       else if (patch.yolo !== undefined) draftSettings.yolo = patch.yolo ? true : undefined;
       if (patch.project !== undefined || drafts.has('')) updateDraft(draft);
@@ -830,7 +887,7 @@
   {#each child.artifacts ?? [] as artifact (artifact.id)}<WebArtifact {artifact}/>{/each}
 {/snippet}
 
-<svelte:window onpopstate={() => restoreLocation()} onkeydown={workspaceKeys} onresize={() => {
+<svelte:window onfocus={checkWorkspace} onstorage={event => { if (event.key === workspaceSettingsKey) checkWorkspace(); }} onpopstate={() => restoreLocation()} onkeydown={workspaceKeys} onresize={() => {
   if (drawer && !menuButton?.getClientRects().length) drawer = false;
 }} />
 <svelte:document bind:visibilityState={visibility} />
@@ -981,6 +1038,12 @@
         {#if drafts.unsaved.has(selected)}<p role="status">This browser could not save your draft for reload.</p>{/if}
         {#if outgoing.length > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
+        {#if unavailableReason && workspaceChoice}
+          <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
+            {#if selected}This chat needs its original workspace. <button type="button" onclick={() => panel = 'workspace-settings'}>Open workspace settings</button>
+            {:else}Choose an available location in Runtime or <button type="button" onclick={() => panel = 'workspace-settings'}>review workspace settings</button>.{/if}
+          </p>
+        {/if}
         {#if invalidProject}<p role="status" class="error">Choose a valid project name in runtime settings.</p>{/if}
         <form data-pipal-region="composer" class="composer" onsubmit={send}
           ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
@@ -997,6 +1060,7 @@
             onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
             commands={slashCommands} {send} {busy} archived={!!current?.archived}>
             <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
+              location={workspaceChoice === 'none' && !activeProfile?.locations ? undefined : workspaceChoice} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
               usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
@@ -1021,11 +1085,12 @@
     </main>
     <p class="visually-hidden" role="status">{approvalNotice}</p>
   </div>
-  {#if panel === 'settings'}
+  {#if panel === 'settings' || panel === 'workspace-settings'}
     {#await loadSettings() then Settings}
-      <Settings {installedExtensions} {disabledAtLoad} extensionErrors={uiRegistry.errors} unsavedDrafts={drafts.unsaved.size > 0}
+      <Settings initialSection={panel === 'workspace-settings' ? 'Workspace' : 'Account'}
+        {installedExtensions} {disabledAtLoad} extensionErrors={uiRegistry.errors} unsavedDrafts={drafts.unsaved.size > 0}
         reattachFiles={[...drafts.values()].some(item => item.attachments.some(file => file.kind === 'text' || (file.kind === 'upload' && !file.uploadId)))}
-        {provider} {busy} {passkeyMode} unauthorized={report}
+        {workspaceChanged} {provider} {busy} {passkeyMode} unauthorized={report}
         {logout} {openProvider} close={() => panel = null}/>
     {:catch}
       <p role="alert">Pipal was updated. Reload to continue.</p>

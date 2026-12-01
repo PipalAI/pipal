@@ -1503,11 +1503,11 @@ test('runtime choices support keyboard navigation and pointer dismissal',async (
   await profile.focus();
   await profile.press('d');
   await expect(profile).toHaveValue('developer');
-  await expect(trigger).toHaveAccessibleName('Runtime settings, Local echo, profile Developer');
+  await expect(trigger).toHaveAccessibleName('Runtime settings, Local echo, profile Developer, No workspace');
   await expect(trigger).toContainText('Developer', {useInnerText:true});
   await profile.selectOption('chat');
   await expect(profile).toHaveValue('chat');
-  await expect(trigger).toHaveAccessibleName('Runtime settings, Local echo');
+  await expect(trigger).toHaveAccessibleName('Runtime settings, Local echo, No workspace');
   await expect(trigger).not.toContainText('Developer', {useInnerText:true});
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
@@ -1728,10 +1728,10 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   }
   await dialog.getByRole('button',{name:'Done'}).click();
   expect(callbackPosts).toBe(isMobile ? 1 : 2);
-  await expect(page.getByRole('button',{name:'Runtime settings, Test model'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Runtime settings, Test model, No workspace'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Manage usage'})).toBeHidden();
   await page.reload();
-  await page.getByRole('button',{name:'Runtime settings, Test model'}).click();
+  await page.getByRole('button',{name:'Runtime settings, Test model, No workspace'}).click();
   const runtime = page.getByRole('dialog',{name:'Runtime settings'});
   await expect(runtime.getByRole('link',{name:'Manage usage'})).toHaveAttribute('href','https://chatgpt.com/settings/usage');
   const profile = runtime.getByRole('combobox',{name:'Profile'});
@@ -1772,7 +1772,7 @@ test.describe('conversation settings', () => {
   test('changes profile, model and thinking level on an existing conversation', async ({page,harness}) => {
     await openWorkspace(page, harness);
     const trigger = page.getByRole('button',{name:/Runtime settings/});
-    await expect(trigger).toHaveAccessibleName('Runtime settings, GPT-5.4, thinking Auto');
+    await expect(trigger).toHaveAccessibleName('Runtime settings, GPT-5.4, No workspace, thinking Auto');
     await trigger.click();
     const panel = page.getByRole('dialog',{name:'Runtime settings'});
     const profile = panel.getByRole('combobox',{name:'Profile'});

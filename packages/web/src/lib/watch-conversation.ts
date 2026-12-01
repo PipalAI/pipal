@@ -1,4 +1,4 @@
-import { conversationHeartbeatMs, thinkingLevels, type ConversationSnapshot } from '@pipal/core/contracts';
+import { conversationHeartbeatMs, thinkingLevels, workspaceLocations, type ConversationSnapshot } from '@pipal/core/contracts';
 import { apiPath } from './api.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -74,6 +74,7 @@ const liveTools = list(shape({
 }));
 const liveSearches = optional(list(search));
 const thinkingLevel = oneOf(...thinkingLevels);
+const workspaceChoice = optional(oneOf(...workspaceLocations, 'none'));
 
 // Copy only the containers on the edited path. A bad edit cannot change a previously published view.
 function edit(value: unknown, path: unknown[], at: number, op: unknown[]): unknown {
@@ -144,7 +145,8 @@ export function conversationReplica(id: string) {
         (next.runId !== undefined && typeof next.runId !== 'string') ||
         (next.resumableRunId !== undefined && typeof next.resumableRunId !== 'string') ||
         (next.worker !== undefined && (!object(next.worker) || !delegation(next.worker) || !workerStatus(next.worker.status))) ||
-        (next.project !== undefined && typeof next.project !== 'string') ||
+        (next.project !== undefined && typeof next.project !== 'string') || !workspaceChoice(next.location) ||
+        (next.workspaceUnavailable !== undefined && next.workspaceUnavailable !== true) ||
         (next.yolo !== undefined && next.yolo !== true) ||
         !object(next.contextWindow) || !Number.isFinite(next.contextWindow.used) ||
         (next.contextWindow.limit !== null && !Number.isFinite(next.contextWindow.limit)) ||

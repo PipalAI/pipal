@@ -1,12 +1,13 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
-  import type { ModelInfo, ProfileInfo, ThinkingLevel } from '@pipal/core/contracts';
+  import type { ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
 
-  type Choice = { id: string; name: string };
+  type Choice = { id: string; name: string; disabled?: boolean };
   let {
-    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
+    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
   }: {
     profiles: ProfileInfo[];
     models: ModelInfo[];
@@ -15,6 +16,9 @@
     thinkingLevel: ThinkingLevel | null;
     disabled: boolean;
     usingChatGPTPlan: boolean;
+    location?: WorkspaceChoice;
+    workspaceUnavailable: boolean;
+    onlocation: (id: WorkspaceChoice) => void;
     project?: string;
     projectLocked: boolean;
     onproject: (id: string) => void;
@@ -35,8 +39,21 @@
   let nameInput = $state<HTMLInputElement>();
   let editingFor = $state('');
   let activeProfile = $derived(profiles.find(item => item.id === profile));
-  let projects = $derived(activeProfile?.projects ?? []);
-  let canName = $derived(!projectLocked && !!activeProfile?.canCreateProjects);
+  let access = $derived(projectAccess(activeProfile, location));
+  let projects = $derived(access?.projects ?? []);
+  let canName = $derived(!projectLocked && !!access?.canCreateProjects);
+  let locations = $derived.by((): Choice[] => {
+    if (!location) return [];
+    if (projectLocked) return [{ id: location, name: workspaceLabel(location) }];
+    const choices: Choice[] = (activeProfile?.locations ?? []).map(item => ({
+      id: item.id, name: workspaceLabel(item.id) + (item.unavailable ? ' (unavailable)' : ''), disabled: item.unavailable
+    }));
+    if (!choices.length || location === 'none') choices.push({ id: 'none', name: workspaceLabel('none') });
+    if (!choices.some(item => item.id === location)) choices.unshift({ id: location, name: workspaceLabel(location) + ' (disabled)', disabled: true });
+    return choices;
+  });
+  let hasWorkspace = $derived(!!location && location !== 'none');
+  let destination = $derived(location && [workspaceLabel(location), project].filter(Boolean).join(' · '));
   let projectNames = $derived.by(() => {
     if (projectLocked) return project ? [project] : [];
     if (canName) return [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)];
@@ -56,7 +73,7 @@
   }
   let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
-  let specialistName = $derived(profile === 'chat' ? '' : (profiles.find(item => item.id === profile)?.name ?? profile));
+  let specialistName = $derived(profile === 'chat' ? '' : (activeProfile?.name ?? profile));
   let levels = $derived(activeModel?.reasoning ? activeModel.thinkingLevels : []);
   let thinkingOptions = $derived([
     { id: '', name: thinkingLabel(null) },
@@ -64,7 +81,7 @@
   ]);
   let thinkingName = $derived(thinkingLabel(thinkingLevel));
   let runtimeLabel = $derived(['Runtime settings', modelName, specialistName && 'profile ' + specialistName,
-    project && 'project ' + project, levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
+    destination || (project && 'project ' + project), levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
 
   export function open(field: 'model' | 'thinking' = 'model') {
     if (disabled) return;
@@ -94,7 +111,7 @@
           <option {value} disabled>{value || '—'}</option>
         {/if}
         {#each options as item (item.id)}
-          <option value={item.id}>{item.name}</option>
+          <option value={item.id} disabled={item.disabled}>{item.name}</option>
         {/each}
       </select>
     </span>
@@ -103,14 +120,14 @@
 
 <button bind:this={trigger} class="runtime-chip" type="button" {disabled} popovertarget={panelId}
   aria-haspopup="dialog" aria-label={runtimeLabel} title={runtimeLabel}>
-  <span class="model">{modelName}</span>
+  <span class="model" class:secondary={hasWorkspace}>{modelName}</span>
   {#if specialistName}
-    <span aria-hidden="true">·</span>
-    <span class="specialist">{specialistName}</span>
+    <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
+    <span class="specialist" class:secondary={hasWorkspace}>{specialistName}</span>
   {/if}
-  {#if project}
-    <span aria-hidden="true">·</span>
-    <span class="specialist" title="Development project">{project}</span>
+  {#if destination || project}
+    <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
+    <span class="specialist" class:destination={!!destination} title={destination || project}>{destination || project}</span>
   {/if}
   {#if yolo}<span class="yolo">YOLO</span>{/if}
   {#if levels.length}
@@ -130,6 +147,9 @@
     <button type="button" aria-label="Close runtime settings" popovertarget={panelId} popovertargetaction="hide"><Icon name="close" /></button>
   </div>
   {@render field('Profile', profile, profiles, onprofile)}
+  {#if locations.length && location}
+    {@render field('Location', location, locations, id => { editingFor = ''; onlocation(id as WorkspaceChoice); })}
+  {/if}
   {#if projectOptions.length}
     {@render field('Project', selectedProject, projectOptions, chooseProject)}
   {/if}
@@ -155,11 +175,11 @@
   {#if levels.length}
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => onthinking(levels.find(level => level === id) ?? null))}
   {/if}
-  {#if profiles.find(item => item.id === profile)?.workspace}
+  {#if location ? hasWorkspace && activeProfile?.locations : activeProfile?.workspace}
     <label>
       <span>Workspace approvals</span>
       <span class="select-wrap">
-        <select value={yolo ? 'yolo' : 'ask'} {disabled} onchange={event => {
+        <select value={yolo ? 'yolo' : 'ask'} disabled={disabled || workspaceUnavailable} onchange={event => {
           const enabled = event.currentTarget.value === 'yolo';
           event.currentTarget.value = yolo ? 'yolo' : 'ask';
           onyolo(enabled);
@@ -189,6 +209,7 @@
   }
   .runtime-chip:has(+ .runtime-panel:popover-open) .chevron { transform:rotate(180deg); }
   .model,.specialist { max-width:24ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .destination { max-width:38ch; }
   .model { color:var(--pipal-foreground); font-weight:600; }
   .effort { border-inline-start:1px solid var(--line); padding-inline-start:7px; }
   .yolo {
@@ -233,7 +254,7 @@
   .runtime-panel select:hover:enabled { border-color:var(--muted); }
   .runtime-panel select:disabled { color:var(--muted); cursor:default; }
   .select-wrap:has(select:disabled)::after { display:none; }
-  @container (max-width:26rem) { .effort { display:none; } }
+  @container (max-width:32rem) { .effort, .secondary { display:none; } }
   @media (max-width:760px) {
     .runtime-chip { gap:5px; padding-inline:5px; }
     .runtime-panel {
