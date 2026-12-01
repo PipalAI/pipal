@@ -511,6 +511,23 @@ function locationFixture() {
   return { profiles: [developer], extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
 }
 
+test('keeps the Workspace tab available when an older server returns 404 and recovers on retry', async ({ page }) => {
+  await withBrowserHost(locationFixture(), async ({ url, token }) => {
+    await signIn(page, url, token);
+    await page.route('**/api/v1/settings/workspace', route => route.fulfill({
+      status: 404, json: { error: 'Unknown endpoint.' }
+    }), { times: 1 });
+    await send(page, '/settings');
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    const panel = page.getByRole('tabpanel', { name: 'Workspace' });
+    await expect(panel.getByRole('alert')).toContainText('Update or restart the Pipal server');
+    await panel.getByRole('button', { name: 'Retry workspace settings' }).click();
+    await expect(panel.getByLabel('This machine', { exact: true })).toBeVisible();
+    await expect(panel.getByLabel('SSH machine', { exact: true })).toBeVisible();
+    await expect(panel.getByRole('alert')).toHaveCount(0);
+  });
+});
+
 test('pins the displayed location and project and keeps stale drafts on their original machine', async ({ page, context }) => {
   await withBrowserHost(locationFixture(), async ({ url, token }) => {
     await signIn(page, url, token);

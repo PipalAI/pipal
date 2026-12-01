@@ -25,6 +25,10 @@
   }
   function report(problem: unknown) {
     if (problem instanceof ApiError && problem.status === 401) unauthorized(problem);
+    else if (problem instanceof ApiError && problem.status === 404) {
+      saved = undefined;
+      feedback = { role: 'alert', text: 'Workspace settings are unavailable on this server. Update or restart the Pipal server for this address, then retry.' };
+    }
     else feedback = { role: 'alert', text: problem instanceof Error ? problem.message : 'Could not load workspace settings.' };
   }
   async function readSaved() {
