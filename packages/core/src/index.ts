@@ -14,6 +14,7 @@ import {
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { createHostedSearchExtension } from './hosted-search.ts';
+import { readSearchMetadata } from './search-metadata.ts';
 import { createTurnBudget } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
@@ -434,7 +435,20 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
     },
     settings: {
       extensions: [], stream: { timeoutMs: Math.min(runTimeoutMs, 90_000), maxRetries: 0 },
-      retry: { maxRetries: 2, baseDelayMs: 250, maxAgentDelayMs: 5_000 },
+      retry: {
+        maxRetries: 2, baseDelayMs: 250, maxAgentDelayMs: 5_000,
+        preventsReplay(event) {
+          if (event.type === 'done') return false;
+          // Pi may already have revised the shared partial by the time we read a queued delta.
+          if (event.type === 'text_delta' && event.delta.length > 0) return true;
+          if (event.type === 'text_end' && event.content.length > 0) return true;
+          // A search may first appear on the terminal error, before Pi's next partial flush.
+          const message = event.type === 'error' ? event.error : event.partial;
+          const { searches, sources } = readSearchMetadata(message);
+          return !!(searches?.length || sources?.length)
+            || message.content.some(block => block.type === 'text' && block.text.length > 0);
+        }
+      },
       restartLimit: 3, toolExecution: 'sequential', contextRetentionMs: 60_000
     }
   }, context);

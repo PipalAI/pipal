@@ -199,6 +199,9 @@ catalogs:
       specifier: 1.7.0
       version: 1.7.0
 
+patchedDependencies:
+  '@earendil-works/pi-durable@1.7.0': 119894f82b00eaea961c7b32442ab745a0bec5f1f365c6a8fed40941e509a989
+
 importers:
 
   .:
@@ -208,7 +211,7 @@ importers:
         version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
         specifier: 'catalog:'
-        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
+        version: 1.7.0(patch_hash=119894f82b00eaea961c7b32442ab745a0bec5f1f365c6a8fed40941e509a989)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
         specifier: 'catalog:'
         version: 1.7.0
@@ -238,7 +241,7 @@ importers:
         version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
         specifier: 'catalog:'
-        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
+        version: 1.7.0(patch_hash=119894f82b00eaea961c7b32442ab745a0bec5f1f365c6a8fed40941e509a989)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
         specifier: 'catalog:'
         version: 1.7.0
@@ -259,7 +262,7 @@ importers:
         version: 1.7.0
       '@earendil-works/pi-durable':
         specifier: 'catalog:'
-        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
+        version: 1.7.0(patch_hash=119894f82b00eaea961c7b32442ab745a0bec5f1f365c6a8fed40941e509a989)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
         specifier: 'catalog:'
         version: 1.7.0
@@ -1812,7 +1815,7 @@ snapshots:
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-durable@1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)':
+  '@earendil-works/pi-durable@1.7.0(patch_hash=119894f82b00eaea961c7b32442ab745a0bec5f1f365c6a8fed40941e509a989)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)':
     dependencies:
       '@earendil-works/chord': 1.7.0(ws@8.23.0)
       '@earendil-works/pi-ai': 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)

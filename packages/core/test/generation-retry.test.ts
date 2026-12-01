@@ -1,0 +1,185 @@
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
+import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
+
+const nativeFetch = globalThis.fetch;
+const item = { type: 'message', id: 'msg_1', role: 'assistant', content: [] };
+const added = { type: 'response.output_item.added', output_index: 0, item };
+const text = { type: 'response.output_text.delta', output_index: 0, delta: 'First words' };
+const search = { type: 'response.web_search_call.searching', output_index: 0, item_id: 'search_1' };
+const deepseekSearch = { choices: [{ delta: {}, server_tool_event: { type: 'call_started',
+  call: { type: 'deepseek_web_search', id: 'search_1' } } }] };
+
+function frames(...events: object[]) {
+  return events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+}
+
+function answer(res: ServerResponse, deepseek = false) {
+  const content = 'Second attempt';
+  const done = { ...item, content: [{ type: 'output_text', text: content, annotations: [] }] };
+  res.end(deepseek
+    ? frames({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n'
+    : frames(added, { type: 'response.output_item.done', output_index: 0, item: done },
+      { type: 'response.completed', response: { status: 'completed', output: [done] } }));
+}
+
+let runtime: PipalRuntime | undefined;
+let dataDir: string;
+let server: ReturnType<typeof createServer>;
+let reply: (res: ServerResponse, attempt: number) => void;
+let requests: { method?: string; path?: string; body: Record<string, unknown> }[];
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'pipal-generation-'));
+  requests = [];
+  server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push({ method: req.method, path: req.url, body: JSON.parse(body) });
+    res.setHeader('content-type', 'text/event-stream');
+    reply(res, requests.length);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  // Exercise the SDK and a real socket. Count POSTs at the receiving server.
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => nativeFetch(origin + new URL(url).pathname, init));
+  vi.stubEnv('OPENAI_API_KEY', 'sk-offline-test');
+  vi.stubEnv('DEEPSEEK_API_KEY', 'offline-test');
+});
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await runtime?.close();
+  runtime = undefined;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+it.each(['before output', 'after text', 'after OpenAI search', 'after DeepSeek search'] as const)(
+  'handles a provider disconnect %s', async stage => {
+    const early = stage === 'before output';
+    const hosted = stage.endsWith('search');
+    const deepseek = stage === 'after DeepSeek search';
+    const model = deepseek ? 'deepseek-flash' : 'gpt-5-mini';
+    const options: RuntimeOptions = {
+      dataDir, ...(deepseek ? { deepseekModel: model } : { openaiModel: model }),
+      hostedSearchEnabled: hosted, profiles: [{ id: 'test', name: 'Test', instructions: '',
+        extensions: hosted ? ['pipal.web-search'] : [] }]
+    };
+    let first: ServerResponse;
+    reply = (res, attempt) => {
+      if (attempt > 1) return answer(res, deepseek);
+      first = res;
+      if (early) return res.destroy();
+      res.write(hosted ? frames(deepseek ? deepseekSearch : search) : frames(added, text));
+    };
+    runtime = await createRuntime(options);
+    const { id } = await runtime.create();
+    const receipt = await runtime.submit(id, 'Please answer', 'one-input');
+    if (!early) {
+      await vi.waitFor(async () => {
+        const state = await runtime!.get(id);
+        if (hosted) {
+          expect(state.partial).toBe('');
+          expect(state.liveTools).toEqual([]);
+          expect(state.liveSearches).toEqual([{ id: 'search_1', status: 'running' }]);
+        } else expect(state.partial).toBe('First words');
+      }, { timeout: 4000 });
+      first!.destroy();
+    }
+    await vi.waitFor(async () => expect((await runtime!.get(id)).status).not.toBe('running'), { timeout: 4000 });
+    const settled = await runtime.get(id);
+    await runtime.close();
+    runtime = await createRuntime(options);
+    expect((await runtime.get(id)).messages).toEqual(settled.messages);
+    expect(await runtime.submit(id, 'Please answer', 'one-input')).toEqual(receipt);
+    expect(requests).toHaveLength(early ? 2 : 1);
+    for (const request of requests) expect(request).toMatchObject({
+      method: 'POST', path: deepseek ? '/chat/completions' : '/v1/responses', body: { model, stream: true }
+    });
+    if (early) expect(requests[1].body.input).toEqual(requests[0].body.input);
+    if (hosted) expect(requests[0].body.tools).toContainEqual({ type: deepseek ? 'deepseek_web_search' : 'web_search' });
+    expect(settled).toMatchObject(early ? { status: 'idle' } : { status: 'failed', error: 'model error' });
+    expect(settled.messages.at(-1)).toMatchObject(early ? { text: 'Second attempt', failed: false }
+      : { failed: true, calls: [], text: hosted ? '' : 'First words',
+        ...(hosted && { searches: [{ id: 'search_1', status: 'interrupted' }] }) });
+  }
+);
+
+it('uses the two durable retries when the stream repeatedly ends after empty framing', async () => {
+  reply = res => res.end(frames({ type: 'response.created', response: { id: 'resp_1' } }, added));
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Please answer', 'one-input');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'), { timeout: 4000 });
+  expect(requests).toHaveLength(3);
+  expect((await runtime.get(id)).messages.filter(m => m.role === 'assistant').map(m => [m.text, m.failed]))
+    .toEqual([['', true], ['', true], ['', true]]);
+});
+
+it('honors a search reported only in the failed response', async () => {
+  const call = { id: 'search_1', type: 'web_search_call', status: 'completed' };
+  reply = res => res.end(frames({ type: 'response.failed', response: {
+    status: 'failed', error: { code: 'server_error', message: 'upstream stream read error' }, output: [call]
+  } }));
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', hostedSearchEnabled: true,
+    profiles: [{ id: 'test', name: 'Test', instructions: '', extensions: ['pipal.web-search'] }] });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Search', 'one-input');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'), { timeout: 4000 });
+  expect(requests).toHaveLength(1);
+  expect((await runtime.get(id)).messages.at(-1)).toMatchObject({
+    text: '', calls: [], failed: true, searches: [{ id: call.id, status: 'completed' }]
+  });
+});
+
+it('remembers a text delta even if the provider later clears that text block', async () => {
+  reply = res => res.end(frames(added, text, { type: 'response.output_item.done', output_index: 0, item }));
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Please answer', 'one-input');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'), { timeout: 4000 });
+  expect(requests).toHaveLength(1);
+});
+
+it('retries unfinished local arguments and the next empty generation, executing the tool once', async () => {
+  const execute = vi.fn(async () => ({ output: [{ type: 'text' as const, text: 'Local result' }] }));
+  const tool = defineTool({ name: 'test_tool', description: 'Return a result', parameters: obj({}), execute });
+  const extension = defineExtension({ name: 'test.tools', tools: [tool] });
+  const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: tool.name, arguments: '{}' };
+  const preface = { ...item, content: [{ type: 'output_text', text: 'Checking.', annotations: [] }] };
+  reply = (res, attempt) => {
+    if (attempt === 1) return res.end(frames({ type: 'response.output_item.added', output_index: 0,
+      item: { ...call, arguments: '{' } }));
+    if (attempt === 2) return res.end(frames(
+      { type: 'response.output_item.done', output_index: 0, item: preface },
+      { type: 'response.output_item.done', output_index: 1, item: call },
+      { type: 'response.completed', response: { status: 'completed', output: [preface, call] } }
+    ));
+    if (attempt === 3) return res.destroy();
+    answer(res);
+  };
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', extensions: [extension],
+    profiles: [{ id: 'test', name: 'Test', instructions: '', extensions: [extension.name] }] });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Use the local tool', 'one-input');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'), { timeout: 4000 });
+  expect(requests).toHaveLength(4);
+  for (const { body } of requests.slice(2)) {
+    expect(body.input).toContainEqual(expect.objectContaining({ type: 'function_call_output', call_id: call.call_id }));
+  }
+  expect(execute).toHaveBeenCalledOnce();
+  expect((await runtime.get(id)).messages.filter(m => m.role === 'tool')).toMatchObject([
+    { name: tool.name, text: 'Local result', failed: false }
+  ]);
+});
