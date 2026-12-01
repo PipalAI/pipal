@@ -25,7 +25,7 @@ beforeEach(async () => {
   await writeFile(join(dir, 'chatgpt-auth.json'), JSON.stringify({
     deviceId: '11111111-2222-3333-4444-555555555555',
     credential: { type: 'oauth', access: 'test-only', refresh: 'test-only', expires: Date.now() + 3_600_000,
-      pipalModels: [{ id: modelId, name: 'Test' }] }
+      pipalModels: [{ id: modelId, name: 'Test' }], pipalModelsFetchedAt: Date.now() }
   }), { mode: 0o600 });
   registry = modelRegistry({ hostedSearchEnabled: true, dataDir: dir });
 });

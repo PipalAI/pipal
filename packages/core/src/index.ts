@@ -127,16 +127,18 @@ function delegationInstructions(instructions: string, delegates: readonly string
 export async function createRuntime(options: RuntimeOptions,
   initialize?: () => Promise<Pick<RuntimeOptions, 'profiles' | 'extensions' | 'workspaceApproval'>>) {
   const release = acquireStoreLock(options.dataDir);
+  let providers: ReturnType<typeof modelRegistry> | undefined;
   try {
-    return await openRuntime({ ...options, ...await initialize?.() }, release);
+    const resolved = { ...options, ...await initialize?.() };
+    providers = modelRegistry(resolved);
+    return await openRuntime(resolved, providers, release);
   } catch (error) {
-    release();
+    try { await providers?.close(); } finally { release(); }
     throw error;
   }
 }
 
-async function openRuntime(options: RuntimeOptions, release: () => void) {
-  let providers: ReturnType<typeof modelRegistry>;
+async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof modelRegistry>, release: () => void) {
   const {
     profiles = [defaultProfile], delegationEnabled = true,
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 120_000, clock = systemClock
@@ -424,7 +426,6 @@ async function openRuntime(options: RuntimeOptions, release: () => void) {
   }
 
   const databasePath = resolve(options.dataDir, 'durable.sqlite');
-  providers = modelRegistry(options);
   for (const profile of profiles) settings(profile, { thinkingLevel: profile.thinkingLevel });
   const harness = await Harness.open(await openNodeSqliteStorage(databasePath), {
     models: providers.models, registry, setTimer: wallClockTimer,

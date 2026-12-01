@@ -1,4 +1,4 @@
-import type { AuthInteraction } from '@earendil-works/pi-ai';
+import type { Api, AuthInteraction, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { ChatGPTStore, type PlanModel } from './credentials.ts';
 import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -10,35 +10,55 @@ import type { ModelInfo } from './contracts.ts';
 
 export class NoEligibleModels extends Error {}
 
+const catalogMaxAgeMs = 5 * 60_000;
+const catalogRetryMs = 60_000;
+
+function recent(timestamp: number | undefined, now: number, maxAgeMs: number) {
+  return timestamp !== undefined && timestamp <= now && now - timestamp < maxAgeMs;
+}
+
 const echo: FauxResponseFactory = (context) => {
   const user = context.messages.findLast(message => message.role === 'user');
   return fauxAssistantMessage(`Local echo: ${contentText(user?.content ?? '')}`);
 };
 
-async function discoverModels(access: string, supported: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<PlanModel[]> {
+function nativeEffort(model: Model<Api>, level: ModelThinkingLevel) {
+  return model.thinkingLevelMap?.[level] ?? (level === 'off' ? 'none' : level);
+}
+
+async function discoverModels(access: string, supported: ReadonlyMap<string, Model<Api>>, signal: AbortSignal) {
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
   const response = await fetch('https://api.openai.com/v1/models', {
-    headers: { Authorization: 'Bearer ' + access }, redirect: 'error',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+    headers: { Authorization: 'Bearer ' + access }, redirect: 'error', signal: requestSignal
   });
   if (!response.ok) throw new Error('ChatGPT could not list models available to this account.');
   const payload: unknown = await response.json();
-  const visible = new Map<string, PlanModel>();
-  if (payload && typeof payload === 'object' && 'models' in payload && Array.isArray(payload.models)) {
-    for (const item of payload.models) {
-      if (item?.visibility !== 'list' || !supported.has(item.slug) || visible.has(item.slug)) continue;
-      const name = typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name : item.slug;
-      const plan: PlanModel = { id: item.slug, name };
-      if (Array.isArray(item.supported_reasoning_levels)) {
-        plan.efforts = item.supported_reasoning_levels.flatMap((preset: unknown) => {
-          const effort = typeof preset === 'object' && preset !== null && 'effort' in preset ? preset.effort : preset;
-          return typeof effort === 'string' ? [effort === 'off' ? 'none' : effort] : [];
-        });
-      }
-      visible.set(plan.id, plan);
-    }
+  requestSignal.throwIfAborted();
+  if (!payload || typeof payload !== 'object' || !('models' in payload) || !Array.isArray(payload.models)) {
+    throw new Error('Invalid ChatGPT model list.');
   }
-  if (!visible.size) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
-  return [...visible.values()];
+  const visible = new Map<string, PlanModel>();
+  for (const item of payload.models) {
+    if (typeof item?.slug !== 'string' || !item.slug.trim() || typeof item.visibility !== 'string' || !item.visibility.trim()) {
+      throw new Error('Invalid ChatGPT model entry.');
+    }
+    const model = supported.get(item.slug);
+    if (item.visibility !== 'list' || !model || visible.has(item.slug)) continue;
+    const name = typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name : item.slug;
+    const plan: PlanModel = { id: item.slug, name };
+    if (item.supported_reasoning_levels !== undefined) {
+      if (!Array.isArray(item.supported_reasoning_levels)) throw new Error('Invalid ChatGPT reasoning levels.');
+      const offered = new Set<string>();
+      for (const preset of item.supported_reasoning_levels) {
+        const effort = typeof preset === 'string' ? preset : preset?.effort;
+        if (typeof effort !== 'string' || !effort.trim()) throw new Error('Invalid ChatGPT reasoning level.');
+        offered.add(effort === 'off' ? 'none' : effort);
+      }
+      plan.efforts = getSupportedThinkingLevels(model).map(level => nativeEffort(model, level)).filter(effort => offered.has(effort));
+    }
+    visible.set(plan.id, plan);
+  }
+  return { pipalModels: [...visible.values()], pipalModelsFetchedAt: Date.now() };
 }
 
 export interface ModelRegistryOptions {
@@ -65,7 +85,45 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
   const provider = openaiProvider();
   const supported = new Map(provider.getModels().map(model => [model.id, model]));
   const configured = openaiModel ? supported.get(openaiModel) : undefined;
-  const selected = configured ? () => [configured] : () => (credentials?.catalog ?? []).flatMap(plan => {
+  const lifetime = new AbortController();
+  let loginAbort: AbortController | undefined;
+  let loggingOut: Promise<void> | undefined;
+  let catalogAbort: AbortController | undefined;
+  let lastFailure: number | undefined;
+
+  async function refreshCatalog(store: ChatGPTStore, previous: PlanModel[], signal: AbortSignal) {
+    const auth = await models.getAuth('openai', { signal });
+    signal.throwIfAborted();
+    if (!auth?.auth.apiKey || store.catalog !== previous) return;
+    const catalog = await discoverModels(auth.auth.apiKey, supported, signal);
+    await store.modify('openai', async current => {
+      // Token rotation keeps the same list. Each verified login installs a new one,
+      // even when both accounts happen to have identical entitlements.
+      if (current?.type === 'oauth' && current.pipalModels === previous) return { ...current, ...catalog };
+    }, { signal });
+  }
+
+  function accountCatalog() {
+    const cached = credentials?.catalog;
+    if (!credentials || !cached || catalogAbort || loginAbort || loggingOut || lifetime.signal.aborted) return cached;
+    const now = Date.now();
+    if (recent(credentials.catalogFetchedAt, now, catalogMaxAgeMs) || recent(lastFailure, now, catalogRetryMs)) return cached;
+    const attempt = catalogAbort = new AbortController();
+    void refreshCatalog(credentials, cached, attempt.signal).catch(() => {
+      if (!attempt.signal.aborted) lastFailure = Date.now();
+    }).finally(() => {
+      if (catalogAbort === attempt) catalogAbort = undefined;
+    });
+    return cached;
+  }
+
+  function cancelCatalogRefresh() {
+    catalogAbort?.abort();
+    catalogAbort = undefined;
+    lastFailure = undefined;
+  }
+
+  const selected = configured ? () => [configured] : () => (accountCatalog() ?? []).flatMap(plan => {
     const model = supported.get(plan.id);
     if (!model) return [];
     if (!plan.efforts || !model.reasoning) return [{ ...model, name: plan.name }];
@@ -73,8 +131,7 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
     // example OpenAI calls the disabled level "none" and Pi calls it "off".
     const thinkingLevelMap = { ...model.thinkingLevelMap };
     for (const level of getSupportedThinkingLevels(model)) {
-      const native = thinkingLevelMap[level] ?? (level === 'off' ? 'none' : level);
-      if (!plan.efforts.includes(native)) thinkingLevelMap[level] = null;
+      if (!plan.efforts.includes(nativeEffort(model, level))) thinkingLevelMap[level] = null;
     }
     return [{ ...model, name: plan.name, thinkingLevelMap }];
   });
@@ -89,12 +146,13 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
       ...oauth,
       async login(interaction, options) {
         const credential = await oauth.login(interaction, options);
-        const pipalModels = await discoverModels(credential.access, supported, interaction.signal);
-        return { ...credential, pipalModels };
+        const catalog = await discoverModels(credential.access, supported, interaction.signal);
+        if (!catalog.pipalModels.length) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
+        return { ...credential, ...catalog };
       },
       async refresh(credential, signal) {
         const refreshed = await oauth.refresh(credential, signal);
-        return { ...refreshed, pipalModels: credential.pipalModels };
+        return { ...refreshed, pipalModels: credential.pipalModels, pipalModelsFetchedAt: credential.pipalModelsFetchedAt };
       }
     } };
   }
@@ -117,12 +175,11 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
       reasoning: model.reasoning, supportsImages: model.input.includes('image'), thinkingLevels: getSupportedThinkingLevels(model)
     }));
   }
-  const lifetime = new AbortController();
-  let loginAbort: AbortController | undefined;
   const chatgpt = {
     status() {
-      const model = credentials?.catalog.find(plan => supported.has(plan.id));
-      return { enabled: !!credentials, connected: !!model, model: model ? 'openai/' + model.id : '' };
+      const plans = accountCatalog();
+      const model = plans?.find(plan => supported.has(plan.id));
+      return { enabled: !!credentials, connected: !!plans, model: model ? 'openai/' + model.id : '' };
     },
     async login(interaction: AuthInteraction) {
       if (!credentials) throw new Error('ChatGPT sign-in is disabled while an API-key model is configured.');
@@ -130,6 +187,7 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
       if (process.env.PI_OAUTH_CALLBACK_HOST && process.env.PI_OAUTH_CALLBACK_HOST !== '127.0.0.1') {
         throw new Error('ChatGPT sign-in requires PI_OAUTH_CALLBACK_HOST to be unset or 127.0.0.1.');
       }
+      cancelCatalogRefresh();
       loginAbort = new AbortController();
       const signals = [lifetime.signal, loginAbort.signal];
       if (interaction.signal) signals.push(interaction.signal);
@@ -143,11 +201,14 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
       if (!credentials) throw new Error('ChatGPT is disabled while an API-key model is configured.');
       lifetime.signal.throwIfAborted();
       loginAbort?.abort();
-      await models.logout('openai');
+      cancelCatalogRefresh();
+      loggingOut ??= models.logout('openai').finally(() => { loggingOut = undefined; });
+      await loggingOut;
     }
   };
   async function close() {
     lifetime.abort();
+    cancelCatalogRefresh();
     await credentials?.drain();
   }
   // Saved conversations can still reference a model after its credential is removed.

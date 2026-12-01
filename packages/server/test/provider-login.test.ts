@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { createRuntime, NoEligibleModels } from '@pipal/core';
 import { createApp } from '../src/app.ts';
@@ -84,6 +85,19 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     expect(models).toContainEqual(expect.objectContaining({ id: 'openai/gpt-6.2-sol' }));
     const visible = JSON.stringify({ models, status: await state() });
     for (const secret of [refresh, authCode, access, 'issued-client', 'fixture-id-token', token]) expect(visible).not.toContain(secret);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
+    try {
+      const reply = Promise.withResolvers<Response>();
+      transport.mockReturnValueOnce(reply.promise);
+      const catalog = async () => (await request(owner, 'GET', '/models')).json();
+      expect(await catalog()).toEqual(models);
+      reply.resolve(Response.json({ models: [
+        { visibility: 'list', slug: 'gpt-5.5', supported_reasoning_levels: ['low', 'unknown'] }
+      ] }));
+      await nextTurn();
+      expect(await catalog()).toMatchObject([{ id: 'faux/faux-1' }, { id: 'openai/gpt-5.5', thinkingLevels: ['low'] }]);
+      expect((await state()).model).toBe('openai/gpt-5.5');
+    } finally { clock.mockRestore(); }
     expect((await request(owner, 'DELETE', provider + '/connection')).status).toBe(200);
     expect((await state()).connected).toBe(false);
 

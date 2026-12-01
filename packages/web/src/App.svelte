@@ -59,14 +59,23 @@
   function defaultFor(profileId:string) {
     return profiles.find(p => p.id === profileId)?.model ?? '';
   }
-  async function providerChanged(next:ProviderStatus) {
+  let catalogRequest = 0;
+  async function refreshCatalog(next?:ProviderStatus) {
+    const requestId = ++catalogRequest;
+    const currentRequest = () => requestId === catalogRequest && stage === 'ready';
+    const result = await Promise.all([
+      api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles'), next ?? api<ProviderStatus>('providers/openai/status')
+    ]).catch(error => { if (currentRequest()) throw error; });
+    if (!result || !currentRequest()) return;
     const wasDefault = model === defaultFor(profile);
-    [catalog, profiles] = await Promise.all([api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles')]);
-    provider = next;
-    if (!selected && (wasDefault || !catalog.some(m => m.id === model))) {
-      const nextModel = defaultFor(profile);
-      draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: compatibleLevel(nextModel, thinkingLevel) };
-      if (drafts.has('')) updateDraft(draft);
+    [catalog, profiles, provider] = result;
+    if (!selected) {
+      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? defaultFor(profile) : model;
+      const level = compatibleLevel(nextModel, thinkingLevel);
+      if (nextModel !== model || level !== thinkingLevel) {
+        draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: level };
+        if (drafts.has('')) updateDraft(draft);
+      }
     }
   }
   let catalog = $state.raw<ModelInfo[]>([]);
@@ -334,6 +343,7 @@
     followsTranscript = createScrollFollower(72);
   }
   function lock() {
+    ++catalogRequest;
     reset();
     chatSearch = '';
     drafts.clear();
@@ -1035,6 +1045,7 @@
             onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
             commands={slashCommands} {send} {busy} archived={!!current?.archived}>
             <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
+              onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
               location={workspaceChoice === 'none' && !activeProfile?.locations ? undefined : workspaceChoice} {locations} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
@@ -1097,7 +1108,7 @@
   {/if}
   {#if showLogin}
     {#await loadChatGPTLogin() then ChatGPTLogin}
-      <ChatGPTLogin initial={provider} updated={providerChanged} unauthorized={report} close={() => showLogin = false}/>
+      <ChatGPTLogin initial={provider} updated={refreshCatalog} unauthorized={report} close={() => showLogin = false}/>
     {:catch}
       <p role="alert">Pipal was updated. Reload to continue.</p>
     {/await}

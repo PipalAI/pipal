@@ -1649,6 +1649,7 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   let connected = false;
   let started = false;
   let failNextPoll = true;
+  let additionalModel = false;
   const model = 'openai/test-model';
   const provider = harness.url + '/api/v1/providers/openai/';
   const authorize = 'https://auth.openai.com/api/accounts/authorize?state=test-only';
@@ -1683,7 +1684,8 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   });
   await page.route('**/api/v1/models',route => route.fulfill({json:[
     {id:'faux/faux-1',name:'Local echo',provider:'faux',reasoning:false,thinkingLevels:[]},
-    ...(connected ? [{id:model,name:'Test model',provider:'openai',reasoning:false,thinkingLevels:[]}] : [])
+    ...(connected ? [{id:model,name:'Test model',provider:'openai',reasoning:additionalModel,thinkingLevels:additionalModel ? ['high'] : []}] : []),
+    ...(connected && additionalModel ? [{id:'openai/new-model',name:'New model',provider:'openai',reasoning:false,thinkingLevels:[]}] : [])
   ]}));
   await page.route('**/api/v1/profiles', async route => {
     if (!connected) return route.fallback();
@@ -1738,6 +1740,11 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     await profile.selectOption({label:name});
     await expect(selectedModel).toHaveValue(model);
   }
+  await page.keyboard.press('Escape');
+  additionalModel = true;
+  await page.getByRole('button',{name:/Runtime settings/}).click();
+  await expect(selectedModel.getByRole('option', {name:'New model'})).toHaveCount(1);
+  await expect(runtime.getByRole('combobox',{name:'Thinking'}).getByRole('option',{name:'High'})).toHaveCount(1);
   await page.keyboard.press('Escape');
   expect(submissions).toBe(0);
   await expect(message).toHaveValue('');

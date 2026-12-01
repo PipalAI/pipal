@@ -1,12 +1,13 @@
-import { chmod, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthInteraction, LoginOptions, OAuthCredential } from '@earendil-works/pi-ai';
 import { createRuntime, NoEligibleModels, type PipalRuntime } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 
-const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0 }));
+const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0, account: 'test-only', validForMs: 60_000 }));
 vi.mock('@earendil-works/pi-ai/providers/openai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@earendil-works/pi-ai/providers/openai')>();
   return { openaiProvider() {
@@ -15,7 +16,7 @@ vi.mock('@earendil-works/pi-ai/providers/openai', async (importOriginal) => {
       async login(_interaction: AuthInteraction, options: LoginOptions): Promise<OAuthCredential> {
         expect(options.agentName).toBe('Pipal');
         fixture.devices.push(options.getDeviceId!());
-        return { type: 'oauth', access: 'test-only-access', refresh: 'test-only-refresh', expires: Date.now() + 60_000 };
+        return { type: 'oauth', access: fixture.account + '-access', refresh: fixture.account + '-refresh', expires: Date.now() + fixture.validForMs };
       },
       async refresh(credential: OAuthCredential): Promise<OAuthCredential> {
         expect(credential.refresh).toBe('test-only-refresh');
@@ -34,6 +35,8 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'pipal-chatgpt-'));
   fixture.devices.length = 0;
   fixture.refreshes = 0;
+  fixture.account = 'test-only';
+  fixture.validForMs = 60_000;
   transport = vi.fn(async (url: string, init: RequestInit) => {
     expect(url).toBe('https://api.openai.com/v1/models');
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-only-access');
@@ -114,6 +117,210 @@ it('does not commit a grant when the authenticated model list fails or has no co
   await expect(runtime.chatgpt.login(interaction)).rejects.toThrow(NoEligibleModels);
   expect(runtime.chatgpt.status().connected).toBe(false);
   expect(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8')).not.toContain('test-only');
+});
+
+describe('age-based account discovery', () => {
+  const start = Date.UTC(2026, 6, 1);
+  const ttl = 5 * 60_000;
+  let now: number;
+  let registry: ReturnType<typeof modelRegistry>;
+  const saved = async () => JSON.parse(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8'));
+  const listed = (slug: string, efforts: string[] = ['high']) => ({ visibility: 'list', slug, supported_reasoning_levels: efforts });
+
+  beforeEach(async () => {
+    now = start;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    fixture.validForMs = 3_600_000;
+    registry = modelRegistry({ dataDir: dir });
+    await registry.chatgpt.login(interaction);
+  });
+  afterEach(async () => { await registry.close(); vi.restoreAllMocks(); });
+
+  it('serves the cache during one refresh and publishes the new Pi models and efforts to existing readers', async () => {
+    const initial = registry.catalog();
+    const reply = Promise.withResolvers<Response>();
+    transport.mockReturnValueOnce(reply.promise);
+    now += ttl - 1;
+    expect(registry.catalog()).toEqual(initial);
+    await nextTurn();
+    expect(transport).toHaveBeenCalledOnce();
+    now++;
+    expect(registry.catalog()).toEqual(initial);
+    expect(registry.defaultModel()).toBe('openai/gpt-6.2-sol');
+    expect(registry.models.getModels('openai')).toHaveLength(3);
+    await nextTurn();
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(new Headers(transport.mock.calls[1][1].headers).get('authorization')).toBe('Bearer test-only-access');
+    reply.resolve(Response.json({ models: [
+      { ...listed('gpt-5.5', ['off', 'low', 'minimal', 'unknown']), display_name: 'Updated model' },
+      listed('gpt-6.2-astra', ['max']), listed('unregistered'), { ...listed('gpt-5.4'), visibility: 'hide' }, listed('gpt-5.5')
+    ] }));
+    await nextTurn();
+    const updated = registry.catalog();
+    expect(updated).toMatchObject([
+      { id: 'faux/faux-1' }, { id: 'openai/gpt-5.5', name: 'Updated model', thinkingLevels: ['off', 'low'] },
+      { id: 'openai/gpt-6.2-astra', thinkingLevels: ['max'] }
+    ]);
+    expect(registry.models.getModel('openai', 'gpt-6.2-sol')).toBeUndefined();
+    expect(registry.models.getModel('openai', 'gpt-5.5')?.thinkingLevelMap).toMatchObject({ off: 'none', low: 'low', high: null });
+    expect(registry.defaultModel()).toBe('openai/gpt-5.5');
+    expect((await saved()).credential).toMatchObject({ pipalModelsFetchedAt: now, pipalModels: [
+      { id: 'gpt-5.5', efforts: ['none', 'low'] }, { id: 'gpt-6.2-astra', efforts: ['max'] }
+    ] });
+    await registry.close();
+    registry = modelRegistry({ dataDir: dir });
+    expect(registry.catalog()).toEqual(updated);
+    await nextTurn();
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(fixture.refreshes).toBe(0);
+  });
+
+  it('revalidates a legacy cache, retains it on failures and throttles repeated reads until retry', async () => {
+    const initial = registry.catalog();
+    await registry.close();
+    const legacy = await saved();
+    delete legacy.credential.pipalModelsFetchedAt;
+    await writeFile(join(dir, 'chatgpt-auth.json'), JSON.stringify(legacy));
+    registry = modelRegistry({ dataDir: dir });
+    const failures = [
+      () => { throw new TypeError('network unavailable'); },
+      () => new Response(null, { status: 401 }), () => new Response('{'),
+      () => Response.json({ data: [] }), () => Response.json({ models: [listed('gpt-5.5'), {}] }),
+      () => Response.json({ models: [{ ...listed('gpt-5.5'), supported_reasoning_levels: [{}] }] }),
+      () => Response.json({ models: [{ ...listed('gpt-5.5'), display_name: 'x'.repeat(1_048_576) }] })
+    ];
+    for (const fail of failures) {
+      const calls = transport.mock.calls.length;
+      transport.mockImplementationOnce(fail);
+      expect(registry.catalog()).toEqual(initial);
+      await nextTurn();
+      expect(transport).toHaveBeenCalledTimes(calls + 1);
+      expect(await saved()).toEqual(legacy);
+      now += 59_999;
+      expect(registry.catalog()).toEqual(initial);
+      await nextTurn();
+      expect(transport).toHaveBeenCalledTimes(calls + 1);
+      now++;
+    }
+    transport.mockResolvedValueOnce(Response.json({ models: [listed('gpt-5.4')] }));
+    expect(registry.catalog()).toEqual(initial);
+    await nextTurn();
+    expect(registry.defaultModel()).toBe('openai/gpt-5.4');
+    expect((await saved()).credential.pipalModelsFetchedAt).toBe(now);
+  });
+
+  it('retains the last successful snapshot when discovery times out, even if a late body arrives', async () => {
+    const original = await saved();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    const late = Promise.withResolvers<Response>();
+    transport.mockReturnValueOnce(late.promise);
+    now += ttl;
+    registry.catalog();
+    await nextTurn();
+    expect(timeout).toHaveBeenCalledWith(20_000);
+    deadline.abort();
+    late.resolve(Response.json({ models: [] }));
+    await nextTurn();
+    expect(await saved()).toEqual(original);
+    expect(registry.defaultModel()).toBe('openai/gpt-6.2-sol');
+  });
+
+  it('publishes an authoritative empty intersection, retains the grant across restart and discovers restored access', async () => {
+    for (const models of [[listed('unregistered'), { ...listed('gpt-5.5'), visibility: 'hide' }], []]) {
+      now += ttl;
+      transport.mockResolvedValueOnce(Response.json({ models }));
+      registry.catalog();
+      await nextTurn();
+      expect(registry.catalog().map(model => model.id)).toEqual(['faux/faux-1']);
+      expect(registry.defaultModel()).toBe('faux/faux-1');
+      expect((await saved()).credential).toMatchObject({ access: 'test-only-access', pipalModels: [], pipalModelsFetchedAt: now });
+      await registry.close();
+      registry = modelRegistry({ dataDir: dir });
+      expect(registry.chatgpt.status()).toEqual({ enabled: true, connected: true, model: '' });
+    }
+    now += ttl;
+    transport.mockResolvedValueOnce(Response.json({ models: [listed('gpt-5.5')] }));
+    registry.catalog();
+    await nextTurn();
+    expect(registry.defaultModel()).toBe('openai/gpt-5.5');
+    expect(fixture.devices).toHaveLength(1);
+  });
+
+  it('merges discovery into a concurrently rotated grant and resolves expiring tokens through Pi', async () => {
+    const reply = Promise.withResolvers<Response>();
+    transport.mockReturnValueOnce(reply.promise);
+    now += ttl;
+    registry.catalog();
+    await nextTurn();
+    now = start + fixture.validForMs;
+    const auth = await registry.models.getAuth('openai');
+    expect(auth?.auth.apiKey).toBe('rotated-access');
+    reply.resolve(Response.json({ models: [listed('gpt-5.5')] }));
+    await nextTurn();
+    expect((await saved()).credential).toMatchObject({
+      access: 'rotated-access', refresh: 'rotated-refresh', pipalModels: [{ id: 'gpt-5.5' }], pipalModelsFetchedAt: now
+    });
+    // Reconnect a short-lived grant. Discovery and a chat now race to rotate it.
+    fixture.validForMs = 60_000;
+    await registry.chatgpt.login(interaction);
+    now += ttl;
+    transport.mockResolvedValueOnce(Response.json({ models: [listed('gpt-5.4')] }));
+    registry.catalog();
+    await registry.models.getAuth('openai');
+    await nextTurn();
+    expect(new Headers(transport.mock.lastCall![1].headers).get('authorization')).toBe('Bearer rotated-access');
+    expect(fixture.refreshes).toBe(2);
+    expect(registry.defaultModel()).toBe('openai/gpt-5.4');
+  });
+
+  it.each(['logout', 'account switch', 'close'] as const)('discards a late result after %s', async change => {
+    now += ttl;
+    const late = Promise.withResolvers<Response>();
+    transport.mockReturnValueOnce(late.promise);
+    registry.catalog();
+    await nextTurn();
+    const signal = transport.mock.lastCall![1].signal as AbortSignal;
+    if (change === 'logout') {
+      const done = registry.chatgpt.logout();
+      registry.catalog();
+      await done;
+    } else if (change === 'account switch') {
+      fixture.account = 'second';
+      transport.mockResolvedValueOnce(Response.json({ models: [listed('gpt-6.2-astra')] }));
+      const done = registry.chatgpt.login(interaction);
+      registry.catalog();
+      await done;
+      expect(new Headers(transport.mock.lastCall![1].headers).get('authorization')).toBe('Bearer second-access');
+    } else {
+      await registry.close();
+      registry.catalog();
+    }
+    expect(signal.aborted).toBe(true);
+    const before = await saved();
+    late.resolve(Response.json({ models: [listed('gpt-5.4')] }));
+    await nextTurn();
+    expect(await saved()).toEqual(before);
+    if (change === 'logout') expect(registry.chatgpt.status().connected).toBe(false);
+    if (change === 'account switch') expect(registry.defaultModel()).toBe('openai/gpt-6.2-astra');
+    expect(transport).toHaveBeenCalledTimes(change === 'account switch' ? 3 : 2);
+  });
+
+  it('keeps the previous grant when a replacement sign-in has no eligible model', async () => {
+    const original = await saved();
+    now += ttl;
+    fixture.account = 'second';
+    transport.mockResolvedValueOnce(Response.json({ models: [] }));
+    const login = registry.chatgpt.login(interaction);
+    expect(registry.defaultModel()).toBe('openai/gpt-6.2-sol');
+    await expect(login).rejects.toThrow(NoEligibleModels);
+    expect(await saved()).toEqual(original);
+    transport.mockResolvedValueOnce(Response.json({ models: [listed('gpt-5.5')] }));
+    registry.catalog();
+    await nextTurn();
+    expect(new Headers(transport.mock.lastCall![1].headers).get('authorization')).toBe('Bearer test-only-access');
+    expect(registry.defaultModel()).toBe('openai/gpt-5.5');
+  });
 });
 
 it('isolates explicit API keys from a stored OAuth grant and checks credential-file permissions', async () => {

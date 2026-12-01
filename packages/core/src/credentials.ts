@@ -4,8 +4,9 @@ import { dirname, join } from 'node:path';
 import type { AuthOperationOptions, Credential, CredentialStore, OAuthCredential } from '@earendil-works/pi-ai';
 
 export interface PlanModel { id: string; name: string; efforts?: string[] }
-interface ChatGPTCredential extends OAuthCredential { pipalModels: PlanModel[] }
+interface ChatGPTCredential extends OAuthCredential { pipalModels: PlanModel[]; pipalModelsFetchedAt?: number }
 type Saved = { deviceId: string; credential?: ChatGPTCredential };
+const maxFileBytes = 1_048_576;
 
 function isPlanModel(value: unknown): value is PlanModel {
   if (!value || typeof value !== 'object') return false;
@@ -19,7 +20,8 @@ function isChatGPTCredential(value: unknown): value is ChatGPTCredential {
   const credential = value as Partial<ChatGPTCredential>;
   return credential.type === 'oauth' && typeof credential.access === 'string' && !!credential.access
     && typeof credential.refresh === 'string' && !!credential.refresh && Number.isFinite(credential.expires)
-    && Array.isArray(credential.pipalModels) && credential.pipalModels.length > 0 && credential.pipalModels.every(isPlanModel);
+    && (credential.pipalModelsFetchedAt === undefined || (Number.isSafeInteger(credential.pipalModelsFetchedAt) && credential.pipalModelsFetchedAt >= 0))
+    && Array.isArray(credential.pipalModels) && credential.pipalModels.every(isPlanModel);
 }
 
 // The durable-store owner lock also covers this file. Rename replaces the complete
@@ -39,7 +41,7 @@ export class ChatGPTStore implements CredentialStore {
     }
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) || stat.size > 1_048_576) {
+      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) || stat.size > maxFileBytes) {
         throw new Error('The Pipal ChatGPT credential file must be a private regular file (mode 0600).');
       }
       let data;
@@ -54,10 +56,12 @@ export class ChatGPTStore implements CredentialStore {
   }
 
   private replace(next: Saved) {
+    const contents = JSON.stringify(next);
+    if (Buffer.byteLength(contents) > maxFileBytes) throw new Error('The Pipal ChatGPT credential file would exceed its size limit.');
     const temp = this.path + '.' + randomUUID() + '.tmp';
     const fd = openSync(temp, 'wx', 0o600);
     try {
-      try { writeFileSync(fd, JSON.stringify(next)); fsyncSync(fd); }
+      try { writeFileSync(fd, contents); fsyncSync(fd); }
       finally { closeSync(fd); }
       renameSync(temp, this.path);
     } catch (error) {
@@ -74,7 +78,8 @@ export class ChatGPTStore implements CredentialStore {
     return this.saved!.deviceId;
   }
 
-  get catalog(): PlanModel[] { return this.saved?.credential?.pipalModels ?? []; }
+  get catalog() { return this.saved?.credential?.pipalModels; }
+  get catalogFetchedAt() { return this.saved?.credential?.pipalModelsFetchedAt; }
 
   async read(id: string, options?: AuthOperationOptions) {
     options?.signal?.throwIfAborted();

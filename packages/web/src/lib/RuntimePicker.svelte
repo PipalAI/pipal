@@ -10,7 +10,7 @@
     { id: 'yolo', name: 'YOLO in this chat' }
   ];
   let {
-    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking
+    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking, onopen
   }: {
     profiles: ProfileInfo[];
     models: ModelInfo[];
@@ -31,6 +31,7 @@
     onprofile: (id: string) => void;
     onmodel: (id: string) => void;
     onthinking: (level: ThinkingLevel | null) => void;
+    onopen: () => void;
   } = $props();
 
   const panelId = $props.id();
@@ -116,7 +117,8 @@
     <path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
 </button>
-<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}>
+<div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}
+  ontoggle={(event) => { if (event.newState === 'open') onopen(); }}>
   <div class="panel-heading">
     <div>
       <h2>Runtime</h2>
