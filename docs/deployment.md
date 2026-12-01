@@ -66,18 +66,26 @@ If you configure `auth = "token"` instead, read `/var/lib/pipal/access-token` on
 
 ### Connect ChatGPT from your browser
 
-Connect the workspace once from **Settings → Connect ChatGPT**. Approve access in the OpenAI tab. If that tab says **This site can’t be reached**, copy its entire address and paste it into **Return link** in the original Pipal tab. Once Pipal shows **Connected**, the saved connection works across devices. [Connect ChatGPT](server.md#connect-chatgpt)
+Connect the workspace once from **Settings → Account → Connect ChatGPT**. Approve access in the OpenAI tab. If that tab says **This site can’t be reached**, copy its entire address and paste it into **Return link** in the original Pipal tab. Once Pipal shows **Connected**, the saved connection works across devices. [Connect ChatGPT](server.md#connect-chatgpt)
 
-## Add an isolated project
+<a id="add-an-isolated-project"></a>
 
-Developer gets Bash and a persistent, writable `/workspace` when the server enables the Docker project tools. A new volume starts empty. The bundled Developer profile already requests the tools. **Settings → Browser extensions** controls features in the browser.
+## Configure a Developer workspace
+
+Open **Settings → Workspace** to choose the allowed locations and the default for new chats. A fresh installation starts with workspace execution off. On upgrade, an explicitly configured SSH or offline Docker workspace keeps its previous behavior.
+
+### Run projects on the Pipal host
+
+Sign in and enable **This machine**, then choose **Save changes**. Pipal starts Bash directly as its service account on Linux or macOS. The panel shows the actual user, host and projects directory. Approved commands, including package install scripts, have this account’s access to the chat database and saved model login. The bundled service writes local projects under `/var/lib/pipal/projects/`. With the default source checkout configuration the path is `data/projects/`. If the operator set an explicit `extensions.enabled` list, include `pipal.bash` and `pipal.coding` for Developer.
+
+Start a new Developer chat and select or name a project in **Runtime**. The first send creates the folder. Ask Developer to run `pwd` to see exactly where it is working. Docker is optional for native tools. To start containers, give the service account access to its own rootless Docker engine and install the Docker CLI. Detached containers, images and named volumes live on that engine. The packaged systemd unit needs its rootless socket exposed as described below. [Connect the Docker engine](#connect-the-docker-engine)
 
 ### Use a persistent development account
 
 For projects that download dependencies or run services between tool calls, choose `extensions.development_workspace`. The terminal, file tools and developer workers for a chat use the same Linux account and project directory. The account can access its other projects and network. Use a dedicated machine or account with its own Docker daemon, separate from Pipal's database, credentials and SSH key. On a shared host, give the development account ordinary user permissions and keep the Pipal account, sudo access and the host's rootful Docker socket outside its reach.
 
 1. On the development machine, create an unprivileged account such as `pipal-dev` and a directory it owns, such as `/home/pipal-dev/projects`. Install Bash, Node.js 18 or newer, and the tools the projects need. For Docker workloads, install rootless Docker for that account, enable its systemd user manager with linger, and select its rootless Docker CLI context. In a fresh noninteractive login, `docker info --format '{{json .SecurityOptions}}'` should include `name=rootless`. [Docker rootless installation](https://docs.docker.com/engine/security/rootless/)
-2. Give the Pipal service account a dedicated SSH key for that login. Install its public key in the development account's `authorized_keys`. Verify the server's host key through a trusted channel and add it to a known-hosts file readable by Pipal. A `development.ssh` next to Pipal's configuration can specify the destination and key files.
+2. Install the OpenSSH client on the Pipal host and give the service account a dedicated key for that login. Install its public key in the development account's `authorized_keys`. Verify the server's host key through a trusted channel and add it to a known-hosts file readable by Pipal. A `development.ssh` next to Pipal's configuration can specify the destination and key files.
 
    ```sshconfig
    Host development
@@ -87,7 +95,15 @@ For projects that download dependencies or run services between tool calls, choo
      UserKnownHostsFile /var/lib/pipal/ssh/known_hosts
    ```
 
-3. Select the development backend in Pipal's configuration. With a custom `extensions.enabled` list, include `pipal.coding`, `pipal.bash`, and `pipal.delegate` for workers. With the default list, the stanza below enables the project tools.
+   On the Pipal host, check the same noninteractive login its service will use. The packaged unit hides `/home` and `/run/user`, so keep the client key and pinned hosts file in a service-readable location such as the one above. For a workspace using Docker Compose, verify the account, project directory, Node, rootless engine and Compose in one login.
+
+   ```sh
+   sudo -u pipal -H ssh -T -F /etc/pipal/development.ssh \
+     -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -l pipal-dev development \
+     'set -e; id -un; cd /home/pipal-dev/projects; test -w .; node --version; docker info --format "{{json .SecurityOptions}}"; docker compose version'
+   ```
+
+3. Select the development backend in Pipal's configuration. On an installation using `[extensions.project_shell]`, save a copy of its configuration and replace that table. Those tables configure alternative operator-provided backends. Either can be used alongside **This machine**. With a custom `extensions.enabled` list, include `pipal.coding`, `pipal.bash`, and `pipal.delegate` for workers. With the default list, the stanza below enables the project tools.
 
    ```toml
    [extensions.development_workspace]
@@ -97,9 +113,11 @@ For projects that download dependencies or run services between tool calls, choo
    projects_root = "/home/pipal-dev/projects"
    ```
 
-4. Restart Pipal and open a new Developer chat. In the composer's runtime settings, keep the suggested `pipal-scratch`, type a **Project name**, or select an existing **Project**. The first send creates the named folder if needed. Later chats remember the last selection in that browser. Start with `pwd` and `docker info` to verify the connection. If the startup probe fails, the server logs the reason and disables the project tools until the next startup.
+4. Restart Pipal to load the SSH configuration and open **Settings → Workspace**. Enable **SSH machine** if needed and save. In a new Developer chat, open Runtime and select the SSH location. Keep `pipal-scratch`, type a project name, or select an existing project. The first send opens the folder on the remote account. Ask for `pwd` and `docker info` to verify the destination and its engine. After a connection failure, restore connectivity and use **Retry connection** in Settings to reconnect existing chats to their original projects.
 
 Pipal lists direct project directories under `projects_root`. A name can contain up to 64 letters, numbers, internal spaces, hyphens or underscores and must start with a letter or number. Existing `[extensions.development_workspace.projects]` entries still map their names to their original directories. With only those entries configured, Pipal creates user-named directories under `.pipal-projects` inside the first configured directory.
+
+When switching from a Docker volume, keep a backup of the volume. To carry work forward, copy the desired checkout, including uncommitted and untracked files, to a directory owned by the development account under `projects_root`. Select it in a new Developer chat and review the first workspace approval. Chat history stays in Pipal's store. The previous backend's workspace approvals are bound to that backend.
 
 A foreground Bash call accepts a timeout from 1 to 3600 seconds. Use `docker compose up -d`, a detached container or a systemd user service for a server that should survive a command, a closed chat and a Pipal restart. A published container port such as `127.0.0.1:3000:3000` is reachable on the development machine. A browser on another device needs its own route or tunnel. Use the service's restart policy to control behavior after a machine reboot.
 
@@ -171,9 +189,9 @@ volume = "pipal-project"
 allow_git_clone = true
 ```
 
-1. With Docker running, run `sudo systemctl restart pipal`. In a signed-in browser open `/ai/api/v1/extensions` on your Pipal origin (adjust `/ai` to your deployment prefix). Look for both extension names.
-2. In the composer choose **Developer** and a tool-capable model. Ask it to run `pwd && f=$(mktemp ./pipal-check.XXXXXX) && echo ok > "$f" && cat "$f" && rm "$f"`. With the default approvals, choose **Approve** for Bash. The command prints `/workspace` and `ok` and removes its temporary file. Existing chats pick up the tools on their next message.
-3. If either extension is missing, check `sudo journalctl -u pipal -b -n 50 --no-pager` for the engine, image, volume, or configuration error. The health endpoint can stay green when project tools are disabled. Fix the reported cause and restart Pipal. Also restart Pipal if Docker starts later at boot or recreates the socket, so the service binds the current socket.
+1. After changing TOML, restart Pipal and open **Settings → Workspace**. Enable **Offline Docker** if needed. Its probe checks the configured engine, image and volume.
+2. Open a new Developer chat, select **Offline Docker** in Runtime, and ask it to run `pwd`. Approve the command. The result should be `/workspace`.
+3. If the probe fails, check the error in Settings and the service journal. Restore the engine, image or volume, then retry in Settings. If the packaged unit’s socket bind mount points to an obsolete socket after Docker restarts, restart the Pipal service to refresh that mount.
 
 When you want a repository, ask Developer to clone the repository URL into a folder you name. With `allow_git_clone = true`, Developer calls `git_clone` and the default approval card shows the URL and destination. Supply an HTTP(S) URL that the engine can reach without credentials. The tool returns `/workspace/<folder>` on success. Each checkout needs a new folder name. Only the Git fetch container gets network access and it mounts just a fresh staging directory. Bash and file tools remain offline. This requires Git in the image and Docker CLI and Engine 26 or newer for volume subpaths. [Docker volume subpaths](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
 

@@ -13,6 +13,10 @@ tar -czf "$backup_dir/data.tar.gz" -C ./data .
 
 The archive contains conversations, original uploads, any access token and passkey store, any saved ChatGPT refresh credential and any data that host extensions keep under `extensions/`. Keep it private. Save the matching config, profile directory, workspace files and any Docker project volume separately as needed, and provision any provider credentials through your usual secret store. Record the Pipal commit (`git rev-parse HEAD`) with the backup.
 
+The archive also includes the saved workspace settings and local projects under `projects/`. Stop any applications writing into those folders before taking a consistent snapshot. Back up local Docker volumes and databases from the service account’s Docker engine separately.
+
+For an SSH workspace, back up `projects_root` and any separately mapped project directories on the development machine. Include uncommitted source, Compose files and the data in each application's Docker volumes or databases. Use database dumps or stop the relevant writers for a consistent copy. Stopping Pipal closes its connection while detached services can keep writing on the development machine. Keep the dedicated SSH identity and verified host key with the private deployment configuration. After a restore, open a new Developer chat if the machine or project directory identity changed. [Persistent development accounts](deployment.md#use-a-persistent-development-account)
+
 Restore into a new private directory. Use only backups from a trusted source.
 
 ```sh

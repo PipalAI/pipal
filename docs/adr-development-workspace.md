@@ -2,13 +2,13 @@
 
 ## Decision
 
-Give the operator a choice of execution environments. The existing offline project container suits bounded edits and commands. For software development, the operator can opt into a dedicated Linux account on a persistent machine. All Developer chats that select the same project work in the same checkout, with the same dependency caches and services. The working directory is a convenience for navigation. The account is the isolation boundary.
+The signed-in owner can enable persistent development locations once in **Settings → Workspace**. **This machine** runs commands directly as the Pipal service user, matching Terry’s single-user deployment. **SSH machine** runs commands under a configured development login. Either can download dependencies and start detached services on its own machine. A new installation starts with execution off. An upgrade keeps an explicitly configured SSH or offline Docker project. [Local and SSH comparison](development-workspace-comparison.md)
 
-The operator configures an SSH destination and a parent directory for projects. Users can name a project from the composer and reuse it across chats. The operator can also bind names to specific existing directories. Pipal connects with a dedicated key and verifies the host key. The development account owns its home, toolchains and rootless Docker daemon. The Pipal service account owns the chat database and provider credentials. The development account needs ordinary outbound network access for Git, image registries and package managers.
+On this machine the project is an ordinary directory under `<storage.data_dir>/projects`. Bash has the service account’s access to files, including its chat database and saved model login. For SSH, the operator sets up a key, verified host and writable projects directory. Each machine provides its own toolchains, dependency caches and Docker engine. The working directory establishes where commands start. The OS account determines what they can access.
 
 ## What belongs to a chat
 
-A new chat suggests `pipal-scratch` on first use and remembers the last selected project in that browser. Before sending, the user can type a name or select an existing project. The first send creates the directory if needed and pins the chat to its identity. A delegated developer inherits that binding. A replacement directory or account requires a new chat. Existing approvals apply only to the workspace identity and chat in which they were granted. Selecting a project and granting automatic approval are separate decisions.
+A new chat suggests `pipal-scratch` on first use and remembers the last selected project for each location in that browser. Before sending, the user can type a name or select an existing project. The first send creates the directory if needed and pins the chat to its identity. A delegated developer inherits that binding. A replacement directory or account requires a new chat. Existing approvals apply only to the workspace identity and chat in which they were granted. Changing the default affects future chats. Disabling a location revokes workspace calls there and cancels pending approvals. Re-enabling it restores access for chats whose directory identity still matches. Selecting a project and granting automatic approval are separate decisions.
 
 ## What keeps running
 

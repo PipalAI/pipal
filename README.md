@@ -68,7 +68,7 @@ Click the context meter beside Send to see how much of the selected model’s wi
 New conversations start with the **Chat** profile, which can automatically delegate to a specialist. To work directly with a specialist, choose its profile in the new-chat composer, under **Runtime → Profile**, or in the quick switcher. Open **Starters** in the composer toolbar for editable prompts, or type `/starter` to insert one.
 
 - **Chat** handles general questions, editing, and planning. Use **Polish a draft** or **Plan a project** from its starters.
-- **Developer** publishes web demos and works from code you paste or attach. With an [isolated Docker project](#project-access) configured, it also reads and edits the project's files and runs its checks.
+- **Developer** publishes web demos and works from code you paste or attach. With a [Developer workspace](#project-access) enabled, it also reads and edits the selected project's files and runs commands.
 - **Code reviewer** checks a supplied patch and reports concrete regressions with locations and triggering conditions. With host project inspection enabled, it also traces callers and tests.
 - **Sysadmin** checks live memory, CPU, disk capacity, and service status on the machine running Pipal. Try “What's taking the most RAM on this system?” with a tool-capable model, or share a log for diagnosis.
 
@@ -112,11 +112,13 @@ To enable web search, add `"pipal.web-search"` to `extensions.enabled`, restart,
 
 ### Project access
 
-Project files are opt-in. Configure an isolated Docker project to give Developer `read`, `edit`, `write`, and `bash`. Each edit, write, or command waits for your approval in the transcript, including when Chat delegates the work to Developer. A waiting request doesn't expire or use up the run's time limit, and **Stop** cancels it. Select **YOLO in this chat** under Runtime to allow these actions automatically inside that project. The project tools need Docker engine access, which is root-equivalent on a rootful engine, so prefer rootless Docker or a dedicated engine. Docker sets no size limit on the project volume, so keep the engine's data on a dedicated filesystem or quota and monitor its free space. [Set up a Developer workspace on Linux](docs/deployment.md#add-an-isolated-project) · [Project tools and shells](docs/server.md#project-tools-and-shells)
+Open **Settings → Workspace**, enable **This machine** or a configured **SSH machine**, and save. The first enabled location becomes the default for new chats. On this machine, Bash runs as the Pipal service user and has that account’s access to files, including chats and the saved model login. Local projects live under `<storage.data_dir>/projects/`. SSH puts the files, dependency downloads and services on the configured development account. Settings shows the exact account and directory. [Compare the two locations](docs/development-workspace-comparison.md)
+
+In a new Developer chat, **Runtime** shows the location and suggests `pipal-scratch`. Select an existing project or enter your own name before sending. That chat and its workers keep their location and project when the default changes. File edits and shell commands ask for approval unless you select **YOLO in this chat**. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
 
 If a reply times out or you stop it, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
 
-The project volume can start empty. With `extensions.project_shell.allow_git_clone = true`, ask Developer to clone an HTTP(S) repository into a new workspace folder whenever you need it. The checkout persists across tool calls and chats.
+The offline Docker project uses a named volume that can start empty. Use rootless Docker or a dedicated engine. A rootful engine on the Pipal host gives root-equivalent access, and the volume can grow to fill its filesystem. With `extensions.project_shell.allow_git_clone = true`, ask Developer to clone an HTTP(S) repository into a new workspace folder whenever you need it. The checkout persists across tool calls and chats.
 
 Code reviewer can't see the Docker project, so Developer sends it the relevant diff, surrounding code, and behavior to verify when it delegates a review. `pipal.project-read` separately gives Code reviewer read and search access to a host directory, which may not include Developer's changes.
 
@@ -133,7 +135,7 @@ Use an operator-controlled workspace. Keep credentials outside it and prevent un
 
 ## Customize Pipal
 
-Open **Settings → Browser extensions** to turn an installed UI extension on or off, including the bundled prompt starters. Choose **Reload to apply** when you’re ready. Pipal remembers the choice for this workspace in this browser.
+Open **Settings → Extensions** to turn an installed UI extension on or off, including the bundled prompt starters. Choose **Reload to apply** when you’re ready. Pipal remembers the choice for this workspace in this browser.
 
 Clone a UI extension beside your Pipal checkout and review the Git commit you want to run. From the Pipal root, use `pnpm ui-extension enable <id> <checkout> <full-commit>`, then rebuild and reload the workspace. The build uses the approved revision even if the checkout changes. A repository can also supply model-callable tools, which the operator enables separately. [Package, install and update an extension](docs/customization.md#install-from-git)
 
