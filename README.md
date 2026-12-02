@@ -118,7 +118,9 @@ To work locally, open **Settings → Workspace**, check **This machine**, and sa
 
 To build under another account or on another machine, open **Advanced** in the Workspace tab for SSH setup instructions. A configured **SSH machine** appears alongside **This machine**. If you enable both, choose a default for new chats and switch locations in **Runtime** before your first message. [Compare the two locations](docs/development-workspace-comparison.md)
 
-In a new Developer chat, **Runtime** shows the location and suggests `pipal-scratch`. Select an existing project or enter your own name before sending. That chat and its workers keep their location and project when the default changes. File edits and shell commands ask for approval unless you select **YOLO in this chat**. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
+In a new Developer chat, **Runtime** shows the location and suggests `pipal-scratch`. Select an existing project or enter your own name before sending. That chat and its workers keep their location and project when the default changes. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
+
+File edits and shell commands ask for approval by default. Enable **Start new chats in YOLO mode** in **Settings → Workspace** to approve these actions automatically in new chats with workspace access. Use **Runtime → Workspace approvals** to choose the mode for a specific chat.
 
 Ask Developer for a Git patch or another project file. Its **Download file** link saves the published version, even if the workspace changes later.
 

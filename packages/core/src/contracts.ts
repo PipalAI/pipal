@@ -13,6 +13,7 @@ export interface WorkspacePreferences {
   revision: number;
   enabled: WorkspaceLocation[];
   defaultLocation: WorkspaceLocation | null;
+  defaultYolo?: boolean;
 }
 export function sameWorkspaceSelection(saved: WorkspacePreferences, next: Omit<WorkspacePreferences, 'revision'>) {
   return saved.defaultLocation === next.defaultLocation && saved.enabled.length === next.enabled.length
@@ -90,6 +91,7 @@ export interface ProfileInfo {
   workspace?: true;
   locations?: WorkspaceLocationInfo[];
   defaultLocation?: WorkspaceLocation | null;
+  defaultYolo?: true;
   projects?: string[];
   canCreateProjects?: true;
 }

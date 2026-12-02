@@ -50,7 +50,7 @@ Default for new chats    [ This machine ▾ ]
 
 The composer shows the destination and project together, for example **This machine · pipal-scratch**. With multiple locations enabled, Runtime lets the owner pick another for this new chat before the first send. The browser remembers the last project separately for each location and suggests `pipal-scratch` on first use.
 
-The first message pins the chat to the location and project shown in the composer. If that location was disabled in another browser, the composer asks the owner to pick an enabled one. Follow-up prompts and workers use the pinned location. **Ask before edits and commands** remains the default approval setting. **YOLO in this chat** is a separate choice.
+The first message pins the chat to the location and project shown in the composer. If that location was disabled in another browser, the composer asks the owner to pick an enabled one. Follow-up prompts and workers use the pinned location. **Settings → Workspace** sets the default approval mode for new chats. **Runtime → Workspace approvals** lets you choose the mode for each chat.
 
 ### Changing the setting later
 

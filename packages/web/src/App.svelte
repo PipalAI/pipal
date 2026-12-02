@@ -89,7 +89,7 @@
     profile: '', model: '', thinkingLevel: null
   });
   let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
-  let { profile, model, thinkingLevel, yolo, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
+  let { profile, model, thinkingLevel, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
   let activeProfile = $derived(profiles.find(item => item.id === profile));
   let activeProjects = $derived(projectAccess(activeProfile, workspaceChoice));
   let locations = $derived(selected ? [] : locationOptions(activeProfile?.locations, workspaceChoice));
@@ -102,6 +102,9 @@
     if (selected || destination?.unavailable) return 'unavailable';
     return '';
   });
+  let draftYolo = $derived(!unavailableReason && (workspaceChoice ? !!activeProjects : !!activeProfile?.workspace)
+    && (draftSettings.yolo ?? activeProfile?.defaultYolo ?? false));
+  let yolo = $derived(selected ? rowsById.get(selected)?.yolo : draftYolo);
   let activeModel = $derived(catalog.find(item => item.id === model));
   let archived = $state(false);
   let chatSearch = $state('');
@@ -564,7 +567,8 @@
     if (workspaceChoice && activeProjects?.canCreateProjects && project && developmentProjectName.test(project)) {
       rememberProject(project, workspaceChoice);
     }
-    draftSettings = { ...draftSettings, location, project: preferredProject(activeProfile, location), yolo: undefined };
+    draftSettings = { ...draftSettings, location, project: preferredProject(activeProfile, location),
+      yolo: draftSettings.yolo === false ? false : undefined };
     updateDraft(draft);
     error = '';
   }
@@ -627,7 +631,8 @@
       const sameLocation = location === previous;
       const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(activeProfile, location);
       if (location !== previous || project !== draftSettings.project) {
-        draftSettings = { ...draftSettings, location, project, yolo: sameLocation ? draftSettings.yolo : undefined };
+        draftSettings = { ...draftSettings, location, project,
+          yolo: sameLocation || draftSettings.yolo === false ? draftSettings.yolo : undefined };
         if (drafts.has('')) updateDraft(draft);
       }
     } catch (e) {
@@ -684,7 +689,8 @@
     try {
       if (!id) {
         const title = (text || pending.attachments[0].name).split(/\r?\n/,1)[0].slice(0,72);
-        const settings = { ...draftSettings };
+        // Keep the approval mode shown in the composer if another session changes the default.
+        const settings = { ...draftSettings, yolo: draftYolo };
         const attempt = pending.creation;
         const sameBinding = attempt && attempt.project === settings.project && restoredLocation(attempt) === settings.location;
         const creation = sameBinding ? { ...attempt, location: settings.location } : { ...settings, title, requestId: crypto.randomUUID() };
@@ -740,8 +746,11 @@
   }
   async function change(patch:ConversationPatch) {
     if (!selected) {
-      if (patch.profile) selectDraftProfile(patch.profile);
-      else if (patch.model) {
+      if (patch.profile) {
+        const ask = draftSettings.yolo === false;
+        selectDraftProfile(patch.profile);
+        if (ask) draftSettings.yolo = false;
+      } else if (patch.model) {
         draftSettings.model = patch.model;
         draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
       } else if (patch.thinkingLevel !== undefined) draftSettings.thinkingLevel = patch.thinkingLevel;
@@ -749,8 +758,8 @@
         draftSettings.project = patch.project;
         if (activeProjects?.projects?.includes(patch.project)) rememberProject(patch.project, workspaceChoice);
       }
-      else if (patch.yolo !== undefined) draftSettings.yolo = patch.yolo ? true : undefined;
-      if (patch.project !== undefined || drafts.has('')) updateDraft(draft);
+      else if (patch.yolo !== undefined) draftSettings.yolo = patch.yolo;
+      if (patch.project !== undefined || patch.yolo !== undefined || drafts.has('')) updateDraft(draft);
       return;
     }
     await saveConversation(selected, patch);

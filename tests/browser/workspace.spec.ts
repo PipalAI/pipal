@@ -511,6 +511,66 @@ function locationFixture() {
   return { profiles: [developer], extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
 }
 
+test('starts new chats in YOLO mode by default and remembers a draft approval override', async ({ page }) => {
+  const options = locationFixture();
+  const prefs = options.workspaceApproval.locations.settings();
+  prefs.enabled = ['local'];
+  prefs.defaultLocation = 'local';
+  await withBrowserHost({
+    ...options,
+    mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
+      ? fauxAssistantMessage('Command finished.')
+      : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })
+  }, async ({ url, token }) => {
+    await signIn(page, url, token);
+    const runtime = page.getByRole('button', { name: /^Runtime settings/ });
+    const preference = page.getByRole('checkbox', { name: 'Start new chats in YOLO mode' });
+    const approval = page.getByRole('region', { name: 'Workspace approval' });
+    const allow = approval.getByRole('button', { name: 'Approve', exact: true });
+    const openSettings = async () => {
+      await send(page, '/settings');
+      await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    };
+    const saveSettings = async () => {
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect(page.getByText('Workspace settings saved.', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Close settings' }).click();
+    };
+
+    await openSettings();
+    await expect(preference).not.toBeChecked();
+    await preference.check();
+    await saveSettings();
+    await expect(runtime).toHaveAccessibleName(/YOLO/);
+    await page.reload();
+    await expect(runtime).toHaveAccessibleName(/YOLO/);
+    await send(page, 'Run without approval.');
+    await expect(page.getByText('Command finished.', { exact: true })).toBeVisible();
+    const yoloChat = page.url();
+
+    await send(page, '/new');
+    await runtime.click();
+    const mode = page.getByLabel('Workspace approvals');
+    await expect(mode).toHaveValue('yolo');
+    await mode.selectOption('ask');
+    await page.reload();
+    await expect(runtime).not.toHaveAccessibleName(/YOLO/);
+    await send(page, 'Ask before running.');
+    await expect(approval).toContainText('"command": "pwd"');
+    await allow.click();
+    await expect(page.getByText('Command finished.', { exact: true })).toBeVisible();
+
+    await openSettings();
+    await expect(preference).toBeChecked();
+    await preference.uncheck();
+    await saveSettings();
+    await page.goto(yoloChat);
+    await expect(runtime).toHaveAccessibleName(/YOLO/);
+    await send(page, '/new');
+    await expect(runtime).not.toHaveAccessibleName(/YOLO/);
+  });
+});
+
 test('labels Docker and explains shell network access in Settings and Runtime', async ({ page }) => {
   const options = locationFixture();
   const settings = options.workspaceApproval.locations.settings();
@@ -706,7 +766,7 @@ test('keeps SSH setup under Advanced and explicitly creates chats with the works
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const preferences = page.getByRole('region', { name: 'Developer workspace' });
-    await expect(preferences.getByRole('checkbox')).toHaveCount(1);
+    await expect(preferences.getByRole('checkbox', { name: 'SSH machine', exact: true })).toHaveCount(0);
     await expect(preferences.getByRole('checkbox', { name: 'This machine' })).not.toBeChecked();
     await expect(preferences.getByLabel('Default for new chats')).toHaveCount(0);
     await expect(preferences.getByText(setup)).toBeHidden();

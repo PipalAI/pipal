@@ -1730,7 +1730,8 @@ it('recovers pre-location SSH creation receipts only for the same request and de
   await runtime.close();
   const local = { scope: 'local', projects: [{ id: 'Existing', directory: '/local/Existing', scope: 'local-existing' }] };
   const locations: WorkspaceLocations = {
-    settings: () => ({ revision: 1, enabled: ['ssh', 'local'], defaultLocation: 'local', locations: [{ id: 'ssh' }, { id: 'local' }] }),
+    settings: () => ({ revision: 1, enabled: ['ssh', 'local'], defaultLocation: 'local', defaultYolo: true,
+      locations: [{ id: 'ssh' }, { id: 'local' }] }),
     binding: where => where === 'local' ? local : where === 'ssh' ? ssh : undefined,
     save: async () => { throw new Error('Unexpected settings write.'); }
   };
@@ -1739,13 +1740,16 @@ it('recovers pre-location SSH creation receipts only for the same request and de
     await expect(runtime.create({ project, location: 'local' }, key)).rejects.toMatchObject({ status: 409 });
     await expect(runtime.create({ project, location: 'ssh', title: 'Changed' }, key)).rejects.toMatchObject({ status: 409 });
   }
-  expect(await runtime.create({ project: 'Existing', location: 'ssh' }, complete)).toMatchObject({ id, location: 'ssh' });
+  const finishedBeforeUpgrade = await runtime.create({ project: 'Existing', location: 'ssh' }, complete);
+  expect(finishedBeforeUpgrade).toMatchObject({ id, location: 'ssh' });
+  expect(finishedBeforeUpgrade.yolo).toBeUndefined();
   const finished = await runtime.create({ project: 'New', location: 'ssh' }, pending);
   expect(finished).toMatchObject({ project: 'New', location: 'ssh' });
+  expect(finished.yolo).toBeUndefined();
   expect((await runtime.create({ project: 'New' }, pending)).id).toBe(finished.id);
   expect(await runtime.list()).toHaveLength(2);
   const current = crypto.randomUUID();
-  expect((await runtime.create({ project: 'Existing' }, current)).location).toBe('local');
+  expect(await runtime.create({ project: 'Existing' }, current)).toMatchObject({ location: 'local', yolo: true });
   await expect(runtime.create({ project: 'Existing', location: 'ssh' }, current)).rejects.toMatchObject({ status: 409 });
 });
 

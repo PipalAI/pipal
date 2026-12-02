@@ -64,7 +64,8 @@ const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimu
 const workspacePreferences = compileRequest(obj({
   revision: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   enabled: arr(oneOf(workspaceLocations), { uniqueItems: true }),
-  defaultLocation: nullable(oneOf(workspaceLocations))
+  defaultLocation: nullable(oneOf(workspaceLocations)),
+  defaultYolo: opt(bool())
 }));
 const conversationFields = {
   title: opt(name), profile: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),

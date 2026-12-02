@@ -145,6 +145,46 @@ localTest('enables local execution through Settings, revokes outstanding approva
   expect(await runtime.create({ profile: 'developer' })).toMatchObject({ location: 'local', project: 'pipal-scratch' });
 }, 60_000);
 
+localTest('persists the YOLO default and applies it only when creating eligible chats', async () => {
+  await open();
+  const update = (defaultYolo: boolean) => request('PUT', '/settings/workspace', {
+    revision: runtime.workspaceSettings!.revision, enabled: ['local'], defaultLocation: 'local', defaultYolo
+  });
+  const input = { profile: 'developer', requestId: randomUUID() };
+  async function create(fields: Record<string, unknown>) {
+    const response = await request('POST', '/conversations', fields);
+    expect(response.status).toBe(201);
+    return await response.json() as ConversationSnapshot;
+  }
+
+  expect(runtime.workspaceSettings?.defaultYolo).toBe(false);
+  expect((await save(['local'], 'local')).status).toBe(200);
+  const original = await create(input);
+  expect(original.yolo).toBeUndefined();
+
+  const enabled = await update(true);
+  expect(enabled.status).toBe(200);
+  expect(await enabled.json()).toMatchObject({ defaultYolo: true });
+  expect((await save(['local'], 'local')).status).toBe(200);
+  await runtime.close();
+  await open();
+  expect(runtime.workspaceSettings?.defaultYolo).toBe(true);
+  expect(runtime.profiles[0].defaultYolo).toBe(true);
+  const retried = await create(input);
+  expect(retried.id).toBe(original.id);
+  expect(retried.yolo).toBeUndefined();
+  expect((await create({ profile: 'developer', location: 'none' })).yolo).toBeUndefined();
+  expect((await create({ profile: 'developer', yolo: false })).yolo).toBeUndefined();
+  const inherited = { ...input, requestId: randomUUID() };
+  const auto = await create(inherited);
+  expect(auto.yolo).toBe(true);
+
+  expect((await update(false)).status).toBe(200);
+  expect((await create({ profile: 'developer' })).yolo).toBeUndefined();
+  expect(await create(inherited)).toMatchObject({ id: auto.id, yolo: true });
+  expect((await request('POST', '/conversations', { ...inherited, yolo: false })).status).toBe(409);
+});
+
 localTest('refuses an unreachable SSH location without saving it or redirecting a chat to a replaced local directory', async () => {
   await open();
   expect((await save(['local'], 'local')).status).toBe(200);

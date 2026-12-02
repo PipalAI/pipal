@@ -13,9 +13,11 @@
   let saved = $state.raw<WorkspaceSettings>();
   let enabled = $derived(saved?.enabled ?? []);
   let defaultLocation = $derived(saved?.defaultLocation ?? null);
+  let defaultYolo = $derived(saved?.defaultYolo ?? false);
   let busy = $state(false);
   let feedback = $state<{ role: 'status' | 'alert'; text: string }>();
-  let dirty = $derived(saved && !sameWorkspaceSelection(saved, { enabled, defaultLocation }));
+  let changedYolo = $derived(defaultYolo !== (saved?.defaultYolo ?? false));
+  let dirty = $derived(saved && (changedYolo || !sameWorkspaceSelection(saved, { enabled, defaultLocation })));
   let retry = $derived(saved?.locations.some(item => enabled.includes(item.id) && item.error));
   let sshSetup = $derived(saved?.locations.find(item =>
     item.id === 'ssh' && item.setup && !item.host && !item.error && !saved?.enabled.includes(item.id)));
@@ -38,7 +40,9 @@
     if (busy) return;
     busy = true;
     feedback = undefined;
-    const changes = method === 'PUT' && saved ? { revision: saved.revision, enabled, defaultLocation } : undefined;
+    const changes = method === 'PUT' && saved
+      ? { revision: saved.revision, enabled, defaultLocation, ...(changedYolo && { defaultYolo }) }
+      : undefined;
     try {
       saved = await api<WorkspaceSettings>('settings/workspace', method, changes);
       if (changes) {
@@ -49,6 +53,7 @@
       if (changes && saved && problem instanceof ApiError) {
         enabled = saved.enabled;
         defaultLocation = saved.defaultLocation;
+        defaultYolo = saved.defaultYolo ?? false;
         if (problem.status === 409) {
           try { saved = await api<WorkspaceSettings>('settings/workspace'); await changed(); }
           catch (refreshError) { report(refreshError); return; }
@@ -69,7 +74,7 @@
     <fieldset disabled={disabled || busy}>
       <legend>Run project tools on</legend>
       {#each locations as item (item.id)}
-        <label class="location">
+        <label class="option">
           <input type="checkbox" aria-describedby={'workspace-' + item.id} checked={enabled.includes(item.id)}
             disabled={!!item.setup && !enabled.includes(item.id)} onchange={event => toggle(item.id, event.currentTarget.checked)}>
           {workspaceLocationLabels[item.id]}
@@ -99,6 +104,12 @@
           </select>
         </label>
       {/if}
+      <label class="option">
+        <input type="checkbox" bind:checked={defaultYolo} aria-describedby="default-yolo-description"
+          onchange={() => feedback = undefined}>
+        Start new chats in YOLO mode
+      </label>
+      <p id="default-yolo-description" class="metadata">Automatically approve file edits and shell commands in new chats with workspace access.</p>
       <button type="button" disabled={!dirty && !retry} onclick={() => sync('PUT')}>{busy ? 'Checking…' : !dirty && retry ? 'Retry connection' : 'Save changes'}</button>
     </fieldset>
   {:else if busy}<p role="status">Loading workspace settings…</p>
@@ -111,7 +122,7 @@
   h4 { margin:.65rem 0 0; font-size:.8rem; color:var(--pipal-foreground); }
   fieldset { padding:0; margin:0; border:0; min-width:0; }
   legend, .default { font-size:.78rem; color:var(--muted); }
-  .location { display:flex; align-items:center; gap:.55rem; cursor:pointer; font-size:.84rem; font-weight:550; min-height:1.75rem; margin-top:.45rem; }
+  .option { display:flex; align-items:center; gap:.55rem; cursor:pointer; font-size:.84rem; font-weight:550; min-height:1.75rem; margin-top:.45rem; }
   input { margin:0; width:1rem; height:1rem; accent-color:var(--pipal-accent); }
   .metadata { margin:0 0 .7rem 1.55rem; }
   p, details { color:var(--muted); font-size:.78rem; margin:.2rem 0 0; overflow-wrap:anywhere; }
@@ -120,5 +131,5 @@
   .error { color:var(--danger); }
   .default { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:.85rem 0 .6rem; }
   button, select { font-size:.8rem; }
-  @media (pointer:coarse) { .location { min-height:44px; } }
+  @media (pointer:coarse) { .option { min-height:44px; } }
 </style>

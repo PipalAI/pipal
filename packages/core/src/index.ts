@@ -52,7 +52,7 @@ export type AttachmentBatch = {
 // Pi loads model content, including image bytes, for every entry in a transcript window.
 const transcriptPageSize = 24;
 // One indexed receipt per keyed creation, written in the same commit as the chat.
-const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string; location?: WorkspaceChoice }, null>({
+const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string; location?: WorkspaceChoice; defaultYolo?: true }, null>({
   kind: 'pipal.chat-creation', scope: 'session', family: true, version: 1,
   initial: () => ({}), checkpointWhen: () => true
 });
@@ -596,11 +596,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function create(input: ConversationInput = {}, requestId?: string) {
     let location = input.location;
     let checked: WorkspaceBinding | undefined;
-    const fields = requestId ? { title: input.title, profile: input.profile, model: input.model,
-      thinkingLevel: input.thinkingLevel, yolo: !!input.yolo, project: input.project } : undefined;
-    const signature = fields && JSON.stringify({ ...fields, location: input.location });
+    let defaultYolo: boolean | undefined;
     const save = () => harness.commit(async tx => {
       const receipt = requestId ? await tx.doc(ChatCreation, requestId.toLowerCase(), null) : undefined;
+      const preferences = locations?.settings();
+      defaultYolo ??= receipt?.input === undefined ? preferences?.defaultYolo === true : receipt.defaultYolo === true;
+      // Omitted YOLO matched false on older receipts. With the default on, omission differs from an explicit choice.
+      const fields = receipt && { title: input.title, profile: input.profile, model: input.model,
+        thinkingLevel: input.thinkingLevel, yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project };
+      const signature = fields && JSON.stringify({ ...fields, location: input.location });
       // Before locations, only SSH could leave an unfinished receipt while opening a named project.
       const reservedLocation = receipt?.location ?? (receipt?.input !== undefined && receipt.id === undefined && input.project ? 'ssh' : undefined);
       if (receipt?.input !== undefined && receipt.input !== signature) {
@@ -612,7 +616,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (receipt?.id !== undefined) return receipt.id;
       const profile = getProfile(input.profile);
       const eligible = workspaceAvailable(profile);
-      if (locations) location ??= reservedLocation ?? (eligible ? locations.settings().defaultLocation ?? 'none' : 'none');
+      if (preferences) location ??= reservedLocation ?? (eligible ? preferences.defaultLocation ?? 'none' : 'none');
       const backend = eligible ? at(location) : undefined;
       if (location && location !== 'none' && (!locations || !eligible)) throw new RuntimeError(400, 'This profile cannot use the selected workspace.');
       if (locations && location && location !== 'none' && !backend) {
@@ -625,10 +629,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const project = projects?.find(p => p.id === name);
       const changes = settings(profile, input, false, backend, location);
       const chatTitle = title(input.title ?? 'New conversation');
+      if (receipt && receipt.input === undefined) {
+        receipt.input = signature;
+        if (location) receipt.location = location;
+        if (defaultYolo) receipt.defaultYolo = true;
+      }
       if (name !== undefined && (!project || (locations && canOpen && !checked))) {
         if (!backend || !canOpen) throw new RuntimeError(400, 'Select an available development project.');
         if (!developmentProjectName.test(name)) throw new RuntimeError(400, 'Use a project name of 1 to 64 characters, starting with a letter or number. Spaces, hyphens and underscores are allowed.');
-        if (receipt) { receipt.input ??= signature; if (location) receipt.location = location; }
         return { open: name, backend };
       }
       if (checked && backend !== checked) throw new RuntimeError(409, 'The workspace changed while opening the project. Review the selected location and retry.');
@@ -640,8 +648,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (location) meta.location = location;
       if (project) { meta.project = project.id; meta.projectScope = project.scope; }
       else if (location === 'docker' && backend) meta.projectScope = backend.scope;
-      if (input.yolo) meta.yoloScope = projectScope(meta);
-      if (receipt) { receipt.id = id; receipt.input ??= signature; }
+      if (backend && (input.yolo ?? defaultYolo)) meta.yoloScope = projectScope(meta);
+      if (receipt) receipt.id = id;
       return id;
     }, context);
     let saved = await save();
@@ -1104,7 +1112,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       return profiles.map(({ id, name, model, thinkingLevel }) => ({
         id, name, model: model ?? providers.defaultModel(), thinkingLevel,
         ...(workspaceAvailable(profilesById.get(id)) && {
-          ...(choices && prefs && { locations: choices, defaultLocation: prefs.defaultLocation }),
+          ...(choices && prefs && { locations: choices, defaultLocation: prefs.defaultLocation,
+            ...(prefs.defaultYolo && { defaultYolo: true as const }) }),
           ...(backend && { workspace: true as const, ...projectOptions(backend) }) })
       }));
     },

@@ -19,7 +19,8 @@ type Stored = WorkspacePreferences & { legacy?: 'docker'; legacyDockerScope?: st
 function valid(input: WorkspacePreferences) {
   return input && Number.isSafeInteger(input.revision) && input.revision >= 0 && Array.isArray(input.enabled)
     && input.enabled.every(id => workspaceLocations.includes(id)) && new Set(input.enabled).size === input.enabled.length
-    && (input.defaultLocation === null ? input.enabled.length === 0 : input.enabled.includes(input.defaultLocation));
+    && (input.defaultLocation === null ? input.enabled.length === 0 : input.enabled.includes(input.defaultLocation))
+    && (input.defaultYolo === undefined || typeof input.defaultYolo === 'boolean');
 }
 
 export async function loadWorkspaceLocations(config: Config, profiles: Profile[]) {
@@ -130,7 +131,8 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
 
   function settings(): WorkspaceSettings {
     const ids = workspaceLocations.filter(id => id !== 'docker' || docker || prefs.legacy || prefs.enabled.includes(id));
-    return { revision: prefs.revision, defaultLocation: prefs.defaultLocation, enabled: [...prefs.enabled], locations: ids.map(info) };
+    return { revision: prefs.revision, defaultLocation: prefs.defaultLocation, enabled: [...prefs.enabled],
+      defaultYolo: prefs.defaultYolo ?? false, locations: ids.map(info) };
   }
   let writes = Promise.resolve();
   function save(input: WorkspacePreferences) {
@@ -139,13 +141,14 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
       if (input.revision !== prefs.revision) throw new RuntimeError(409, 'Workspace settings changed. Reload the settings and try again.');
       const pending = new Map<WorkspaceLocation, OpenLocation>();
       try {
-        const retry = sameWorkspaceSelection(prefs, input);
+        const defaultYolo = input.defaultYolo ?? prefs.defaultYolo ?? false;
+        const retry = sameWorkspaceSelection(prefs, input) && defaultYolo === (prefs.defaultYolo ?? false);
         for (const id of input.enabled) {
           if (open.has(id)) continue;
           const becameDefault = id === input.defaultLocation && id !== prefs.defaultLocation;
           if (retry || becameDefault || !prefs.enabled.includes(id)) pending.set(id, await probe(id));
         }
-        const next = { ...prefs, revision: prefs.revision + 1, defaultLocation: input.defaultLocation, enabled: [...input.enabled] };
+        const next = { ...prefs, revision: prefs.revision + 1, defaultLocation: input.defaultLocation, defaultYolo, enabled: [...input.enabled] };
         if (next.legacy && !next.legacyDockerScope) next.legacyDockerScope = pending.get('docker')?.binding.scope;
         await persist(next);
         prefs = next;
