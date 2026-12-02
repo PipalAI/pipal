@@ -626,7 +626,7 @@ Tool permission has two layers. The extension selection saved in `pi.agent` deci
 | `pipal.web-artifacts` | core | `publish_web_artifact` and `read_web_artifact`, replay-safe | Every origin | Chat and Developer |
 | `pipal.coding` and `pipal.bash` | server | Pi’s `read` over the container, replay-safe, and Pi’s `edit` and `write` and Pipal’s `bash` and optional `git_clone`, replay-unsafe | Explicitly enabled with a Docker image and volume | Developer |
 | `pipal.web-search` | core | Provider search on compatible models during generation | Explicitly enabled | Chat and Developer |
-| `pipal.public-web` | server | `read_url` and `search_public_web` through Tavily | Explicitly enabled with `TAVILY_API_KEY` | Developer |
+| `pipal.public-web` | server | `read_url` through Jina Reader and `search_public_web` through Exa | Explicitly enabled, keyless | Developer |
 | `pipal.workspace` | core | `workspace_list`, `workspace_search`, and `workspace_read`, replay-safe | Never. An explicit list must name it, with `extensions.workspace_root`. | Developer and Code reviewer |
 
 Local and remote origins both default to delegation, diagnostics, and web artifacts. All project access is opt-in. Bundled profiles grant these tools through `optional_extensions` or `delegates`. A list that names `pipal.coding` or `pipal.bash` without `[extensions.project_shell]` leaves them disabled with a warning, the table without either name also logs a warning, and the retired `pipal.powershell` is ignored with a warning. The `pipal.bash` name now means the Docker shell, and Sysadmin no longer grants it. [Default list](../packages/server/src/config.ts) · [Bundled profiles](../agents)
@@ -722,7 +722,7 @@ Children share the parent’s concurrency slot, because admission counts only ow
 
 The optional `pipal.web-search` extension uses Pi Durable’s `beforeProviderRequest` generation hook. Both `extensions.enabled` and the conversation’s current profile must grant search. Bundled Chat and Developer request the grant when enabled. Compaction, which has its own request path, uses the provider’s ordinary tool-free summary request.
 
-Developer can also use the separately granted `pipal.public-web` host extension to send queries and public page URLs to Tavily. Its instructions favor provider-hosted search when available. Both web extensions operate independently of the project shell. [Configuration](server.md#configuration)
+Developer can also use the separately granted `pipal.public-web` host extension to send queries to Exa and public page URLs to Jina Reader. Its instructions favor provider-hosted search when available. Both web extensions operate independently of the project shell. [Configuration](server.md#configuration)
 
 The hook selects an adapter by provider, API protocol and model ID. On an eligible request it adds `web_search` to OpenAI Responses or `deepseek_web_search` to DeepSeek Flash. Explicit tool choices, existing hosted search restrictions, and incompatible reasoning modes or response formats keep their original behavior. [Capability selection](../packages/core/src/hosted-search-capabilities.ts) · [Generation hook and stream adapter](../packages/core/src/hosted-search.ts)
 

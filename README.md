@@ -110,7 +110,7 @@ The preview has no storage, cookies, navigation, or popups, and its policy block
 
 To let Chat and Developer search through the model provider, add `"pipal.web-search"` to `extensions.enabled` and restart. Compatible OpenAI models support hosted search through ChatGPT sign-in or an API key, and DeepSeek Flash supports it through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages. Source links supplied by the provider stay with the answer when you reopen the conversation.
 
-To let Developer read a public URL or search when hosted search is unavailable, enable `"pipal.public-web"` and set `TAVILY_API_KEY` in the server environment before restarting. Tavily receives the URL or query. Developer can use either extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
+To let Developer read a public URL or search when hosted search is unavailable, add `"pipal.public-web"` to `extensions.enabled` and restart. Jina Reader receives page URLs, and Exa receives fallback search queries. Both work without API keys. Developer can use either extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
 
 ### Project access
 

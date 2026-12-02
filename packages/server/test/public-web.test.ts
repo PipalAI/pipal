@@ -1,12 +1,12 @@
 import type { Extension } from '@earendil-works/pi-durable';
 import { compile } from '@earendil-works/pi-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createPublicWebExtension } from '../src/public-web.ts';
+import { publicWebExtension } from '../src/public-web.ts';
 
-const extension: Extension = createPublicWebExtension('test-key');
+const extension: Extension = publicWebExtension;
 const request = vi.fn<typeof fetch>();
 beforeEach(() => { request.mockReset(); vi.stubGlobal('fetch', request); });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function invoke(name: string, args: object, signal?: AbortSignal) {
   const tool = extension.tools!.find(tool => tool.name === name)!;
@@ -17,37 +17,105 @@ async function invoke(name: string, args: object, signal?: AbortSignal) {
   return JSON.parse(part.text);
 }
 
-it('requires an API key and bounds the public tool parameters', () => {
-  expect(() => createPublicWebExtension('  ')).toThrow('TAVILY_API_KEY');
-  for (const tool of extension.tools!) {
-    const key = tool.name === 'read_url' ? 'url' : 'query';
-    expect(compile(tool.parameters).check({ [key]: 'x'.repeat(5000) })).toBe(false);
+function exaReply(text: string, fields = {}) {
+  return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text, _meta: { searchTime: 172.9 } }], ...fields } };
+}
+
+function exaHit(title: string, url: string, excerpt: string) {
+  return `Title: ${title}\nURL: ${url}\nPublished: N/A\nAuthor: N/A\n${excerpt}`;
+}
+
+const sseHeaders = { 'Content-Type': 'text/event-stream; charset=utf-8' };
+
+it('keeps the public tool bounds and unsafe replay policy', async () => {
+  for (const [name, key, limit] of [
+    ['search_public_web', 'query', 400], ['read_url', 'url', 4096]
+  ] as const) {
+    const tool = extension.tools!.find(tool => tool.name === name)!;
+    const schema = compile(tool.parameters);
+    expect(schema.check({ [key]: 'x'.repeat(limit) })).toBe(true);
+    expect(schema.check({ [key]: 'x'.repeat(limit + 1) })).toBe(false);
+    expect(tool.replay).toBe('unsafe');
   }
+  await expect(invoke('search_public_web', { query: '   ' })).rejects.toThrow('1–400 characters');
+  expect(request).not.toHaveBeenCalled();
 });
 
-it('searches the fixed Tavily endpoint and returns bounded excerpts and public links', async () => {
-  const item = { url: 'https://docs.example.org/help', title: 'Guide', content: 'a'.repeat(10_000), extra: 'private' };
-  request.mockResolvedValue(Response.json({ results: [{ ...item, url: 'https://db.internal' }, ...Array(6).fill(item)] }));
+it('makes one keyless Exa call and bounds results, URLs, titles and excerpts', async () => {
+  const url = 'https://docs.example.org/help';
+  const title = 'Guide'.repeat(80);
+  const item = exaHit(title, url + '#examples', 'Highlights:\n' + 'a'.repeat(10_000));
+  request.mockResolvedValue(Response.json(exaReply([
+    exaHit('Internal', 'https://db.internal', 'Text: ignored'), ...Array(6).fill(item)
+  ].join('\n\n---\n\n'))));
+
   const { results } = await invoke('search_public_web', { query: ' API docs ' });
-  expect(request).toHaveBeenCalledWith('https://api.tavily.com/search', expect.objectContaining({
-    method: 'POST', headers: { Authorization: 'Bearer test-key', 'Content-Type': 'application/json' },
-    redirect: 'error', credentials: 'omit', body: expect.any(String)
-  }));
-  expect(JSON.parse(String(request.mock.calls[0][1]!.body))).toMatchObject({ query: 'API docs', max_results: 5 });
-  expect(results).toEqual(Array(4).fill({ url: item.url, title: 'Guide', excerpt: 'a'.repeat(1500) }));
+
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith('https://mcp.exa.ai/mcp', {
+    method: 'POST', headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
+    redirect: 'error', credentials: 'omit', body: expect.any(String), signal: expect.any(AbortSignal)
+  });
+  expect(JSON.parse(String(request.mock.calls[0][1]!.body))).toEqual({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'web_search_exa', arguments: { query: 'API docs', numResults: 5 } }
+  });
+  expect(results).toEqual(Array(4).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500) }));
 });
 
-it('passes a fragment-free page URL to the extractor and signals truncated output', async () => {
-  const url = 'https://docs.example.org/start';
-  request.mockResolvedValue(Response.json({ results: [{ url, raw_content: 'p'.repeat(26_000) }] }));
+it('reads a chunked Exa event and keeps metadata-like highlight lines in the excerpt', async () => {
+  const excerpt = 'Métodos de archivos\nTitle: Page text\nURL: https://wrong.example.org/\n\n---\n\nTitle: Also page text';
+  const reply = exaReply('Note: Search details\n\n' + [
+    exaHit('File system', 'https://nodejs.org/api/fs.html', 'Highlights:\n' + excerpt),
+    exaHit('Path', 'https://nodejs.org/api/path.html', 'Text: Path API reference')
+  ].join('\n\n---\n\n'));
+  const frame = ': keepalive\r\n\r\nevent: message\r\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\r\n\r\n'
+    + 'event: message\r\ndata: ' + JSON.stringify(reply, null, 2).replaceAll('\n', '\r\ndata: ') + '\r\n\r\n';
+  const bytes = new TextEncoder().encode(frame);
+  const cancel = vi.fn();
+  request.mockResolvedValue(new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i++) controller.enqueue(bytes.subarray(i, i + 1));
+    },
+    cancel
+  }), { headers: sseHeaders }));
+
+  await expect(invoke('search_public_web', { query: 'test' })).resolves.toEqual({
+    results: [
+      { url: 'https://nodejs.org/api/fs.html', title: 'File system', excerpt },
+      { url: 'https://nodejs.org/api/path.html', title: 'Path', excerpt: 'Path API reference' }
+    ]
+  });
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it('accepts Exa’s no-results response', async () => {
+  request.mockResolvedValue(Response.json(exaReply('No search results found. Please try a different query.')));
+  await expect(invoke('search_public_web', { query: 'test' })).resolves.toEqual({ results: [] });
+});
+
+it('recovers a valid Exa hit after a malformed first record', async () => {
+  const url = 'https://nodejs.org/api/fs.html';
+  request.mockResolvedValue(Response.json(exaReply(
+    'Title: Incomplete record\n\n---\n\n' + exaHit('File system', url, 'Highlights:\nFile system reference')
+  )));
+  await expect(invoke('search_public_web', { query: 'test' })).resolves.toEqual({
+    results: [{ url, title: 'File system', excerpt: 'File system reference' }]
+  });
+});
+
+it('sends a fragment-free URL to Jina Reader in a single keyless GET and bounds Markdown', async () => {
+  const url = 'https://docs.example.org/start?lang=en&topic=api%23v2';
+  const markdown = 'Title: Guide\n\nURL Source: https://docs.example.org/start\n\nMarkdown Content:\n# Guide\n\n';
+  request.mockResolvedValue(new Response(markdown + 'p'.repeat(26_000)));
   await expect(invoke('read_url', { url: url + '#getting-started' })).resolves.toEqual({
-    url, content: 'p'.repeat(24_000), truncated: true
+    url, content: markdown + 'p'.repeat(24_000 - markdown.length), truncated: true
   });
   expect(request).toHaveBeenCalledTimes(1);
-  const [endpoint, options] = request.mock.calls[0];
-  expect(endpoint).toBe('https://api.tavily.com/extract');
-  expect(options?.redirect).toBe('error');
-  expect(JSON.parse(String(options?.body))).toMatchObject({ urls: [url], format: 'markdown' });
+  expect(request).toHaveBeenCalledWith('https://r.jina.ai/' + url, {
+    method: 'GET', headers: { Accept: 'text/plain' },
+    credentials: 'omit', redirect: 'error', signal: expect.any(AbortSignal)
+  });
 });
 
 it.each(['file:///secret', 'http://docs.example.org', 'https://a:b@docs.example.org', 'https://localhost',
@@ -69,14 +137,57 @@ it('propagates cancellation and rejects already-aborted lookups', async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
-it('cancels oversized chunked responses and reports upstream failures without echoing their bodies', async () => {
+it('keeps the 30 second deadline active while reading the response', async () => {
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  const started = Promise.withResolvers<void>();
+  request.mockImplementation(async (_url, options) => new Response(new ReadableStream({
+    pull(controller) {
+      options!.signal!.addEventListener('abort', () => controller.error(options!.signal!.reason), { once: true });
+      started.resolve();
+    }
+  })));
+  const pending = invoke('read_url', { url: 'https://docs.example.org' });
+  await started.promise;
+  deadline.abort(new DOMException('Request timed out', 'TimeoutError'));
+  await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(timeout).toHaveBeenCalledWith(30_000);
+});
+
+it.each(['search_public_web', 'read_url'])('cancels oversized chunked responses from %s', async name => {
   const cancel = vi.fn();
-  request.mockResolvedValueOnce(new Response(new ReadableStream({
+  request.mockResolvedValue(new Response(new ReadableStream({
     pull(controller) { controller.enqueue(new Uint8Array(640 * 1024)); }, cancel
-  }))).mockResolvedValueOnce(new Response('sensitive API error', { status: 429 }))
-    .mockResolvedValueOnce(Response.json({ results: [], failed_results: [{ error: 'private details' }] }));
-  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow('1 MiB');
+  }), name === 'search_public_web' ? { headers: sseHeaders } : undefined));
+  await expect(invoke(name, name === 'search_public_web' ? { query: 'test' } : { url: 'https://docs.example.org' }))
+    .rejects.toThrow('1 MiB');
   expect(cancel).toHaveBeenCalled();
-  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Tavily returned HTTP 429\.$/);
-  await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Tavily could not extract this public page\.$/);
+});
+
+it('reports HTTP and Exa tool rate limits without echoing upstream details', async () => {
+  const rateLimited = exaReply('sensitive rate limit details', { isError: true, _meta: { 'ai.exa/rateLimited': true } });
+  request.mockResolvedValueOnce(new Response('sensitive API error', { status: 429 }))
+    .mockResolvedValueOnce(new Response(`event: message\ndata: ${JSON.stringify(rateLimited)}\n\n`, { headers: sseHeaders }))
+    .mockResolvedValueOnce(new Response('sensitive Reader error', { status: 429 }));
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa rate limit reached \(HTTP 429\)\. Try again later\.$/);
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa rate limit reached\. Try again later\.$/);
+  await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Jina Reader rate limit reached \(HTTP 429\)\. Try again later\.$/);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('reports malformed responses and RPC, tool, and transport errors safely', async () => {
+  request.mockResolvedValueOnce(new Response('<html>sensitive API error</html>'))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'sensitive RPC error' } }))
+    .mockResolvedValueOnce(Response.json(exaReply('sensitive tool error', { isError: true })))
+    .mockResolvedValueOnce(Response.json(exaReply('unrecognized search output')))
+    .mockResolvedValueOnce(new Response('sensitive proxy error', { status: 403 }))
+    .mockRejectedValueOnce(new Error('sensitive transport detail'))
+    .mockResolvedValueOnce(new Response(' \n '));
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa returned an invalid JSON response\.$/);
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa could not complete the search\.$/);
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa could not complete the search\.$/);
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa returned an invalid search result\.$/);
+  await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa returned HTTP 403\.$/);
+  await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Could not reach Jina Reader\.$/);
+  await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Jina Reader could not extract this public page\.$/);
 });

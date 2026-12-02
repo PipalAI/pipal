@@ -13,7 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manualClock } from '../../../tests/manual-clock.ts';
 import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
 import { createProjectTools } from '../src/project-shell.ts';
-import { createPublicWebExtension } from '../src/public-web.ts';
+import { publicWebExtension } from '../src/public-web.ts';
 
 const docker = vi.hoisted(() => vi.fn<(program: string, args: string[]) => Promise<{ stdout: string }>>());
 const attach = vi.hoisted(() => vi.fn<(args: string[]) => ChildProcess>());
@@ -116,31 +116,46 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
   } finally { await runtime.close(); }
 });
 
-it('reads public documentation in an offline Docker chat without starting a container', async () => {
+it('searches and reads public documentation in an offline Docker chat without starting a container', async () => {
   const enabled = [...enabledExtensions, 'pipal.public-web'];
   const profiles = await loadProfiles(profilesDir, enabled);
   const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: enabled, projectShell }, profiles);
   await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   const url = 'https://nodejs.org/api/fs.html';
-  const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
-    results: [{ url, raw_content: 'File system API reference' }]
-  }));
+  const reply = {
+    jsonrpc: '2.0', id: 1, result: { content: [{
+      type: 'text', text: `Title: File system | Node.js\nURL: ${url}\nPublished: N/A\nAuthor: N/A\nHighlights:\nFile system API reference`
+    }] }
+  };
+  const transport = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(`event: message\ndata: ${JSON.stringify(reply)}\n\n`, {
+      headers: { 'Content-Type': 'text/event-stream' }
+    }))
+    .mockResolvedValueOnce(new Response(`Title: File system | Node.js\n\nURL Source: ${url}\n\nMarkdown Content:\n# File system API reference`));
   const runtime = await createRuntime({
-    dataDir: join(root, '.data'), ...project, extensions: [...project.extensions, createPublicWebExtension('test-key')],
-    mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult') ? fauxAssistantMessage('Done.')
-      : fauxAssistantMessage(fauxToolCall('read_url', { url }), { stopReason: 'toolUse' })
+    dataDir: join(root, '.data'), ...project, extensions: [...project.extensions, publicWebExtension],
+    mockResponse: ctx => {
+      const lastTool = ctx.messages.findLast(message => message.role === 'toolResult');
+      if (lastTool?.toolName === 'read_url') return fauxAssistantMessage('Done.');
+      const call = lastTool ? fauxToolCall('read_url', { url })
+        : fauxToolCall('search_public_web', { query: 'Node.js file system documentation' });
+      return fauxAssistantMessage(call, { stopReason: 'toolUse' });
+    }
   });
   try {
     const { id } = await runtime.create({ profile: 'developer', location: 'docker' });
     docker.mockClear();
-    await runtime.submit(id, 'Read the Node.js file system reference.', 'public-documentation');
+    await runtime.submit(id, 'Find and read the Node.js file system reference.', 'public-documentation');
     for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
       if (view.status === 'running') continue;
       expect(view.location).toBe('docker');
-      expect(view.messages.find(message => message.role === 'tool')).toMatchObject({
-        name: 'read_url', failed: false, text: expect.stringContaining('File system API reference')
-      });
-      expect(transport.mock.calls.map(([endpoint]) => String(endpoint))).toEqual(['https://api.tavily.com/extract']);
+      expect(view.messages.filter(message => message.role === 'tool')).toMatchObject([
+        { name: 'search_public_web', failed: false, text: expect.stringContaining(url) },
+        { name: 'read_url', failed: false, text: expect.stringContaining('# File system API reference') }
+      ]);
+      expect(transport.mock.calls.map(([endpoint]) => String(endpoint))).toEqual([
+        'https://mcp.exa.ai/mcp', 'https://r.jina.ai/' + url
+      ]);
       expect(docker).not.toHaveBeenCalled();
       expect(attach).not.toHaveBeenCalled();
       return;
