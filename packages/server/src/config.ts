@@ -6,7 +6,8 @@ import { formats } from '@earendil-works/pi-schema/formats';
 import { parse } from 'smol-toml';
 import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/contracts';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
-import { codemodeExtensionName, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
+import { codemodeExtensionName, mcpExtensionPrefix, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
+import type { McpServer } from './mcp-config.ts';
 
 const pathString = str({ pattern: '\\S' });
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
@@ -28,6 +29,7 @@ const settings = compile(obj({
     deepseek_model: opt(pathString)
   })),
   profiles: opt(obj({ dir: opt(pathString) })),
+  mcp: opt(obj({ config: pathString })),
   extensions: opt(obj({
     enabled: opt(arr(pathString, { uniqueItems: true })),
     modules: opt({ ...map(pathString), propertyNames: pathString }),
@@ -104,9 +106,19 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   ]);
   for (const name of modules.keys()) {
     if (builtins.has(name)) throw new Error(`Cannot replace built-in extension ${name}.`);
+    if (parsed.mcp && name.startsWith(mcpExtensionPrefix)) {
+      throw new Error('extensions.modules cannot use the mcp. prefix when [mcp] is configured.');
+    }
   }
+  const mcpNames = parsed.mcp ? enabled.filter(name => name.startsWith(mcpExtensionPrefix)) : [];
+  const mcpServers: McpServer[] = parsed.mcp && mcpNames.length
+    ? await (await import('./mcp-config.ts')).loadMcpConfig(resolve(root, parsed.mcp.config.trim()),
+      mcpNames.map(name => name.slice(mcpExtensionPrefix.length)))
+    : [];
+  const enabledMcp = new Set(mcpServers.map(server => mcpExtensionPrefix + server.name));
   const projectShell = parsed.extensions?.project_shell;
   const enabledExtensions = [...new Set(enabled.flatMap(name => {
+    if (parsed.mcp && name.startsWith(mcpExtensionPrefix) && !enabledMcp.has(name)) return [];
     if (name === 'pipal.powershell') {
       console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Developer workspace settings.');
       return [];
@@ -120,7 +132,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     console.warn('Ignored extensions.project_shell: add "pipal.coding" or "pipal.bash" to extensions.enabled to use the Docker project.');
   }
   const extensionModules = enabledExtensions.flatMap(name => {
-    if (builtins.has(name)) return [];
+    if (builtins.has(name) || enabledMcp.has(name)) return [];
     const file = modules.get(name);
     if (!file) throw new Error(`Unknown extension ${name}. Set its path in extensions.modules.`);
     return [{ name, file: resolve(root, file) }];
@@ -138,6 +150,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     profilesDir: resolve(root, parsed.profiles?.dir?.trim() ?? 'agents'),
     enabledExtensions,
     extensionModules,
+    mcpServers,
     hostedSearchEnabled: enabledExtensions.includes(hostedSearchExtensionName),
     delegationEnabled: enabled.includes('pipal.delegate'),
     codingRoot: project ? resolve(root, project) : undefined,

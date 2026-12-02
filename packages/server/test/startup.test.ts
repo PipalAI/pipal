@@ -47,7 +47,7 @@ it.each([
   const server = Object.assign(new EventEmitter(), { listen: () => starting.resolve() });
   createServer.mockReturnValue(server);
   loadConfig.mockResolvedValue({
-    ...models, dataDir: '/tmp/pipal-startup-store', enabledExtensions: [], authMode: 'token'
+    ...models, dataDir: '/tmp/pipal-startup-store', enabledExtensions: [], mcpServers: [], authMode: 'token'
   });
   createRuntime.mockResolvedValue({
     chatgpt: { status: () => ({ connected }) }, closed: new Promise(() => {}), close: () => closed.resolve()

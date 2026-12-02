@@ -148,6 +148,28 @@ The project shell streams combined stdout and stderr into the transcript and rep
 
 If the response deadline arrives while Pipal is already streaming reply text, the run gets one finishing window equal to the configured response timeout, capped at 90 seconds. As a tool-using run approaches its turn limit, Pipal prompts the model to publish requested work while tools are still available and reserves a final reply for the outcome and remaining checks. After this reply, a turn-limit failure, a timeout, or **Stop**, choose **Resume response** to continue in the same chat with a fresh budget. Pipal gives the model its previous tool results and the end of the interrupted reply. The existing workspace approval policy applies to any new command.
 
+## MCP tools
+
+Set `config = "mcp.json"` under `[mcp]` in `config.toml`. Pipal resolves the path relative to the TOML file. Put your Streamable HTTP endpoints in that JSON file.
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "url": "https://docs.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "timeout": 30
+    }
+  }
+}
+```
+
+Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then add `optional_extensions: [mcp.docs]` to the profile you want to grant access to. Restart Pipal. MCP grants are off by default.
+
+Pipal discovers the complete tool catalog of each selected server at startup. Discovery has a five-second deadline per server and accepts catalogs of up to 128 tools. If discovery fails, the host logs a warning and that server offers zero tools until the next restart. A server entry with `"enabled": false` is skipped. Each granted tool is available directly to the model under a stable `mcp__` name. Leave `exposure` unset or set it to `"direct"`. Pipal rejects `toolExposure`, OAuth configuration, and stdio for selected servers. Each call opens a fresh session and an interrupted call is never automatically replayed.
+
+With `[mcp]` configured, the `mcp.` extension prefix is reserved for MCP servers.
+
 ## Custom tool extensions
 
 A host extension adds tools that a model can call. Use the [UTC clock module](../examples/tools/clock.mjs) as a starting point. Its default export has a stable `name` and a `tools` array. Each tool supplies a name, description, JSON Schema `parameters`, and an async `execute(args, api, context)` function. Pi validates model arguments against the schema before calling the function. Return `{ output: [{ type: 'text', text: 'your result' }] }` for a text result. A module that stores data can default-export a function that receives its own directory under the data directory. [Give a host tool its own database](customization.md#give-a-host-tool-its-own-database)

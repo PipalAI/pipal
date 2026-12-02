@@ -14,7 +14,7 @@ import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
-import { codemodeExtensionName, projectReadExtensionName } from './extension-names.ts';
+import { codemodeExtensionName, mcpToolPrefix, projectReadExtensionName } from './extension-names.ts';
 import { publicWebExtension } from './public-web.ts';
 import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
 import { loadWorkspaceLocations } from './workspace-locations.ts';
@@ -23,7 +23,7 @@ import { systemDiagnosticsExtension } from './system-diagnostics.ts';
 
 async function start() {
   process.umask(0o077);
-  const config = await loadConfig();
+  const { mcpServers, ...config } = await loadConfig();
   const recovery = process.env.PIPAL_PASSKEY_RECOVERY === '1';
   if (recovery && config.authMode !== 'passkey') throw new Error('Passkey recovery requires server.auth = "passkey".');
   const webRoot = fileURLToPath(new URL('../../web/build/', import.meta.url));
@@ -67,6 +67,13 @@ async function start() {
         ]);
         sandbox = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
         extensions.push(createCodemodeExtension({ sandbox, models: false }));
+      }
+      if (mcpServers.length) {
+        if (extensions.some(extension => extension.tools?.some(tool => tool.name.startsWith(mcpToolPrefix)))) {
+          throw new Error('Non-MCP extensions cannot use the reserved mcp__ tool prefix when MCP is enabled.');
+        }
+        const { loadMcpExtensions } = await import('./mcp.ts');
+        extensions.push(...await loadMcpExtensions(mcpServers));
       }
       return { profiles: project.profiles, extensions, workspaceApproval: project.workspaceApproval };
     });

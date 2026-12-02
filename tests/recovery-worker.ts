@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRuntime, RuntimeError, type Profile } from '@pipal/core';
+import { loadProfiles } from '@pipal/core/profiles';
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
+import { modelTool, writeMcpConfig } from './mcp-fixture.ts';
 
 const [phase, scenario, dataDir, conversationId, submissionId, originalChildId] = process.argv.slice(2);
+const writeTool = scenario === 'mcp' ? modelTool : scenario === 'external-write' ? 'send_delivery' : undefined;
 const delegatedTask = 'Review the counter value.';
 const prompt = scenario === 'delegate' ? 'Ask Reviewer to check the counter.'
+  : scenario === 'mcp' ? 'Look up the recovery page.'
   : scenario === 'external-write' ? 'Send the test delivery.'
   : scenario === 'tool' ? 'Read the counter.' : 'Write a reply.';
 const requestId = 'retry-after-disconnect';
 const reviewerReply = 'I verified that the counter reached 42.';
 const finalReply = scenario === 'delegate' ? 'Reviewer confirmed 42.'
+  : scenario === 'mcp' ? 'The lookup was interrupted.'
   : scenario === 'external-write' ? 'Delivery is unconfirmed. Check the recipient before sending again.'
   : scenario === 'tool' ? 'The counter reached 42.' : 'Reply from the recovered model request.';
 
@@ -61,9 +67,11 @@ const sendDelivery = defineTool({
   }
 });
 const mockResponse: FauxResponseFactory = (ctx) => {
-  if (scenario === 'external-write') {
+  if (writeTool) {
     const result = ctx.messages.findLast(m => m.role === 'toolResult');
-    if (!result) return fauxAssistantMessage(fauxToolCall('send_delivery', {}), { stopReason: 'toolUse' });
+    if (!result) {
+      return fauxAssistantMessage(fauxToolCall(writeTool, scenario === 'mcp' ? { topic: 'recovery' } : {}), { stopReason: 'toolUse' });
+    }
     assert.ok(result.isError);
     assert.match(contentText(result.content), /interrupted.*may have partially run/i);
     return fauxAssistantMessage(finalReply);
@@ -110,11 +118,24 @@ if (scenario === 'delegate') {
     instructions: 'Review counter values.', extensions: ['pipal.test'], delegates: ['probe']
   });
 }
-const runtime = await createRuntime({
-  dataDir, profiles, delegationEnabled: scenario === 'delegate', maxConcurrentRuns: 1,
-  extensions: [defineExtension({ name: 'pipal.test', tools: scenario === 'external-write' ? [sendDelivery] : [counter] })],
-  mockResponse
-});
+async function openRuntime() {
+  if (scenario === 'mcp') {
+    const { loadConfig } = await import('../packages/server/src/config.ts');
+    const { loadMcpExtensions } = await import('../packages/server/src/mcp.ts');
+    if (phase === 'start') await writeMcpConfig(dataDir, { docs: { url: process.env.PIPAL_TEST_SINK! } });
+    const config = await loadConfig(join(dataDir, 'pipal.toml'));
+    return createRuntime({ ...config, maxConcurrentRuns: 1, mockResponse }, async () => ({
+      profiles: await loadProfiles(config.profilesDir, config.enabledExtensions),
+      extensions: await loadMcpExtensions(config.mcpServers)
+    }));
+  }
+  return createRuntime({
+    dataDir, profiles, delegationEnabled: scenario === 'delegate', maxConcurrentRuns: 1,
+    extensions: [defineExtension({ name: 'pipal.test', tools: scenario === 'external-write' ? [sendDelivery] : [counter] })],
+    mockResponse
+  });
+}
+const runtime = await openRuntime();
 try {
   if (phase === 'start') {
     const { id } = await runtime.create({ profile: 'probe', title: 'Recovery test' });
@@ -150,7 +171,7 @@ try {
       await checkpoint.promise;
     } else if (scenario === 'external-write') {
       await accepted.promise;
-    } else {
+    } else if (scenario !== 'mcp') {
       while (!(await runtime.get(id)).partial) await delay(10);
     }
     process.send!({ conversationId: id, submissionId: receipt, childId });
@@ -185,11 +206,11 @@ try {
   snapshot = await runtime.get(conversationId);
   assert.deepEqual(snapshot.messages.filter(m => m.role === 'user').map(m => m.text), [prompt]);
   assert.deepEqual(snapshot.messages.filter(m => m.role === 'assistant' && !m.failed && !m.calls?.length).map(m => m.text), [finalReply]);
-  if (scenario === 'external-write') {
-    assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), ['send_delivery']);
+  if (writeTool) {
+    assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), [writeTool]);
     const results = snapshot.messages.filter(m => m.role === 'tool');
     assert.equal(results.length, 1);
-    assert.equal(results[0].name, 'send_delivery');
+    assert.equal(results[0].name, writeTool);
     assert.equal(results[0].failed, true);
     assert.match(results[0].text, /interrupted.*may have partially run/i);
   }

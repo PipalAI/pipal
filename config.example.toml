@@ -39,6 +39,8 @@ run_timeout_ms = 120000
 # Add "pipal.public-web" to let Developer read public URLs with Jina Reader and search
 # with Exa when hosted search is unavailable. Both tools work without API keys.
 # Add "codemode" to enabled to let Sysadmin combine and filter diagnostics.
+# Add "mcp.docs" to enabled and to a profile's optional_extensions to grant tools
+# from the docs server in mcp.json. See docs/server.md for the JSON format.
 # Relative paths are resolved from this configuration file.
 # Add "pipal.project-read" and set coding_root to the directory Code reviewer may inspect.
 # coding_root = "./my-project"
@@ -66,3 +68,7 @@ run_timeout_ms = 120000
 # To load a custom tool, list its name in enabled and in the profile's extensions.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"
+
+# Paths are relative to this file. Only servers selected in extensions.enabled are contacted.
+# [mcp]
+# config = "mcp.json"

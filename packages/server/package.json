@@ -11,6 +11,7 @@
     "@earendil-works/chord": "catalog:",
     "@earendil-works/pi-codemode": "catalog:",
     "@earendil-works/pi-durable": "catalog:",
+    "@earendil-works/pi-mcp": "catalog:",
     "@earendil-works/pi-schema": "catalog:",
     "@hono/node-server": "2.1.11",
     "@napi-rs/canvas": "1.2.1",

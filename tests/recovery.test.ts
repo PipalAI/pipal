@@ -7,13 +7,15 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { remoteTool, serveMcp } from './mcp-fixture.ts';
 
 const exec = promisify(execFile);
 const worker = join(import.meta.dirname, 'recovery-worker.ts');
 
-async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'external-write', sinkUrl?: string) {
+async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'external-write' | 'mcp',
+  sink?: { url: string; beforeKill?: () => Promise<void> }) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-recovery-'));
-  const env = { ...process.env, PIPAL_TEST_SINK: sinkUrl };
+  const env = { ...process.env, ...(sink && { PIPAL_TEST_SINK: sink.url }) };
   const child = fork(worker, ['start', scenario, dataDir], {
     env, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc']
   });
@@ -28,6 +30,7 @@ async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'ex
     if (scenario === 'tool') {
       await exec(process.execPath, [worker, 'contend', scenario, dataDir], { timeout: 10_000 });
     }
+    await sink?.beforeKill?.();
     expect(child.kill('SIGKILL')).toBe(true);
     expect(await exit).toEqual([null, 'SIGKILL']);
     await exec(process.execPath, [
@@ -63,9 +66,25 @@ it('reports an interrupted external write without repeating the accepted request
   try {
     await once(sink, 'listening');
     const { port } = sink.address() as AddressInfo;
-    await recover('external-write', `http://127.0.0.1:${port}`);
+    await recover('external-write', { url: `http://127.0.0.1:${port}` });
     expect(accepted).toEqual(['test delivery']);
   } finally {
     await new Promise<void>(resolve => sink.close(() => resolve()));
+  }
+}, 60_000);
+
+it('records an interrupted MCP tool call after SIGKILL without sending the accepted request again', async () => {
+  const server = await serveMcp({ holdFirstCall: true });
+  const expected = [{ name: remoteTool, arguments: { topic: 'recovery' } }];
+  try {
+    await recover('mcp', {
+      url: server.url + '/mcp',
+      beforeKill: async () => {
+        await expect.poll(() => server.calls, { timeout: 10_000 }).toEqual(expected);
+      }
+    });
+    expect(server.calls).toEqual(expected);
+  } finally {
+    await server.close();
   }
 }, 60_000);

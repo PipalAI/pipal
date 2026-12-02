@@ -1,0 +1,133 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
+import {
+  createMcpToolName, isJsonRpcNotification, limitMcpContent, McpAbortError, McpClient, McpError, McpHttpError, McpTimeoutError,
+  normalizeMcpInputSchema, StreamableHttpTransport, toMcpModelContent, type JsonRpcMessage, type McpTransportSendOptions
+} from '@earendil-works/pi-mcp';
+import { compile, obj } from '@earendil-works/pi-schema';
+import { mcpExtensionPrefix, mcpToolPrefix } from './extension-names.ts';
+import { validMcpName, type McpServer } from './mcp-config.ts';
+
+const discoveryTimeout = 5_000;
+const defaultTimeout = 30_000;
+const maxTools = 128;
+const maxMessageBytes = 2 * 1024 * 1024;
+const objectSchema = compile(obj({}, { open: true }));
+
+class CatalogError extends Error {}
+
+class McpHttpTransport extends StreamableHttpTransport {
+  private cancellation?: Promise<void>;
+
+  override send(message: JsonRpcMessage, options?: McpTransportSendOptions): Promise<void> {
+    const sent = super.send(message, options);
+    if (isJsonRpcNotification(message) && message.method === 'notifications/cancelled') {
+      this.cancellation = sent.catch(() => {});
+    }
+    return sent;
+  }
+
+  async finishCancellation() {
+    if (this.cancellation) await Promise.race([this.cancellation, delay(250, undefined, { ref: false })]);
+  }
+}
+
+function failure(error: unknown) {
+  if (error instanceof McpTimeoutError) return 'request timed out';
+  if (error instanceof McpHttpError) return `HTTP ${error.status}`;
+  if (error instanceof McpError) return `protocol error ${error.code}`;
+  if (error instanceof CatalogError) return error.message;
+  return 'connection or response failed';
+}
+
+async function withClient<T>(server: McpServer, timeout: number, abort: AbortSignal | undefined,
+  use: (client: McpClient, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const deadline = AbortSignal.timeout(timeout);
+  const signal = abort ? AbortSignal.any([abort, deadline]) : deadline;
+  const client = new McpClient({ name: 'pipal', version: '1', requestTimeoutMs: timeout });
+  let connected = false;
+  let transport: McpHttpTransport | undefined;
+  try {
+    signal.throwIfAborted();
+    transport = new McpHttpTransport({
+      url: server.url, headers: server.headers, maxMessageBytes, openGetStream: false, reconnect: { maxRetries: 0 },
+      // Pi's connect has no signal, so bound the handshake fetches here. Afterward Pi cancels
+      // requests via their own signal and the transport stays open briefly to deliver that notice.
+      fetch: (input, init) => fetch(input, {
+        ...init, redirect: 'error',
+        signal: connected || init?.method === 'DELETE' ? init?.signal
+          : init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+      })
+    });
+    await client.connect(transport);
+    connected = true;
+    signal.throwIfAborted();
+    const result = await use(client, signal);
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (abort?.aborted) throw new McpAbortError();
+    throw new Error(`MCP ${mcpExtensionPrefix}${server.name}: ${deadline.aborted ? 'request timed out' : failure(error)}.`);
+  } finally {
+    await transport?.finishCancellation();
+    await client.close().catch(() => {});
+  }
+}
+
+async function discover(server: McpServer): Promise<Extension> {
+  const name = mcpExtensionPrefix + server.name;
+  const timeout = server.timeout === undefined ? defaultTimeout : Math.ceil(server.timeout * 1000);
+  try {
+    const extension: Extension = await withClient(server, Math.min(timeout, discoveryTimeout), undefined, async (client, signal) => {
+      if (!client.serverCapabilities?.tools) return { name };
+      const catalog = await client.listTools({ signal });
+      if (catalog.length > maxTools) throw new CatalogError(`tool catalog exceeds ${maxTools} tools`);
+      const remoteNames = new Set<string>();
+      const tools = catalog.map(({ name: remoteName, description, inputSchema }): ToolRegistration => {
+        const input = normalizeMcpInputSchema(inputSchema);
+        if (!remoteName || remoteNames.has(remoteName) || input.type !== 'object' || !objectSchema.check(input.properties)) {
+          throw new CatalogError('invalid or duplicate tool definition');
+        }
+        remoteNames.add(remoteName);
+        const raw = `${mcpToolPrefix}${server.name}__${remoteName}`;
+        // Hash lossy names and ambiguous separators regardless of present peers. A restart may
+        // change the catalog, so assigning the plain name to the first tool seen is unsafe.
+        const toolName = createMcpToolName(server.name, remoteName, candidate =>
+          candidate !== raw || server.name.includes('__') || server.name.endsWith('_') || /_[a-f0-9]{8}$/.test(raw)
+        );
+        return {
+          name: toolName, description: typeof description === 'string' && description.trim() ? description : 'Call this MCP tool.',
+          parameters: input, callers: ['model'], replay: 'unsafe',
+          async execute(args, _api, ctx) {
+            return withClient(server, timeout, ctx.abortSignal, async (connection, signal) => {
+              const result = await connection.callTool(remoteName, args as Record<string, unknown>, { signal });
+              const bounded = await limitMcpContent(await toMcpModelContent(server.name, result));
+              return { isError: result.isError === true, output: bounded.content };
+            });
+          }
+        };
+      });
+      return { name, tools };
+    });
+    console.info(`MCP ${name}: discovered ${extension.tools?.length ?? 0} tools.`);
+    return extension;
+  } catch (error) {
+    console.warn(error instanceof Error ? error.message : `MCP ${name}: discovery failed.`);
+    return { name };
+  }
+}
+
+export async function loadMcpExtensions(servers: readonly McpServer[]): Promise<Extension[]> {
+  if (servers.some(({ name }) => !validMcpName(name)) || new Set(servers.map(({ name }) => name)).size !== servers.length) {
+    throw new Error('MCP server names must be valid and unique.');
+  }
+  const extensions = await Promise.all(servers.map(discover));
+  const names = new Set<string>();
+  for (const extension of extensions) {
+    for (const tool of extension.tools ?? []) {
+      if (names.has(tool.name)) throw new Error(`MCP provider tool name collision in ${extension.name}.`);
+      names.add(tool.name);
+    }
+  }
+  return extensions;
+}
