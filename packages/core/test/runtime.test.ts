@@ -1757,9 +1757,10 @@ it('recovers pre-location SSH creation receipts only for the same request and de
 
 it('keeps a worker and its approvals across short waits and restarts, then continues its transcript', async () => {
   const { extension, calls } = workspaceTool();
+  const clock = manualClock();
   let handle = '';
   const options: RuntimeOptions = {
-    dataDir: await mkdtemp(join(tmpdir(), 'pipal-worker-')), maxConcurrentRuns: 1,
+    dataDir: await mkdtemp(join(tmpdir(), 'pipal-worker-')), maxConcurrentRuns: 1, clock, workerTimeoutMs: 60_000,
     profiles: [{ id: 'developer', name: 'Developer', instructions: 'Develop.', extensions: [extension.name] }],
     extensions: [extension], workspaceApproval: { scope: 'development', extensions: [extension.name],
       projects: [{ id: 'source', directory: '/src', scope: 'source-1' }] },
@@ -1779,6 +1780,7 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
       if (text === 'launch') return call('start_worker', { profile: 'developer', task: 'compile' });
       if (text === 'collect') return call('wait_worker', { id: handle, seconds: 60 });
       if (text === 'follow up') return call('continue_worker', { id: handle, task: 'health check' });
+      if (text === 'expire worker') return call('continue_worker', { id: handle, task: 'slow' });
       if (text === 'inspect') return call('worker_status', { id: handle });
       if (text === 'cancel worker') return call('stop_worker', { id: handle });
       return call('bash', { command: text });
@@ -1828,4 +1830,14 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   await until(runtime, parent.id, 'worker stopped', s => s.worker?.status === 'stopped' ? true : undefined);
   expect((await runtime.get(handle)).liveTools).toEqual([]);
   expect(calls).toEqual(['compile', 'health check']);
+
+  await settled(runtime, parent.id);
+  await runtime.submit(parent.id, 'expire worker', 'expire');
+  await settled(runtime, parent.id);
+  await decide(runtime, handle, true);
+  await running(runtime, handle);
+  await clock.advance(60_000);
+  await until(runtime, parent.id, 'worker failed', s => s.worker?.status === 'failed' ? s.worker : undefined);
+  await runtime.submit(parent.id, 'inspect', 'after-timeout');
+  expect((await settled(runtime, parent.id)).messages.at(-1)?.text).toContain('failed.\ntime limit reached');
 }, 15_000);

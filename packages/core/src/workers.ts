@@ -5,7 +5,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Chat } from './view.ts';
-import { messageLimit } from './contracts.ts';
+import { messageLimit, timeLimitError } from './contracts.ts';
 
 type Worker = {
   child: ConversationId; owner: TaskId; profile: string; generation: TaskId;
@@ -72,8 +72,9 @@ export function createWorkers(options: {
       collect: (task, runtime, ctx) => runtime.commit(async tx => {
         const w = (await tx.doc(Chat, task.conversationId)).worker!;
         const receipt = w.submission && await tx.submission(w.submission);
+        const reason = receipt?.status === 'unanswered' ? receipt.reason : undefined;
         return finish(tx, w, receipt?.status === 'done' ? 'completed' : w.stopping ? 'stopped' : 'failed',
-          receipt?.status === 'unanswered' ? receipt.reason : undefined);
+          reason === 'aborted' && !w.stopping && (await tx.doc(Chat, w.child)).timeLimit ? timeLimitError : reason);
       }, ctx)
     },
     abort: (task, runtime, ctx) => runtime.commit(async tx => {
