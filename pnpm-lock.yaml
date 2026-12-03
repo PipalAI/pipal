@@ -260,6 +260,9 @@ importers:
       '@earendil-works/chord':
         specifier: 'catalog:'
         version: 1.7.0(ws@8.23.0)
+      '@earendil-works/pi-ai':
+        specifier: 'catalog:'
+        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-codemode':
         specifier: 'catalog:'
         version: 1.7.0

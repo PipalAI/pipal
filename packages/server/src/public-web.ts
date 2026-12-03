@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { text } from 'node:stream/consumers';
+import { SseDecoder } from '@earendil-works/pi-ai/utils/sse';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, bool, compile, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { publicWebExtensionName } from './extension-names.ts';
@@ -58,14 +59,13 @@ async function publicWebRequest(provider: string, url: string, options: RequestI
 }
 
 async function* readResponse(body: ReadableStream<Uint8Array>, provider: string, signal: AbortSignal) {
-  const decoder = new TextDecoder();
   let bytes = 0;
   try {
     for await (const chunk of body) {
       signal.throwIfAborted();
       bytes += chunk.byteLength;
       if (bytes > maxResponseBytes) break;
-      yield decoder.decode(chunk, { stream: true });
+      yield chunk;
     }
   } catch {
     signal.throwIfAborted();
@@ -73,7 +73,6 @@ async function* readResponse(body: ReadableStream<Uint8Array>, provider: string,
   }
   signal.throwIfAborted();
   if (bytes > maxResponseBytes) throw new Error(`${provider} response exceeded the 1 MiB limit.`);
-  yield decoder.decode();
 }
 
 function parseExaReply(text: string) {
@@ -86,22 +85,14 @@ function parseExaReply(text: string) {
   return exaReply.check(reply) ? reply : undefined;
 }
 
-async function readExaReplyEvent(body: AsyncIterable<string>) {
-  const frameEnd = /\r?\n\r?\n/g;
-  let pending = '';
+async function readExaReplyEvent(body: AsyncIterable<Uint8Array>) {
+  const decoder = new SseDecoder();
   for await (const chunk of body) {
-    frameEnd.lastIndex = Math.max(0, pending.length - 3); // A CRLF pair can span chunks.
-    pending += chunk;
-    let start = 0;
-    for (const end of pending.matchAll(frameEnd)) {
-      const data = pending.slice(start, end.index).split(/\r?\n/)
-        .filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-      start = end.index + end[0].length;
-      if (!data) continue;
+    for (const { data } of decoder.push(chunk)) {
+      if (!data.trim()) continue;
       const reply = parseExaReply(data);
       if (reply?.id === exaRequestId) return reply;
     }
-    pending = pending.slice(start);
   }
   throw new Error('Exa did not return a search reply.');
 }
