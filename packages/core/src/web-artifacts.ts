@@ -93,11 +93,6 @@ export async function artifactRefs(api: ToolExecutionApi, conversationId: Conver
   return refs;
 }
 
-/** HTML artifacts for extensions that consume the original web-artifact API. */
-export async function webArtifactRefs(api: ToolExecutionApi, conversationId: ConversationId, ctx: Context) {
-  return (await artifactRefs(api, conversationId, ctx)).filter(ref => !ref.kind);
-}
-
 export const webArtifactsExtension = defineExtension({
   name: 'pipal.web-artifacts',
   tools: [
