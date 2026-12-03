@@ -1,13 +1,9 @@
-<script module lang="ts">
-  import { lazyDialog } from './lazy-dialog';
-
-  const loadRoutineEditor = lazyDialog(() => import('./RoutineEditor.svelte'));
-</script>
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import type { Routine, RoutineGroup, RoutineInput } from '@pipal/core/contracts';
   import { api, ApiError, request } from './api';
   import Icon from './Icon.svelte';
+  import RoutineEditor from './RoutineEditor.svelte';
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
@@ -35,12 +31,7 @@
   // Each change or Refresh fetches the list again.
   let fetches = $state(0);
   let path = $derived('conversations/' + id + '/routines');
-  onMount(() => {
-    dialog.showModal();
-    const prefetch = () => { void Promise.resolve(loadRoutineEditor()).catch(() => {}); };
-    if ('requestIdleCallback' in window) window.requestIdleCallback(prefetch);
-    else setTimeout(prefetch, 0);
-  });
+  onMount(() => dialog.showModal());
 
   function report(e: unknown) {
     if (e instanceof ApiError && e.status === 401) unauthorized(e);
@@ -173,11 +164,7 @@
   {#if editor !== 'list'}
     <!-- A reloaded routine starts a new editor, which compares its input with the routine as it is now. -->
     {#key initial}
-      {#await loadRoutineEditor() then RoutineEditor}
-        <RoutineEditor {initial} once={oneOff} draft={oneOff ? draft : ''} {busy} bind:dirty {unauthorized} {save} cancel={cancelEdit}/>
-      {:catch}
-        <p role="alert">Pipal was updated. Reload to continue.</p>
-      {/await}
+      <RoutineEditor {initial} once={oneOff} draft={oneOff ? draft : ''} {busy} bind:dirty {unauthorized} {save} cancel={cancelEdit}/>
     {/key}
   {:else}
     {#if !groups && !stale}<p role="status">Loading routines…</p>
