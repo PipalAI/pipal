@@ -8,8 +8,6 @@ import { codingEnvironment } from './coding-environment.ts';
 import { codingSearch } from './coding-search.ts';
 import { projectReadExtensionName } from './extension-names.ts';
 
-export { projectReadExtensionName };
-
 export async function createProjectReadExtension(directory: string, dataDir: string) {
   const [cwd, data, home] = await Promise.all([realpath(directory), realpath(dataDir), realpath(homedir())]);
   if (!(await stat(cwd)).isDirectory() || contains(data, cwd) || contains(cwd, home) || cwd.split(sep).some(part => part.startsWith('.'))) {

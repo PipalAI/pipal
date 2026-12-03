@@ -7,7 +7,6 @@ import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
 import { photonImages } from './uploads.ts';
 import { projectCodingName } from './extension-names.ts';
 
-export { projectCodingName };
 type Context = Parameters<ExecutionEnv['fileInfo']>[1];
 type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
 type Workspace = {

@@ -10,7 +10,6 @@ import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { createRuntime, type PipalRuntime } from '@pipal/core';
 import { loadProfiles } from '@pipal/core/profiles';
-import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { loadAccessToken } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { loadExtensionModules } from '../src/extensions.ts';
