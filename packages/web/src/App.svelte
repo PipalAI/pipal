@@ -710,9 +710,12 @@
         if (drafts.get('') !== pending) return;
         id = result.id;
         // A lost create reply still names the original chat if the user changes their selections before retrying.
-        if (creation.profile !== settings.profile || creation.model !== settings.model ||
-          creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo) {
-          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', { profile: settings.profile, model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo });
+        const changed = creation.profile !== settings.profile || creation.model !== settings.model ||
+          creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo;
+        if (changed || (result.yolo && !settings.yolo)) {
+          const patch = changed ? { profile: settings.profile, model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo }
+            : { yolo: false };
+          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
           if (drafts.get('') !== pending) return;
         }
         pending = { text: pending.text, attachments: pending.attachments };

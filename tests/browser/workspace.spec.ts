@@ -837,6 +837,8 @@ test('recovers an older SSH draft and its lost create reply after the default ch
     const created = await page.request.post(url + 'api/v1/conversations', { headers, data: attempt });
     await expect(created).toBeOK();
     const original: ConversationSnapshot = await created.json();
+    const chatApi = url + 'api/v1/conversations/' + original.id;
+    await expect(await page.request.patch(chatApi, { headers, data: { yolo: true } })).toBeOK();
     await expect(await page.request.put(url + 'api/v1/settings/workspace', {
       headers, data: { revision: prefs.revision, enabled: prefs.enabled, defaultLocation: 'local' }
     })).toBeOK();
@@ -851,5 +853,6 @@ test('recovers an older SSH draft and its lost create reply after the default ch
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     expect((await creation).postDataJSON()).toMatchObject({ ...attempt, location: 'ssh' });
     await expect(page).toHaveURL(url + 'chats/' + original.id);
+    await expect.poll(async () => (await (await page.request.get(chatApi)).json()).yolo).toBeUndefined();
   });
 });
