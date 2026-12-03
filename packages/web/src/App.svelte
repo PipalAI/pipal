@@ -650,7 +650,9 @@
   }
   async function executeCommand(action: Action) {
     if (action.available === false) { error = action.command + ' is unavailable here.'; return; }
-    drafts.delete(selected);
+    if (!selected && action.command !== '/new' && draftSettings.yolo !== undefined) {
+      updateDraft({ text: '', attachments: [] });
+    } else drafts.delete(selected);
     error = '';
     await action.run();
   }

@@ -556,6 +556,9 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
     const mode = page.getByLabel('Workspace approvals');
     await expect(mode).toHaveValue('yolo');
     await mode.selectOption('ask');
+    await page.getByRole('button', { name: 'Close runtime settings' }).click();
+    await openSettings();
+    await expect(preference).toBeChecked();
     await page.reload();
     await expect(runtime).not.toHaveAccessibleName(/YOLO/);
     await send(page, 'Ask before running.');
