@@ -134,38 +134,33 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
     return { revision: prefs.revision, defaultLocation: prefs.defaultLocation, enabled: [...prefs.enabled],
       defaultYolo: prefs.defaultYolo ?? false, locations: ids.map(info) };
   }
-  let writes = Promise.resolve();
-  function save(input: WorkspacePreferences) {
-    const write = writes.then(async () => {
-      if (!valid(input)) throw new RuntimeError(400, 'Select enabled workspace locations and their default.');
-      if (input.revision !== prefs.revision) throw new RuntimeError(409, 'Workspace settings changed. Reload the settings and try again.');
-      const pending = new Map<WorkspaceLocation, OpenLocation>();
-      try {
-        const defaultYolo = input.defaultYolo ?? prefs.defaultYolo ?? false;
-        const retry = sameWorkspaceSelection(prefs, input) && defaultYolo === (prefs.defaultYolo ?? false);
-        for (const id of input.enabled) {
-          if (open.has(id)) continue;
-          const becameDefault = id === input.defaultLocation && id !== prefs.defaultLocation;
-          if (retry || becameDefault || !prefs.enabled.includes(id)) pending.set(id, await probe(id));
-        }
-        const next = { ...prefs, revision: prefs.revision + 1, defaultLocation: input.defaultLocation, defaultYolo, enabled: [...input.enabled] };
-        if (next.legacy && !next.legacyDockerScope) next.legacyDockerScope = pending.get('docker')?.binding.scope;
-        await persist(next);
-        prefs = next;
-      } catch (error) {
-        for (const location of pending.values()) location.lifetime.abort();
-        throw error;
+  async function save(input: WorkspacePreferences) {
+    if (!valid(input)) throw new RuntimeError(400, 'Select enabled workspace locations and their default.');
+    if (input.revision !== prefs.revision) throw new RuntimeError(409, 'Workspace settings changed. Reload the settings and try again.');
+    const pending = new Map<WorkspaceLocation, OpenLocation>();
+    try {
+      const defaultYolo = input.defaultYolo ?? prefs.defaultYolo ?? false;
+      const retry = sameWorkspaceSelection(prefs, input) && defaultYolo === (prefs.defaultYolo ?? false);
+      for (const id of input.enabled) {
+        if (open.has(id)) continue;
+        const becameDefault = id === input.defaultLocation && id !== prefs.defaultLocation;
+        if (retry || becameDefault || !prefs.enabled.includes(id)) pending.set(id, await probe(id));
       }
-      for (const [id, location] of open) {
-        if (prefs.enabled.includes(id)) continue;
-        open.delete(id);
-        location.lifetime.abort(new Error('The workspace location was disabled.'));
-      }
-      for (const [id, location] of pending) { failures.delete(id); open.set(id, location); }
-      return settings();
-    });
-    writes = write.then(() => {}, () => {});
-    return write;
+      const next = { ...prefs, revision: prefs.revision + 1, defaultLocation: input.defaultLocation, defaultYolo, enabled: [...input.enabled] };
+      if (next.legacy && !next.legacyDockerScope) next.legacyDockerScope = pending.get('docker')?.binding.scope;
+      await persist(next);
+      prefs = next;
+    } catch (error) {
+      for (const location of pending.values()) location.lifetime.abort();
+      throw error;
+    }
+    for (const [id, location] of open) {
+      if (prefs.enabled.includes(id)) continue;
+      open.delete(id);
+      location.lifetime.abort(new Error('The workspace location was disabled.'));
+    }
+    for (const [id, location] of pending) { failures.delete(id); open.set(id, location); }
+    return settings();
   }
   const locations: WorkspaceLocations = {
     settings, save, binding: id => open.get(id)?.binding, legacy: prefs.legacy,
