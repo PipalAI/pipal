@@ -166,6 +166,22 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
     await expect(page.getByText('Command finished.', { exact: true })).toHaveCount(2);
     expect(executions()).toBe(2);
     await expect(approval).toHaveCount(0);
+
+    const endpoint = page.url().replace('/chats/', '/api/v1/conversations/');
+    const headers = { Origin: new URL(url).origin };
+    await expect(await page.request.patch(endpoint, { headers, data: { yolo: false } })).toBeOK();
+    await expect(badge).toHaveCount(0);
+    await page.route(endpoint, async route => {
+      const response = await route.fetch();
+      await expect(await page.request.patch(endpoint, { headers, data: { yolo: true } })).toBeOK();
+      await expect(badge).toBeVisible();
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.getByRole('heading', { name: 'Check the directory.' }).dblclick();
+    await page.getByRole('textbox', { name: 'Conversation title' }).fill('Check the working directory');
+    await page.getByRole('textbox', { name: 'Conversation title' }).press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Conversation title' })).toHaveCount(0);
+    await expect(badge).toBeVisible();
   });
 });
 

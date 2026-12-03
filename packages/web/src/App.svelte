@@ -773,10 +773,11 @@
   }
   async function saveConversation(id: string, patch: ConversationPatch) {
     const editingHeader = renaming && id === selected && patch.title !== undefined;
+    const before = current;
     busy = true; error = '';
     try {
       const result = await api<ConversationSnapshot>('conversations/'+id,'PATCH',patch);
-      remember(result);
+      if (id !== selected || current === before) remember(result);
       if (id === selected) {
         if (patch.archived !== undefined) {
           archived = result.archived;
