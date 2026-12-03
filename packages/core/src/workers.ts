@@ -112,6 +112,10 @@ export function createWorkers(options: {
       if (existing && (existing.generation === api.taskId || id === undefined)) return describe(tx, existing);
       if (existing?.status === 'running') throw new Error('Wait for the worker before continuing its conversation.');
       const slots = await tx.doc(Slots);
+      if (slots.owners.length >= options.maxWorkers) {
+        const owners = await Promise.all(slots.owners.map(id => tx.task(id)));
+        slots.owners = owners.flatMap(owner => owner && owner.state.status !== 'terminal' ? [owner.id] : []);
+      }
       if (slots.owners.length >= options.maxWorkers) throw new Error('All development workers are busy.');
       if (existing) {
         const next = 'next-' + key(existing);
