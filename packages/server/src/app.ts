@@ -343,7 +343,7 @@ export function createApp(options: {
     }
 
     c.header('X-Accel-Buffering', 'no');
-    return streamSSE(c, async stream => {
+    const response = streamSSE(c, async stream => {
       stream.onAbort(() => disconnect.abort());
       const abortStream = () => stream.abort();
       // Release any blocked writes immediately on logout, session expiry or host shutdown.
@@ -395,6 +395,8 @@ export function createApp(options: {
         await snapshots.return(undefined);
       }
     });
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   });
   routes.all('/api/*', c => c.json({ error: 'Unknown endpoint.' }, 404));
   if (options.webRoot) {

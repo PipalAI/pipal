@@ -212,6 +212,7 @@ async function snapshots(path: string) {
   const res = await app.request(prefix + path, { headers: { Cookie: cookie, 'Last-Event-ID': 'stale' } });
   expect(res.status).toBe(200);
   expect(res.headers.get('Content-Type')).toContain('text/event-stream');
+  expect(res.headers.get('Cache-Control')).toBe('no-store');
   const reader = res.body!.getReader();
   return {
     cancel: () => reader.cancel(),
