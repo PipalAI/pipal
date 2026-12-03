@@ -2093,6 +2093,13 @@ test('sidebar routines shows schedules across recent and archived chats and open
     }})).toBeOK();
   }
   await expect(await page.request.patch(base + second.id, { headers, data: { archived:true } })).toBeOK();
+  await page.route('**/api/v1/routines', async route => {
+    const response = await route.fetch();
+    const groups = await response.json();
+    const run = { status:'waiting', scheduledAt:Date.now() };
+    groups.find((group: { conversationId: string }) => group.conversationId === first.id).routines[0].lastRun = run;
+    await route.fulfill({response, json:groups});
+  }, {times:1});
   await page.goto(harness.url + '/chats/new');
   if (isMobile) await page.getByRole('button', { name:'Open navigation' }).click();
   await page.getByRole('button', { name:'All routines', exact:true }).click();
@@ -2100,6 +2107,7 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await expect(all.getByRole('heading', {name:'Operations report'})).toBeVisible();
   await expect(all.getByRole('heading', {name:'Planning report'})).toBeVisible();
   await expect(all.getByText('Paused', {exact:true})).toBeVisible();
+  await expect(all.getByText('Waiting for approval', {exact:true})).toHaveCSS('display', 'inline');
   // A failed refresh shows its error and tries again without a click.
   let refusals = 0;
   await page.route('**/conversations/' + second.id + '/routines', route => refusals++ ? route.fallback()

@@ -19,7 +19,7 @@ button:disabled:not(.primary) { opacity:.65; }
 code, pre { font-family: var(--pipal-font-mono); }
 h1,h2,p { margin:0; }
 .brand-mark { display:block; width:44px; height:44px; flex:none; background:var(--brand-mark) center / contain no-repeat; }
-.waiting { min-height:100dvh; display:grid; align-content:center; justify-items:center; gap:1rem; }
+:where(main).waiting { min-height:100dvh; display:grid; align-content:center; justify-items:center; gap:1rem; }
 .access { width:min(100% - 2.5rem, 430px); min-height:100svh; margin:auto; padding:2rem 0; display:flex; flex-direction:column; justify-content:center; }
 .mast,.brand { display:flex; align-items:center; }
 .mast { margin:0 0 25px 4px; gap:10px; }
