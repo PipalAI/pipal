@@ -12,7 +12,7 @@
     manageChat: (group: RoutineGroup) => void; viewMessage: (id: string) => void;
     /** Shows the chat where a routine's run waits for a workspace decision. */
     openChat: (group: RoutineGroup) => void;
-    scheduled: (prompt: string) => void; unauthorized: (error: ApiError) => void;
+    scheduled: (id: string, prompt: string) => void; unauthorized: (error: ApiError) => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let heading: HTMLHeadingElement;
@@ -113,7 +113,7 @@
     finally { busy = false; }
     // A control that the change disabled or removed leaves focus on the page.
     await tick();
-    if (!dialog.contains(document.activeElement)) {
+    if (dialog?.open && !dialog.contains(document.activeElement)) {
       if (trigger instanceof HTMLElement && dialog.contains(trigger)) trigger.focus();
       else focusRoutine(routine);
     }
@@ -121,12 +121,13 @@
   }
   async function save(input: RoutineInput) {
     const original = initial;
+    const chat = id;
     // A replacement names the revision the editor loaded, so a change made since then is not overwritten.
     const saved = await mutate(original?.id ?? creatingId, () => original
       ? api<Routine>(path + '/' + original.id, 'PUT', { ...input, revision: original.revision })
       : api<Routine>(path, 'POST', { ...input, id: creatingId }));
     // Schedule message takes the composer's text, so sending it again would repeat it.
-    if (saved && !original && oneOff) scheduled(input.prompt);
+    if (saved && !original && oneOff) scheduled(chat, input.prompt);
   }
   // After a conflicting change the editor keeps what was typed until the user reloads the routine as it is now.
   async function reload() {
@@ -141,6 +142,7 @@
     } catch (e) { report(e); }
     finally { busy = false; }
     await tick();
+    if (!dialog?.open) return;
     if (editor === 'list') focusRoutine();
     else dialog.querySelector<HTMLElement>('form input')?.focus();
   }

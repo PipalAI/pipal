@@ -2082,10 +2082,20 @@ test('schedules the composer draft from the quick switcher and clears it from th
   await dialog.getByLabel('Name', { exact: true }).fill('Rotate keys');
   await dialog.getByLabel('Timezone').fill('UTC');
   await dialog.getByLabel('Local date and time').fill('2030-01-01T09:00');
+  const saved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route('**/conversations/' + chat.id + '/routines', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await expect(response).toBeOK();
+    saved.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
   await dialog.getByRole('button', { name: 'Schedule message' }).click();
-  await expect(dialog.getByRole('heading', { name: 'Rotate keys' })).toBeVisible();
-  await expect(dialog.getByText('Once · Jan 1, 2030, 9:00 AM · UTC')).toBeVisible();
+  await saved.promise;
   await dialog.getByRole('button', { name: 'Close routines' }).click();
+  release.resolve();
   await expect(message).toHaveValue('');
 });
 
