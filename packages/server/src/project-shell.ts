@@ -193,8 +193,9 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
       }
       return exclusive(ctx, async () => {
         const stage = '.pipal-clone-' + randomUUID();
-        await manageClone('prepare', stage, directory, ctx.abortSignal);
+        await manageClone('prepare', stage, directory);
         try {
+          ctx.abortSignal?.throwIfAborted();
           // Fixed argv and an empty mount. Git gets neither host credentials nor workspace configuration or hooks.
           const command = ['env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/tmp', 'GIT_TERMINAL_PROMPT=0',
             'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', `GIT_ALLOW_PROTOCOL=${remote.protocol === 'https:' ? 'https' : 'http:https'}`,

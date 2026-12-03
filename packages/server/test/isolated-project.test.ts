@@ -323,6 +323,17 @@ it('clones on demand into an isolated staging mount and publishes only completed
   expect(await readdir(root)).toEqual(['sample']);
 });
 
+it('discards a clone stopped as preparation finishes', async () => {
+  const { shell } = await createProjectTools({ ...projectShell, allow_git_clone: true });
+  const clone = shell.tools!.find(tool => tool.name === 'git_clone')!;
+  const stop = new AbortController();
+  const worker = attach.getMockImplementation()!;
+  attach.mockImplementationOnce(args => worker(args).once('close', () => stop.abort()));
+  await expect(clone.execute({ directory: 'sample', url: 'https://code.example/repo.git' }, {} as never,
+    { abortSignal: stop.signal, value: () => undefined } as never)).rejects.toThrow(/abort/i);
+  expect(await readdir(root)).toEqual([]);
+});
+
 it('discards a stopped clone before another project action can run', async () => {
   const { shell } = await createProjectTools({ ...projectShell, allow_git_clone: true });
   const clone = shell.tools!.find(tool => tool.name === 'git_clone')!;
