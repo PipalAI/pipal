@@ -6,7 +6,7 @@ import {
 } from '@earendil-works/pi-mcp';
 import { compile, obj } from '@earendil-works/pi-schema';
 import { mcpExtensionPrefix, mcpToolPrefix } from './extension-names.ts';
-import { validMcpName, type McpServer } from './mcp-config.ts';
+import type { McpServer } from './mcp-config.ts';
 
 const discoveryTimeout = 5_000;
 const defaultTimeout = 30_000;
@@ -118,9 +118,6 @@ async function discover(server: McpServer): Promise<Extension> {
 }
 
 export async function loadMcpExtensions(servers: readonly McpServer[]): Promise<Extension[]> {
-  if (servers.some(({ name }) => !validMcpName(name)) || new Set(servers.map(({ name }) => name)).size !== servers.length) {
-    throw new Error('MCP server names must be valid and unique.');
-  }
   const extensions = await Promise.all(servers.map(discover));
   const names = new Set<string>();
   for (const extension of extensions) {

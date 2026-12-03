@@ -13,7 +13,7 @@ const reservedHeaders = new Set([
   'host', 'connection', 'transfer-encoding', 'content-length', 'content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version'
 ]);
 
-export function validMcpName(name: string) {
+function validMcpName(name: string) {
   return name.length > 0 && !/[^A-Za-z0-9_-]/.test(name);
 }
 
