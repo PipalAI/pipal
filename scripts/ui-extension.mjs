@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
-  closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, renameSync, rmSync, writeFileSync
+  closeSync, mkdirSync, mkdtempDisposableSync, openSync, realpathSync, renameSync, rmSync, writeFileSync
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -81,26 +81,22 @@ function enable(id, checkoutPath, revision) {
   const snapshot = id + '-' + commit;
   mkdirSync(snapshots, { recursive: true });
   mkdirSync(activeDir, { recursive: true });
-  const staging = mkdtempSync(join(snapshots, '.stage-'));
+  using staging = mkdtempDisposableSync(join(snapshots, '.stage-'));
+  const tree = join(staging.path, 'tree');
+  mkdirSync(tree);
+  const entry = exportTree(git, commit, tree);
   try {
-    const tree = join(staging, 'tree');
-    mkdirSync(tree);
-    const entry = exportTree(git, commit, tree);
-    try {
-      renameSync(tree, join(snapshots, snapshot));
-    } catch (error) {
-      // Concurrent and repeated enables can publish the same immutable snapshot.
-      if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
-    }
-    const record = JSON.stringify({ source, commit });
-    const module = JSON.stringify(`../.pipal-ui/${snapshot}/${entry}`);
-    const pointer = join(staging, 'activation');
-    writeFileSync(pointer, `export const provenance = ${record};\nexport { default } from ${module};\n`);
-    renameSync(pointer, join(activeDir, id + '.js'));
-    console.log(`Enabled ${id} at ${commit}. Rebuild the web client and reload Pipal.`);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
+    renameSync(tree, join(snapshots, snapshot));
+  } catch (error) {
+    // Concurrent and repeated enables can publish the same immutable snapshot.
+    if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
   }
+  const record = JSON.stringify({ source, commit });
+  const module = JSON.stringify(`../.pipal-ui/${snapshot}/${entry}`);
+  const pointer = join(staging.path, 'activation');
+  writeFileSync(pointer, `export const provenance = ${record};\nexport { default } from ${module};\n`);
+  renameSync(pointer, join(activeDir, id + '.js'));
+  console.log(`Enabled ${id} at ${commit}. Rebuild the web client and reload Pipal.`);
 }
 
 try {
