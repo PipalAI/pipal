@@ -121,9 +121,9 @@ export function conversationReplica(id: string) {
   let revision = 0;
   function reset() {
     snapshot = undefined;
-    revision = 0;
   }
   return {
+    get hasSnapshot() { return snapshot !== undefined; },
     reset,
     receive(type: string, data: string): ConversationSnapshot | 'incompatible' | 'resync' {
       const invalidShape = () => type === 'snapshot' ? 'incompatible' as const : invalid();
@@ -200,7 +200,6 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
     if (document.hidden) return;
     const source = stream = new EventSource(apiPath('conversations/' + id + '/events?delta=1'));
     const replica = conversationReplica(id);
-    let hasSnapshot = false;
     let heard = performance.now();
     const timeout = 3 * conversationHeartbeatMs;
     function checkHeartbeat() {
@@ -210,7 +209,7 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
       else resync();
     }
     retry = window.setTimeout(checkHeartbeat, timeout);
-    source.addEventListener('ping', () => { if (hasSnapshot) heard = performance.now(); });
+    source.addEventListener('ping', () => { if (replica.hasSnapshot) heard = performance.now(); });
     function resync() {
       close();
       retry = window.setTimeout(connect, 3000);
@@ -226,17 +225,13 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
         stop();
         incompatible();
       } else if (snapshot === 'resync') resync();
-      else {
-        hasSnapshot = true;
-        apply(snapshot);
-      }
+      else apply(snapshot);
     }
     source.addEventListener('snapshot', receive);
     source.addEventListener('delta', receive);
     source.addEventListener('resync', receive);
     source.onerror = () => {
       if (stream !== source) return;
-      hasSnapshot = false;
       replica.reset();
       // EventSource retries a broken stream itself, but a non-200 reply closes it.
       if (source.readyState === EventSource.CLOSED) return resync();
