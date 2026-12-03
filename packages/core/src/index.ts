@@ -8,7 +8,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, ConversationBusy, Harness, LiveDoc, configure, createRegistry, defineDocFamily,
+  AgentDoc, Harness, LiveDoc, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -874,10 +874,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function admission(tx: Tx, conv: Conversation, pending: HarnessInspection['submissions']) {
     const meta = await tx.doc(Chat, conv.id);
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
-    const agent = await tx.doc(AgentDoc, conv.id);
-    const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
     const { run } = await tx.doc(LiveDoc, conv.id);
     if (run) throw new AdmissionBusy(409, 'This conversation is already running.', run.taskId);
+    const agent = await tx.doc(AgentDoc, conv.id);
+    const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
     if (pending.length >= maxConcurrentRuns) {
       // The parent's admission covers its foreground specialist. Pi runs tool calls sequentially,
       // and specialist conversations cannot delegate again. A run waiting for the user holds no slot.
@@ -889,12 +889,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
     }
     async function place(draft: InputSubmissionDraft) {
-      let id: SubmissionId;
-      try { id = await conv.admit(tx, draft); }
-      catch (error) {
-        if (error instanceof ConversationBusy) throw new AdmissionBusy(409, 'This conversation is already running.');
-        throw error;
-      }
+      const id = await conv.admit(tx, draft);
       const profile = profilesById.get(meta.profile);
       // Reapply current grants, including revocations. Pi records no change for equal values.
       await configure(tx, conv.id, profile ? grants(profile, false, boundWorkspace(meta), locationOf(meta)) : { extensions: [] });

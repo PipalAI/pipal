@@ -84,7 +84,15 @@ it('stages a verified account model and restores its private credentials without
   expect(runtime.chatgpt.status().connected).toBe(true);
   expect((await runtime.get(id)).model).toBe('openai/gpt-6.2-sol');
   expect(transport).toHaveBeenCalledOnce();
-  await runtime.chatgpt.logout();
+  const response = Promise.withResolvers<Response>();
+  transport.mockReturnValueOnce(response.promise);
+  await runtime.submit(id, 'Hold the run', 'active');
+  try {
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+    await runtime.chatgpt.logout();
+    await expect(runtime.submit(id, 'Still busy', 'busy')).rejects.toMatchObject({ status: 409 });
+  } finally { response.resolve(new Response(null, { status: 400 })); }
+  await runtime.stop(id);
   expect(runtime.models).toHaveLength(1);
   expect(await readFile(file, 'utf8')).not.toContain('test-only');
   await expect(runtime.submit(id, 'No longer linked', 'gone')).rejects.toMatchObject({ status: 400 });
