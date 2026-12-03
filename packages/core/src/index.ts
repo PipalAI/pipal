@@ -499,7 +499,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   function notifyLocations() {
     for (const notify of locationListeners) notify();
   }
-  async function* watch(id: string, signal: AbortSignal, { reuseMessages = false } = {}): AsyncGenerator<ConversationSnapshot> {
+  async function* watch(id: string, signal: AbortSignal): AsyncGenerator<ConversationSnapshot> {
     const conv = await find(id);
     const ctx = withAbortSignal(signal, context);
     const view = await conv.watch(ctx, { min: transcriptPageSize });
@@ -550,7 +550,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           if (send || key !== shown) {
             shown = key;
             // Read-only consumers can share the projection while Pi changes just the live generation.
-            if (reuseMessages && previousEntries !== current.entries) {
+            if (previousEntries !== current.entries) {
               previousEntries = current.entries;
               transcript = messages(current.entries);
             }

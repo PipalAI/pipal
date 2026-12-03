@@ -290,7 +290,7 @@ export function createApp(options: {
     const signals = [disconnect.signal, c.req.raw.signal, owner];
     if (shutdown) signals.push(shutdown);
     const signal = AbortSignal.any(signals);
-    const snapshots = runtime.watch(id, signal, { reuseMessages: true });
+    const snapshots = runtime.watch(id, signal);
     // Open the watch before sending headers so a missing conversation still returns 404.
     const delta = c.req.query('delta') === '1';
     const compact = c.req.query('compact') === '1';

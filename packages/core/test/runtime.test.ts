@@ -190,7 +190,7 @@ it('disconnects and reattaches during generation, retaining the final answer and
   const runtime = await open();
   const { id } = await runtime.create();
   const ctrl = new AbortController();
-  const stream = runtime.watch(id, ctrl.signal, { reuseMessages: true });
+  const stream = runtime.watch(id, ctrl.signal);
   const first = (await stream.next()).value;
   expect(first?.status).toBe('idle');
   await runtime.configure(id, { title: 'Renamed' });
