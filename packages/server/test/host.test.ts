@@ -51,6 +51,8 @@ it('trims config paths and names, rejects duplicate names and reports nested unk
     await writeFile(path, `[extensions]\nenabled = ["example.clock", "${extra}"]`);
     await expect(loadConfig(path)).rejects.toThrow(/extensions\.enabled/);
   }
+  await writeFile(path, '[extensions]\nenabled = ["example.clock"]\n[extensions.modules]\n"example.clock" = "clock.mjs"\n" example.clock " = "other.mjs"');
+  await expect(loadConfig(path)).rejects.toThrow(/extensions\.modules/);
   await writeFile(path, '[extensions.project_shell]\nimage = "local"\nvolume = "volume"\nextra = true');
   await expect(loadConfig(path)).rejects.toThrow(/extensions\.project_shell\.extra/);
 });

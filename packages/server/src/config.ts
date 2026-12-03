@@ -98,7 +98,9 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, ...workspaceExtensions
   ];
   if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
-  const modules = new Map(Object.entries(parsed.extensions?.modules ?? {}).map(([name, file]) => [name.trim(), file.trim()]));
+  const entries = Object.entries(parsed.extensions?.modules ?? {});
+  const modules = new Map(entries.map(([name, file]) => [name.trim(), file.trim()]));
+  if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
   const builtins = new Set([
     'pipal.workspace', 'pipal.delegate', 'pipal.system-diagnostics', codemodeExtensionName,
     projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName,
