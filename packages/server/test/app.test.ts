@@ -9,6 +9,8 @@ import { obj } from '@earendil-works/pi-schema';
 import { createRuntime, type ConversationSnapshot, type PipalRuntime, type WorkspaceApprovalRequest } from '@pipal/core';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { createApp } from '../src/app.ts';
+import * as pdf from '../src/pdf.ts';
+import { createUploads } from '../src/uploads.ts';
 
 const origin = 'https://pipal.example';
 const token = 'test-only-login-key';
@@ -357,6 +359,11 @@ it('protects uploaded originals and enforces content, reference, and size limits
   expect((await submit([info.id, info.id])).status).toBe(400);
   expect((await submit([crypto.randomUUID()])).status).toBe(404);
   expect((await submit(Array.from({ length: 5 }, () => crypto.randomUUID()))).status).toBe(400);
+
+  const uploads = createUploads(dir);
+  const file = await uploads.save(encodeURIComponent('Résumé.pdf'), 'application/pdf', Buffer.from('%PDF-'));
+  using _render = vi.spyOn(pdf, 'processPdf').mockResolvedValueOnce([{ type: 'text', text: 'a'.repeat(12 * 1024 * 1024) }]);
+  await expect(uploads.prepare([file.id], false)).rejects.toMatchObject({ status: 413 });
 });
 
 it('frames artifact previews under the sandbox policy and downloads them under their titles', async () => {

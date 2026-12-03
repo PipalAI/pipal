@@ -117,11 +117,12 @@ export function createUploads(dataDir: string) {
           if (!image) throw new RuntimeError(400, name + ' could not be decoded as an image.');
           parts = [{ type: 'image', data: image.data, mimeType: image.mimeType }];
         }
+        parts.unshift({ type: 'text', text: 'File: ' + name });
         preparedBytes += parts.reduce((sum, part) => sum + (part.type === 'image' ? part.data.length : Buffer.byteLength(part.text)), 0);
         if (preparedBytes > 12 * 1024 * 1024) {
           throw new HTTPException(413, { message: 'The prepared attachments are too large. Send fewer pages or files together.' });
         }
-        attachments.push({ id, name, mimeType, mode, parts: [{ type: 'text', text: 'File: ' + name }, ...parts] });
+        attachments.push({ id, name, mimeType, mode, parts });
       }
       return attachments;
     } finally { preparing--; }
