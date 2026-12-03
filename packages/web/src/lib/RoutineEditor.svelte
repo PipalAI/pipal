@@ -33,12 +33,13 @@
     const weekday = frequency === 'daily' ? '*' : frequency === 'weekdays' ? '1-5' : day;
     return { kind: 'cron', timezone: zone, expression: frequency === 'cron' ? expression.trim() : [minute, hour, '*', '*', weekday].join(' ') };
   });
+  const startingSchedule = original?.schedule ?? untrack(() => schedule);
   let unchanged = $derived(!!original && sameSchedule(original.schedule, schedule));
   // A paused routine keeps its pause when saved, so its preview shows what resuming now would schedule.
   const paused = original?.state === 'paused';
   let preview = $state<{ at: number; zone: string } | null>(null);
   let issue = $state('');
-  $effect(() => { dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || (!!original && !unchanged); });
+  $effect(() => { dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || !sameSchedule(startingSchedule, schedule); });
   $effect(() => {
     const candidate = schedule;
     issue = '';

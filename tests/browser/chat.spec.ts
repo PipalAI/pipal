@@ -2079,9 +2079,12 @@ test('schedules the composer draft from the quick switcher and clears it from th
   await switcher.getByRole('option', { name: 'Schedule message /schedule', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Prompt', { exact: true })).toHaveValue('Remind me to rotate the keys.');
+  const date = dialog.getByLabel('Local date and time');
+  await date.fill('2030-01-01T09:00');
+  await dialog.getByLabel('Name', { exact: true }).press('Escape');
+  await expect(date).toBeVisible();
   await dialog.getByLabel('Name', { exact: true }).fill('Rotate keys');
   await dialog.getByLabel('Timezone').fill('UTC');
-  await dialog.getByLabel('Local date and time').fill('2030-01-01T09:00');
   const saved = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   await page.route('**/conversations/' + chat.id + '/routines', async route => {
