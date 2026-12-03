@@ -741,7 +741,8 @@
       drafts.set(id, pending);
       await api('conversations/'+id+'/messages','POST',{ ...message, requestId: attempt.requestId });
       if (drafts.get(id) === pending) drafts.delete(id);
-      if (selected === id) follow = true;
+      await tick();
+      if (selected === id && transcript) scrollToLatest();
     } catch(e) {
       if (!id && e instanceof ApiError && e.status === 400 && drafts.get('') === pending) {
         drafts.set('', { ...pending, creation: undefined });
@@ -882,7 +883,8 @@
     error = '';
     try {
       await api('conversations/'+id+'/resume', 'POST', { runId });
-      follow = true;
+      await tick();
+      if (selected === id && transcript) scrollToLatest();
     } catch (e) { report(e); }
     finally { busy = false; await returnToComposer(id, trigger); }
   }

@@ -149,6 +149,12 @@ test('follows transcript resizes until the reader scrolls up', async ({page,harn
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(await transcript.evaluate(el => el.scrollTop)).toBe(0);
   await expect(latest).toBeVisible();
+  const message = page.getByRole('textbox', {name:'Message', exact:true});
+  await page.route('**/conversations/' + snapshot.id + '/messages', route => route.fulfill({status:202, json:{}}));
+  await message.fill('Continue from here.');
+  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await expect(message).toHaveValue('');
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
 });
 
 test('docks the new-chat composer on narrow screens', async ({page,harness,isMobile}) => {
