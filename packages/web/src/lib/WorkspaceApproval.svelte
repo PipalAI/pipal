@@ -10,8 +10,8 @@
   // with the same task ID and the next park.
   let request = $derived(approval.taskId + '#' + approval.park + (approval.stale ? ':stale' : ''));
   let decided = $state('');
-  let pending = $derived(decided === request);
   let error = $state('');
+  let pending = $derived(decided === request && !error);
   let text = $derived(visibleArguments(approval.arguments).arguments);
   let multiline = $derived(multilineArguments(text));
   let box: HTMLPreElement;
@@ -31,14 +31,14 @@
   async function decide(allow: boolean) {
     // The decision names the request this card shows. Core refuses it when the task waits on another request.
     const { taskId, park } = approval;
-    decided = request;
+    const key = request;
+    decided = key;
     error = '';
     try {
       await api(`conversations/${id}/workspace-approvals/${taskId}`, 'POST', { allow, park });
     } catch (cause) {
-      decided = '';
       if (cause instanceof ApiError && cause.status === 401) unauthorized(cause);
-      else error = cause instanceof Error ? cause.message : 'Could not send the decision.';
+      else if (key === request) error = (cause instanceof Error && cause.message) || 'Could not send the decision.';
     }
   }
 </script>
@@ -54,7 +54,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The tool arguments must be keyboard-scrollable.) -->
   <pre bind:this={box} tabindex="0" onscroll={measure}>{text}</pre>
   {#if more}<p class="note"><span aria-hidden="true">↓ </span>More below. Scroll to review the whole request.</p>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if decided === request && error}<p class="error" role="alert">{error}</p>{/if}
   {#if multiline.length}
     <details>
       <summary>Read multiline arguments</summary>

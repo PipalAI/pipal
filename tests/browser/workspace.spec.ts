@@ -227,8 +227,15 @@ test('explains a stale approval and accepts a fresh decision when it asks again'
       contentType: 'text/event-stream', body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
     }));
     const decisions: unknown[] = [];
-    await page.route('**/workspace-approvals/7', route => {
-      decisions.push(route.request().postDataJSON());
+    const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+    await page.route('**/workspace-approvals/7', async route => {
+      const decision = route.request().postDataJSON();
+      decisions.push(decision);
+      if (decision.park === 1) {
+        await first.promise;
+        return route.fulfill({ status: 409, json: { error: 'Old decision failed.' } });
+      }
+      await second.promise;
       return route.fulfill({ json: { ok: true } });
     });
     await page.goto(url + 'chats/' + snapshot.id);
@@ -247,6 +254,13 @@ test('explains a stale approval and accepts a fresh decision when it asks again'
     await expect(approve).toBeEnabled();
     await approval.getByRole('button', { name: 'Deny', exact: true }).click();
     await expect.poll(() => decisions).toEqual([{ allow: true, park: 1 }, { allow: false, park: 2 }]);
+    const failed = page.waitForResponse(response => response.url().endsWith('/workspace-approvals/7') && response.status() === 409);
+    first.resolve();
+    await (await failed).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(approval.getByRole('alert')).toHaveCount(0);
+    await expect(approve).toBeDisabled();
+    second.resolve();
   });
 });
 
