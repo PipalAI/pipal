@@ -38,13 +38,11 @@
   const paused = original?.state === 'paused';
   let preview = $state<{ at: number; zone: string } | null>(null);
   let issue = $state('');
-  let checking = $state(false);
   $effect(() => { dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || (!!original && !unchanged); });
   $effect(() => {
     const candidate = schedule;
     issue = '';
     preview = null;
-    checking = false;
     if (unchanged) {
       if (original?.nextRunAt) preview = { at: original.nextRunAt, zone: candidate.timezone };
       return;
@@ -54,7 +52,6 @@
       : frequency === 'cron' ? !candidate.expression && 'Enter a cron expression.'
       : !/^\d\d:\d\d/.test(time) && 'Choose a time.';
     if (missing) { issue = missing; return; }
-    checking = true;
     const signal = getAbortSignal();
     const timer = setTimeout(async () => {
       try {
@@ -65,9 +62,7 @@
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof ApiError && error.status === 401) unauthorized(error);
-        else issue = error instanceof Error ? error.message : 'Could not preview this schedule.';
-      } finally {
-        if (!signal.aborted) checking = false;
+        else issue = (error instanceof Error && error.message) || 'Could not preview this schedule.';
       }
     }, 180);
     return () => clearTimeout(timer);
@@ -103,7 +98,7 @@
       <time datetime={new Date(preview.at).toISOString()}>{new Intl.DateTimeFormat(undefined, {
         timeZone:preview.zone, weekday:'short', month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
       }).format(preview.at)}</time></div>
-    {:else if checking}<p class="preview" role="status">Checking schedule…</p>{/if}
+    {:else if !unchanged}<p class="preview" role="status">Checking schedule…</p>{/if}
     <div class="buttons"><button type="button" onclick={cancel}>Cancel</button>
       <button class="primary" disabled={!name.trim() || !prompt.trim() || (!preview && !unchanged)}>{original ? 'Save changes' : frequency === 'once' ? 'Schedule message' : 'Create routine'}</button>
     </div>
