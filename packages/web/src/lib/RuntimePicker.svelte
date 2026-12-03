@@ -136,7 +136,8 @@
   {#if canName}
     <label>
       <span>Project</span>
-      <input list={panelId + '-projects'} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
+      <!-- No form has this ID, so the field has no owner and Enter cannot send the composer's draft. -->
+      <input form="runtime-project-form" list={panelId + '-projects'} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
         {disabled} aria-describedby={panelId + '-project-hint'} aria-invalid={!!project && !developmentProjectName.test(project)}
         onfocus={event => event.currentTarget.select()} oninput={event => onproject(event.currentTarget.value)}>
     </label>

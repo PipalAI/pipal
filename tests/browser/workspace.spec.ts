@@ -432,8 +432,11 @@ test('suggests scratch and lets a user name a project before sending the first m
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     await settings.click();
     await project.fill('Discourse Dev');
+    await project.press('Enter');
     expect(projects.map(p => p.id)).toEqual(['source']);
     await close.click();
+    await expect(message).toHaveValue('Use my project');
+    await expect(page).toHaveURL(url + 'chats/new');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page).toHaveURL(/chats\/\d+/);
     await expect(settings).toBeEnabled();
