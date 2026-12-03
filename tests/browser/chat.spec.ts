@@ -263,7 +263,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await expect(page.getByRole('button', {name:'Explain a concept'})).toBeHidden();
   const composerFooter = page.locator('main footer');
   await expect(composerFooter.getByRole('textbox', {name:'Message', exact:true})).toBeVisible();
-  const prompt = ['A sample', '', '| Approach | Details |', '| --- | --- |', '| SDK | Runs on the backend |',
+  const prompt = ['A sample', '', '| Approach | Details |', '| --- | ---: |', '| SDK | Runs on the backend |',
     '', '[The next step](https://example.org/next).', '', '- [x] Done', '', '![Diagram](https://example.org/diagram.png)', '', '```txt','hello','```','','<button>injected control</button>', 'seeds '.repeat(240)].join('\n');
   await page.getByLabel('Message',{exact:true}).fill(prompt);
   await page.getByRole('button',{name:'Send'}).click();
@@ -282,6 +282,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await expect(page.locator('.markdown').getByRole('link',{name:'Diagram'})).toHaveAttribute('href','https://example.org/diagram.png');
   await expect(page.locator('.markdown img')).toHaveCount(0);
   const table = page.locator('.markdown table');
+  await expect(table.getByRole('cell', { name:'Runs on the backend' })).toHaveCSS('text-align', /right$/);
   const gaps = await table.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return [rect.top - el.previousElementSibling!.getBoundingClientRect().bottom,
