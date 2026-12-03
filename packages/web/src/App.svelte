@@ -56,9 +56,6 @@
     showLogin = true;
   }
   const expandedDelegates = new SvelteSet<string>();
-  function defaultFor(profileId:string) {
-    return profiles.find(p => p.id === profileId)?.model ?? '';
-  }
   let catalogRequest = 0;
   async function refreshCatalog(next?:ProviderStatus) {
     const requestId = ++catalogRequest;
@@ -67,10 +64,10 @@
       api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles'), next ?? api<ProviderStatus>('providers/openai/status')
     ]).catch(error => { if (currentRequest()) throw error; });
     if (!result || !currentRequest()) return;
-    const wasDefault = model === defaultFor(profile);
+    const wasDefault = model === (activeProfile?.model ?? '');
     [catalog, profiles, provider] = result;
     if (!selected) {
-      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? defaultFor(profile) : model;
+      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? (activeProfile?.model ?? '') : model;
       const level = compatibleLevel(nextModel, thinkingLevel);
       if (nextModel !== model || level !== thinkingLevel) {
         draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: level };
@@ -295,7 +292,7 @@
       for (const item of profiles) {
         items.push({ id: 'profile:' + item.id, group: 'Profiles', label: item.name,
           detail: item.id === profile ? 'Current profile' : 'Switch profile', keywords: 'agent ' + item.id,
-          run: () => { if (item.id !== profile) return change({ profile: item.id, model: defaultFor(item.id) }); } });
+          run: () => { if (item.id !== profile) return change({ profile: item.id }); } });
       }
     }
     for (const action of actions) {
@@ -1065,7 +1062,7 @@
               {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
               usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
-              onprofile={(profile) => change({profile, model:defaultFor(profile)})}
+              onprofile={(profile) => change({profile})}
               onmodel={(model) => change({model})} onthinking={(thinkingLevel) => change({thinkingLevel})}/>
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">
