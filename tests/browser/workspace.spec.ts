@@ -680,6 +680,10 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await text.fill('Use the same checkout');
     const destination = draft.getByRole('button', { name: /^Runtime settings/ });
     await expect(destination).toContainText('This machine · Discourse');
+    const untouched = await context.newPage();
+    await untouched.goto(url + 'chats/new');
+    const untouchedDestination = untouched.getByRole('button', { name: /^Runtime settings/ });
+    await expect(untouchedDestination).toContainText('This machine · Discourse');
     await send(page, '/settings');
     await workspaceTab.click();
     await local.uncheck();
@@ -696,6 +700,7 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await page.getByRole('button', { name: 'Close runtime settings' }).click();
 
     await expect(draft.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await expect(untouchedDestination).toContainText('SSH machine · pipal-scratch');
     await expect(destination).toContainText('This machine · Discourse');
     await expect(text).toHaveValue('Use the same checkout');
     await destination.click();

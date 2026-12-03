@@ -623,12 +623,11 @@
     try {
       const list = await api<ProfileInfo[]>('profiles');
       if (stamp !== epoch || requestId !== profileRequest || stage !== 'ready') return;
-      const previousDefault = draftLocation(activeProfile);
+      const previous = draftSettings.location;
+      const followDefault = !drafts.has('') && (applyDefault || (previous === draftLocation(activeProfile) && !unavailableReason));
       profiles = list;
       if (selected) return; // Pinned chats receive workspace changes on their existing stream.
 
-      const previous = draftSettings.location;
-      const followDefault = !drafts.has('') && (applyDefault || (previous === previousDefault && !unavailableReason));
       const location = followDefault ? draftLocation(activeProfile) : previous;
       const sameLocation = location === previous;
       const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(activeProfile, location);
