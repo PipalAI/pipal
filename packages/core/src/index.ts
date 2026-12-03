@@ -376,23 +376,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       maxTurns: Math.min(profile.maxTurns ?? turnLimit, turnLimit)
     };
   }
-  // AgentDoc stores extension names. Reapply current grants on admission, including
-  // revocations and older selections saved as edits of the harness default list.
-  function savedChatChange(agent: AgentState, meta: Metadata): AgentChange | undefined {
-    const profile = profilesById.get(meta.profile);
-    const fresh = profile ? grants(profile, false, boundWorkspace(meta), locationOf(meta)) : { instructions: agent.instructions, extensions: [] };
-    const stored = agent.extensions;
-    const changed = !Array.isArray(stored) || stored.length !== fresh.extensions.length
-      || fresh.extensions.some((ext, i) => stored[i] !== ext.name);
-    if (changed || agent.instructions !== fresh.instructions || (locations && !sameToolFilter(agent, fresh))) return fresh;
-  }
-  function sameToolFilter(agent: AgentState, fresh: AgentChange) {
-    const stored = agent.tools;
-    const next = fresh.tools;
-    if (!next || !('remove' in next)) return stored === undefined;
-    return !!stored && 'remove' in stored && stored.remove.length === next.remove.length
-      && next.remove.every((tool, i) => stored.remove[i] === tool.name);
-  }
   function workspaceToolGranted(profile: Profile | undefined, name: string) {
     return !!workspace && !!profile && extensions.some(extension => workspace.extensions.includes(extension.name)
       && profile.extensions.includes(extension.name) && !!extension.tools?.some(tool => tool.name === name));
@@ -912,8 +895,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (error instanceof ConversationBusy) throw new AdmissionBusy(409, 'This conversation is already running.');
         throw error;
       }
-      const change = savedChatChange(agent, meta);
-      if (change) await configure(tx, conv.id, change);
+      const profile = profilesById.get(meta.profile);
+      // Reapply current grants, including revocations. Pi records no change for equal values.
+      await configure(tx, conv.id, profile ? grants(profile, false, boundWorkspace(meta), locationOf(meta)) : { extensions: [] });
       delete meta.workerWait;
       meta.deadline = clock.now() + runTimeoutMs;
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
