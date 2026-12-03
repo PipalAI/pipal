@@ -15,7 +15,7 @@ function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
 
 export class Transcript {
   snapshot = $state.raw<ConversationSnapshot>();
-  #recent = $derived(this.snapshot?.messages ?? []);
+  #recent = $state.raw<ChatMessage[]>([]);
   #history = $state.raw<Page>();
   before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
   messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
@@ -77,10 +77,12 @@ export class Transcript {
 
   apply(next: ConversationSnapshot, retainDisplaced = false) {
     // Persisted messages are immutable. Stream updates usually change only live output.
+    const changed = next.messages !== this.snapshot?.messages;
     const recent = this.#recent;
-    if (next.messages !== recent && recent.length) {
+    let messages = next.messages;
+    if (changed && recent.length) {
       if (recent.length === next.messages.length && recent.every((msg, i) => msg.id === next.messages[i].id)) {
-        next = { ...next, messages: recent };
+        messages = recent;
       } else {
         const previous = new Map(recent.map(message => [message.id, message]));
         const overlap = next.messages.some(message => previous.has(message.id));
@@ -88,14 +90,15 @@ export class Transcript {
           // After a long disconnect the two windows may have a gap. Page from the new cursor.
           this.#history = undefined;
         } else {
-          next = { ...next, messages: next.messages.map(message => previous.get(message.id) ?? message) };
+          messages = next.messages.map(message => previous.get(message.id) ?? message);
           if ((this.#history || retainDisplaced) && this.snapshot && next.before !== this.snapshot.before) {
             const before = this.before;
-            this.#history = { before, messages: outsideWindow(this.messages, next.messages) };
+            this.#history = { before, messages: outsideWindow(this.messages, messages) };
           }
         }
       }
     }
+    if (changed) this.#recent = messages;
     this.snapshot = next;
   }
 
