@@ -7,9 +7,23 @@
     disabled: boolean;
     onselect: (id: string) => void;
   } = $props();
+
+  let row = $state<HTMLDivElement>();
+  $effect(() => {
+    if (!profile || !row || row.scrollWidth <= row.clientWidth) return;
+    const label = row.querySelector('label:has(:checked)');
+    if (!label) return;
+    const bounds = row.getBoundingClientRect();
+    const { left, right } = label.getBoundingClientRect();
+    const { paddingLeft, paddingRight } = getComputedStyle(row);
+    const start = bounds.left + parseFloat(paddingLeft);
+    const end = bounds.right - parseFloat(paddingRight);
+    if (left < start) row.scrollLeft += left - start;
+    else if (right > end) row.scrollLeft += right - end;
+  });
 </script>
 
-<div class="profile-row" role="radiogroup" aria-label="New chat profile">
+<div class="profile-row" role="radiogroup" aria-label="New chat profile" bind:this={row}>
   {#each profiles as item (item.id)}
     <label title={item.name}>
       <input type="radio" name="new-chat-profile" value={item.id} checked={profile === item.id}
@@ -33,5 +47,11 @@
   @container (max-width:36rem) {
     .profile-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,6.5rem),1fr)); column-gap:.25rem; padding-inline:.75rem; }
     label { text-align:center; }
+    @media (pointer:coarse) {
+      .profile-row { --profile-padding:.75rem; display:flex; flex-wrap:nowrap; column-gap:1.15rem; padding-inline:var(--profile-padding);
+        max-height:none; overflow:auto hidden; scrollbar-width:none; overscroll-behavior-x:contain;
+        mask-image:linear-gradient(to right,transparent,#000 var(--profile-padding),#000 calc(100% - var(--profile-padding)),transparent); }
+      label { flex:none; max-width:none; }
+    }
   }
 </style>

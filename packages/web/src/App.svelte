@@ -591,6 +591,18 @@
     followsTranscript(transcript);
     follow = true;
   }
+  $effect(() => {
+    if (!selected || !transcript) return;
+    const element = transcript;
+    let height = element.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = element.clientHeight;
+      if (nextHeight !== height && follow) scrollToLatest();
+      height = nextHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
     selected = id; error = ''; connection = 'Connecting';

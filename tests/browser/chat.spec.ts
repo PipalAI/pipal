@@ -79,6 +79,128 @@ function streamSnapshot(page: Page, snapshot: ConversationSnapshot) {
   }));
 }
 
+test('keeps the new-chat composer above the keyboard as a draft grows', async ({page,harness,isMobile}) => {
+  const defaultViewport = page.viewportSize()!;
+  await page.setViewportSize({width:384, height:440});
+  await openWorkspace(page, harness);
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /\binteractive-widget=resizes-content\b/);
+  const message = page.getByRole('textbox', {name:'Message', exact:true});
+  const composer = page.locator('[data-pipal-region="composer"]');
+  const header = page.locator('[data-pipal-region="header"]');
+  async function expectComposerToFit() {
+    for (const control of [
+      message, page.getByRole('button', {name:'Send', exact:true}),
+      page.getByRole('button', {name:'Attach files', exact:true}),
+      page.getByRole('button', {name:/^Runtime settings/}),
+      page.getByRole('radiogroup', {name:'New chat profile'})
+    ]) await expect(control).toBeInViewport({ratio:1});
+    await expect(composer).toBeInViewport({ratio:1});
+    const bounds = (await header.boundingBox())!;
+    const gap = (await composer.boundingBox())!.y - (bounds.y + bounds.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= innerHeight)).toBe(true);
+    return gap;
+  }
+  await expectComposerToFit();
+  await message.fill(Array.from({length:40}, (_, i) => 'Draft line ' + (i + 1)).join('\n'));
+  expect(await expectComposerToFit()).toBeLessThanOrEqual(14);
+  expect(await message.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  await page.setViewportSize(defaultViewport);
+  if (isMobile) await expectComposerToFit();
+});
+
+test('keeps the end of an overflowing welcome region next to the composer', async ({page,harness}) => {
+  await page.setViewportSize({width:384, height:440});
+  await openWorkspace(page, harness);
+  const welcome = page.locator('[data-pipal-region="welcome"]');
+  await expect(welcome).toBeVisible();
+  await welcome.evaluate(el => {
+    const block = document.createElement('div');
+    block.style.cssText = 'height:900px; flex:none';
+    const marker = document.createElement('p');
+    marker.textContent = 'Start of the welcome panel';
+    block.append(marker);
+    el.prepend(block);
+  });
+  const marker = welcome.getByText('Start of the welcome panel', {exact:true});
+  await expect(welcome.locator(':scope > :last-child')).toBeInViewport({ratio:1});
+  await expect(marker).not.toBeInViewport();
+  await page.locator('.transcript').evaluate(el => { el.scrollTop = -el.scrollHeight; });
+  await expect(marker).toBeInViewport({ratio:1});
+});
+
+test('follows transcript resizes until the reader scrolls up', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Long transcript']);
+  snapshot.status = 'stopped';
+  snapshot.messages = Array.from({length:35}, (_, i) => ({id:String(i + 1), role:'user', text:'Message ' + (i + 1)}));
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
+  const transcript = page.locator('.transcript');
+  const distanceFromEnd = () => transcript.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(transcript.locator('article')).toHaveCount(35);
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  const {width,height} = page.viewportSize()!;
+  await page.setViewportSize({width, height:height - 300});
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  await transcript.evaluate(el => { el.scrollTop = 0; });
+  const latest = page.getByRole('button', {name:'Latest message'});
+  await expect(latest).toBeVisible();
+  await page.setViewportSize({width, height});
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await transcript.evaluate(el => el.scrollTop)).toBe(0);
+  await expect(latest).toBeVisible();
+});
+
+test('docks the new-chat composer on narrow screens', async ({page,harness,isMobile}) => {
+  await openWorkspace(page, harness);
+  const dock = page.locator('.dock');
+  const composer = page.locator('[data-pipal-region="composer"]');
+  await expect(composer).toBeVisible();
+  const height = page.viewportSize()!.height;
+  const bounds = (await dock.boundingBox())!;
+  if (isMobile) {
+    expect(bounds.y + bounds.height).toBeCloseTo(height, 0);
+    const form = (await composer.boundingBox())!;
+    expect(height - form.y - form.height).toBeLessThan(80);
+  } else {
+    expect(height - bounds.y - bounds.height).toBeGreaterThan(40);
+  }
+});
+
+test('scrolls profiles in one row on touch screens and wraps them with a fine pointer', async ({page,harness,isMobile}) => {
+  await page.setViewportSize({width:320, height:700});
+  await openWorkspace(page, harness);
+  const row = page.getByRole('radiogroup', {name:'New chat profile'});
+  const radios = row.getByRole('radio');
+  await expect(radios).toHaveCount(4);
+  const tops = await radios.evaluateAll(items => items.map(el => el.getBoundingClientRect().top));
+  if (!isMobile) {
+    expect(new Set(tops).size).toBeGreaterThan(1);
+    return;
+  }
+  expect(new Set(tops).size).toBe(1);
+  expect(await row.evaluate(el => el.scrollWidth)).toBeGreaterThan(await row.evaluate(el => el.clientWidth));
+
+  async function expectSelectedInRow(radio: Locator) {
+    await expect(radio).toBeChecked();
+    await expect.poll(() => radio.evaluate(el => {
+      const label = el.parentElement!.getBoundingClientRect();
+      const strip = el.closest('[role="radiogroup"]')!.getBoundingClientRect();
+      return label.left >= strip.left && label.right <= strip.right;
+    })).toBe(true);
+  }
+  const runtime = page.getByRole('button', {name:/^Runtime settings/});
+  await runtime.click();
+  await page.getByRole('dialog', {name:'Runtime settings'}).getByRole('combobox', {name:'Profile'}).selectOption({label:'Sysadmin'});
+  await page.keyboard.press('Escape');
+  await expectSelectedInRow(radios.last());
+  await page.keyboard.press('Control+k');
+  const switcher = page.getByRole('dialog', {name:'Quick switcher'});
+  await switcher.getByRole('combobox').fill('Chat');
+  await switcher.getByRole('option', {name:/^Chat\b/}).click();
+  await expectSelectedInRow(radios.first());
+});
+
 test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isMobile}) => {
   await openWorkspace(page, harness);
   const main = await page.locator('script[type="module"]').getAttribute('src');
