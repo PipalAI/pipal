@@ -591,18 +591,11 @@
     followsTranscript(transcript);
     follow = true;
   }
-  $effect(() => {
-    if (!selected || !transcript) return;
-    const element = transcript;
-    let height = element.clientHeight;
-    const observer = new ResizeObserver(() => {
-      const nextHeight = element.clientHeight;
-      if (nextHeight !== height && follow) scrollToLatest();
-      height = nextHeight;
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  });
+  let transcriptHeight: number | undefined;
+  function resizeTranscript(height: number) {
+    if (transcriptHeight !== undefined && height !== transcriptHeight && selected && transcript && follow) scrollToLatest();
+    transcriptHeight = height;
+  }
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
     selected = id; error = ''; connection = 'Connecting';
@@ -1010,7 +1003,8 @@
         <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />
       </header>
       <div class="thread-area">
-        <div data-pipal-region="transcript" class="transcript" bind:this={transcript} onscroll={event => { follow = followsTranscript(event.currentTarget); }}>
+        <div data-pipal-region="transcript" class="transcript" bind:this={transcript}
+          bind:clientHeight={null, resizeTranscript} onscroll={event => { follow = followsTranscript(event.currentTarget); }}>
           {#if !selected}
             <div data-pipal-region="welcome" class="welcome">
               <h1 class="welcome-title"><Mark size={38} />New conversation</h1>
