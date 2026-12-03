@@ -121,15 +121,13 @@ function workspaceThemes(): Plugin {
   const sheets = new Map<string, { name: string; extension?: string; files: string[] }>();
   let catalog: HtmlTagDescriptor[];
   let base: string;
-  let build: boolean;
   return {
     name: 'pipal-themes',
-    configResolved(config) { base = config.base; build = config.command === 'build'; },
+    apply: 'build',
+    configResolved(config) { base = config.base; },
     buildStart() {
-      if (build) {
-        this.addWatchFile(fileURLToPath(appearance));
-        this.emitFile({ type: 'asset', name: 'appearance-init.js', source: readFileSync(appearance) });
-      }
+      this.addWatchFile(fileURLToPath(appearance));
+      this.emitFile({ type: 'asset', name: 'appearance-init.js', source: readFileSync(appearance) });
       sheets.clear();
       catalog = [];
       const seen = new Set<string>();
@@ -162,36 +160,26 @@ function workspaceThemes(): Plugin {
         const name = (extension ? 'pipal-themes-' + extension : 'pipal-themes') + '.css';
         const id = 'virtual:' + root + '/palettes.css';
         sheets.set(id, { name, extension, files });
-        if (build) this.emitFile({ type: 'chunk', id, name });
+        this.emitFile({ type: 'chunk', id, name });
       }
     },
     resolveId(id) { if (sheets.has(id)) return id; },
     load(id) { return sheets.get(id)?.files.map(file => `@import "${file}";`).join('\n'); },
     transformIndexHtml(_, { bundle }) {
       const tags = [...catalog];
-      for (const { name, extension, files } of sheets.values()) {
-        let paths = files;
-        if (bundle) {
-          const css = Object.values(bundle).find(asset => asset.type === 'asset' && asset.names.includes(name));
-          if (!css) throw new Error(`Missing theme stylesheet ${name}.`);
-          paths = ['/' + css.fileName];
+      for (const { name, extension } of sheets.values()) {
+        const css = Object.values(bundle!).find(asset => asset.type === 'asset' && asset.names.includes(name));
+        if (!css) throw new Error(`Missing theme stylesheet ${name}.`);
+        const attrs: HtmlTagDescriptor['attrs'] = { rel: 'stylesheet', href: base + css.fileName };
+        if (extension) {
+          tags.push({ tag: 'link', injectTo: 'head', attrs: { rel: 'preload', as: 'style', href: attrs.href } });
+          Object.assign(attrs, { disabled: true, 'data-extension': extension, blocking: 'render' });
         }
-        for (const path of paths) {
-          const attrs: HtmlTagDescriptor['attrs'] = { rel: 'stylesheet', href: base + path.slice(1) };
-          if (extension) {
-            tags.push({ tag: 'link', injectTo: 'head', attrs: { rel: 'preload', as: 'style', href: attrs.href } });
-            Object.assign(attrs, { disabled: true, 'data-extension': extension, blocking: 'render' });
-          }
-          tags.push({ tag: 'link', injectTo: 'head', attrs });
-        }
+        tags.push({ tag: 'link', injectTo: 'head', attrs });
       }
-      let script = 'src/appearance-init.js';
-      if (bundle) {
-        const asset = Object.values(bundle).find(asset => asset.type === 'asset' && asset.names.includes('appearance-init.js'));
-        if (!asset) throw new Error('Missing appearance-init.js asset.');
-        script = asset.fileName;
-      }
-      tags.push({ tag: 'script', injectTo: 'head', attrs: { src: base + script, 'data-extension-prefix': extensionPreferencePrefix(base) } });
+      const script = Object.values(bundle!).find(asset => asset.type === 'asset' && asset.names.includes('appearance-init.js'));
+      if (!script) throw new Error('Missing appearance-init.js asset.');
+      tags.push({ tag: 'script', injectTo: 'head', attrs: { src: base + script.fileName, 'data-extension-prefix': extensionPreferencePrefix(base) } });
       return tags;
     }
   };
