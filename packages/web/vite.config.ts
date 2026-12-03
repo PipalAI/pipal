@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
@@ -24,7 +24,7 @@ function deploymentPath(): Plugin {
 function precompress(): Plugin {
   let outDir: string;
   let publicDir: string;
-  let written = false;
+  let publicPaths: string[];
   const compressible = /\.(?:js|css|html)$/;
   const suffixes = ['.br', '.gz'] as const;
   const files = (dir: string) => existsSync(dir)
@@ -43,9 +43,9 @@ function precompress(): Plugin {
       publicDir = config.build.copyPublicDir ? config.publicDir : '';
     },
     buildStart() {
-      written = false;
       // Vite copies public files before rendering the bundle, including in watch mode.
-      for (const path of files(publicDir)) removeSidecars(join(outDir, path.slice(publicDir.length)));
+      publicPaths = files(publicDir).map(path => join(outDir, path.slice(publicDir.length)));
+      for (const path of publicPaths) removeSidecars(path);
     },
     generateBundle: {
       order: 'post',
@@ -56,24 +56,12 @@ function precompress(): Plugin {
         }
       }
     },
-    writeBundle() { written = true; },
-    closeBundle() {
-      if (!written) return;
-      written = false;
-      const paths = files(outDir).sort((a, b) => Number(basename(a) === 'index.html') - Number(basename(b) === 'index.html'));
+    writeBundle(options, bundle) {
+      const paths = [...publicPaths, ...Object.keys(bundle).filter(name => compressible.test(name))
+        .map(name => join(options.dir ?? outDir, name))];
       for (const path of paths) {
         try {
-          const { size, mtimeMs } = statSync(path);
-          if (size < 1024) {
-            removeSidecars(path);
-            continue;
-          }
-          // Watch builds keep old hashed assets for open tabs.
-          if (suffixes.every(suffix => {
-            const sidecar = statSync(path + suffix, { throwIfNoEntry: false });
-            return sidecar && sidecar.mtimeMs >= mtimeMs;
-          })) continue;
-          removeSidecars(path);
+          if (statSync(path).size < 1024) continue;
           const source = readFileSync(path);
           const brotli = brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
           const gzip = gzipSync(source, { level: 9 });
