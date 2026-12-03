@@ -7,7 +7,7 @@
   import { api, ApiError } from './api';
   import { passkeyError } from './passkey';
 
-  let { disabled, unauthorized }: { disabled: boolean; unauthorized: (error: ApiError) => void } = $props();
+  let { unauthorized }: { unauthorized: (error: ApiError) => void } = $props();
   let keys = $state<{ id: string; name: string }[]>();
   let name = $state('');
   let registration = $state.raw<PublicKeyCredentialCreationOptionsJSON>();
@@ -75,7 +75,7 @@
         <li>
           <span>{key.name}</span>
           <button type="button" aria-label={'Remove ' + key.name}
-            disabled={disabled || busy || !!registration || keys.length <= 1 || !supported}
+            disabled={busy || !!registration || keys.length <= 1 || !supported}
             onclick={() => confirm({ remove: key.id })}>Remove</button>
         </li>
       {/each}
@@ -84,22 +84,22 @@
       <p>This browser cannot manage passkeys.</p>
     {:else if registration}
       <div class="actions">
-        <button type="button" disabled={disabled || busy} onclick={add}>Create passkey</button>
-        <button type="button" disabled={disabled || busy} onclick={() => { registration = undefined; }}>Cancel</button>
+        <button type="button" disabled={busy} onclick={add}>Create passkey</button>
+        <button type="button" disabled={busy} onclick={() => { registration = undefined; }}>Cancel</button>
       </div>
     {:else}
       <form onsubmit={event => { event.preventDefault(); void confirm({ name: name.trim() }); }}>
         <label for="new-passkey-name">New passkey name</label>
         <div class="actions">
-          <input id="new-passkey-name" bind:value={name} maxlength="80" autocomplete="off" disabled={disabled || busy} required />
-          <button type="submit" disabled={disabled || busy || !name.trim()}>Add passkey</button>
+          <input id="new-passkey-name" bind:value={name} maxlength="80" autocomplete="off" disabled={busy} required />
+          <button type="submit" disabled={busy || !name.trim()}>Add passkey</button>
         </div>
       </form>
     {/if}
     {#if keys.length === 1}<p>Add a backup passkey before removing this one.</p>{/if}
     {#if busy}<p role="status">Waiting for passkey…</p>{/if}
   {:else if error}
-    <button type="button" disabled={disabled} onclick={load}>Retry</button>
+    <button type="button" onclick={load}>Retry</button>
   {:else}
     <p role="status">Loading passkeys…</p>
   {/if}

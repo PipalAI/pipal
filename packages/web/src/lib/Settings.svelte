@@ -87,11 +87,11 @@
     <h2 id="settings-title">Settings</h2>
     <button class="dialog-close" aria-label="Close settings" disabled={signingOut} onclick={() => dialog.close()}><Icon name="close" /></button>
   </header>
-  <div class="layout">
+  <fieldset class="layout" disabled={signingOut}>
     <div role="tablist" aria-label="Settings sections" aria-orientation={compact.current ? 'horizontal' : 'vertical'}>
       {#each sections as section, index (section)}
         <button type="button" role="tab" id={'settings-tab-' + section} aria-controls={'settings-panel-' + section}
-          aria-selected={active === section} tabindex={active === section ? 0 : -1} disabled={signingOut}
+          aria-selected={active === section} tabindex={active === section ? 0 : -1}
           onclick={() => select(section)} onkeydown={event => navigate(event, index)}>{section}</button>
       {/each}
     </div>
@@ -101,13 +101,13 @@
           {#if provider.enabled}
             <div class="setting-row">
               <div><h3>ChatGPT connection</h3><span>{provider.connected ? 'Connected' : 'Not connected'}</span></div>
-              <button aria-haspopup="dialog" disabled={signingOut} onclick={openProvider}>{provider.connected ? 'Manage connection' : 'Connect ChatGPT'}</button>
+              <button aria-haspopup="dialog" onclick={openProvider}>{provider.connected ? 'Manage connection' : 'Connect ChatGPT'}</button>
             </div>
           {/if}
-          {#if passkeyMode}<Passkeys disabled={signingOut} {unauthorized} />{/if}
+          {#if passkeyMode}<Passkeys {unauthorized} />{/if}
           <div class="setting-row">
             <div><h3>Workspace session</h3><span>Pipal v{version}</span></div>
-            <button disabled={busy || signingOut} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
+            <button disabled={busy} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
           </div>
           {#if signOutError}<p class="error" role="alert">{signOutError}</p>{/if}
         {:else if section === 'Extensions'}
@@ -117,14 +117,14 @@
             {#each installedExtensions as id (id)}
               <label>
                 <span>{id}</span>
-                <input type="checkbox" checked={!savedDisabled.has(id)} disabled={signingOut}
+                <input type="checkbox" checked={!savedDisabled.has(id)}
                   onchange={event => toggleExtension(id, event.currentTarget)} />
               </label>
             {/each}
             {#if needsReload}
               {#if unsavedDrafts}<p>This browser could not save all your drafts for reload.</p>{/if}
               {#if reattachFiles}<p>Reattach local files after reloading.</p>{/if}
-              <button type="button" disabled={busy || signingOut} onclick={() => window.location.reload()}>Reload to apply</button>
+              <button type="button" disabled={busy} onclick={() => window.location.reload()}>Reload to apply</button>
             {/if}
             {#if extensionErrors.length}
               <details><summary>Browser extension errors ({extensionErrors.length})</summary>
@@ -134,11 +134,11 @@
             {#if extensionError}<p class="error" role="alert">{extensionError}</p>{/if}
           </section>
         {:else if visitedWorkspace}
-          <DeveloperWorkspace disabled={signingOut} {unauthorized} changed={workspaceChanged}/>
+          <DeveloperWorkspace {unauthorized} changed={workspaceChanged}/>
         {/if}
       </div>
     {/each}
-  </div>
+  </fieldset>
 </dialog>
 
 <style>
@@ -147,7 +147,7 @@
   header,.setting-row { display:flex; align-items:center; justify-content:space-between; gap:.85rem; }
   header { padding:.7rem 1rem .7rem 1.2rem; border-bottom:1px solid var(--line); }
   h2 { font-size:1rem; font-weight:650; }
-  .layout { display:grid; grid-template-columns:9.5rem minmax(0,1fr); flex:1; min-height:0; }
+  .layout { display:grid; grid-template-columns:9.5rem minmax(0,1fr); flex:1; min-height:0; min-inline-size:0; margin:0; padding:0; border:0; }
   [role="tablist"] { display:flex; flex-direction:column; gap:.2rem; padding:.65rem .5rem; background:var(--sidebar); border-inline-end:1px solid var(--line); }
   [role="tab"] { text-align:start; border:0; border-inline-start:2px solid transparent; background:transparent; color:var(--muted); font-size:.85rem; }
   [role="tab"][aria-selected="true"] { background:var(--tint); color:var(--pipal-foreground); border-color:var(--pipal-accent); font-weight:600; }

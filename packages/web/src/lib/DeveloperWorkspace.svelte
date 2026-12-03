@@ -4,8 +4,7 @@
   import { api, ApiError } from './api';
   import { dockerShellHint, workspaceSettingsKey } from './workspace-choice';
 
-  let { disabled, unauthorized, changed }: {
-    disabled: boolean;
+  let { unauthorized, changed }: {
     unauthorized: (error: ApiError) => void;
     changed: () => Promise<void>;
   } = $props();
@@ -71,7 +70,7 @@
 <section aria-labelledby="developer-workspace-title" aria-busy={busy}>
   <h3 id="developer-workspace-title">Developer workspace</h3>
   {#if saved}
-    <fieldset disabled={disabled || busy}>
+    <fieldset disabled={busy}>
       <legend>Run project tools on</legend>
       {#each locations as item (item.id)}
         <label class="option">
@@ -113,7 +112,7 @@
       <button type="button" disabled={!dirty && !retry} onclick={() => sync('PUT')}>{busy ? 'Checking…' : !dirty && retry ? 'Retry connection' : 'Save changes'}</button>
     </fieldset>
   {:else if busy}<p role="status">Loading workspace settings…</p>
-  {:else}<button type="button" disabled={disabled} onclick={() => sync()}>Retry workspace settings</button>{/if}
+  {:else}<button type="button" onclick={() => sync()}>Retry workspace settings</button>{/if}
   {#if feedback}<p class:error={feedback.role === 'alert'} role={feedback.role}>{feedback.text}</p>{/if}
 </section>
 
