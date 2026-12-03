@@ -331,7 +331,7 @@ test('shows one card for a specialist request whether or not its transcript is o
     const toggle = page.getByRole('button', { name: /^Developer transcript/ });
     await expect(toggle).toContainText('· waiting for approval');
     await expect(cards).toHaveCount(1);
-    await expect(cards).toContainText('Approve bash in the isolated project?');
+    await expect(cards).toContainText('Approve bash in this workspace?');
     await expect(cards).toContainText('This request was made under a previous workspace configuration.');
     await expect(page.getByRole('status').filter({ hasText: /^Developer needs approval for bash\.$/ })).toBeAttached();
     expect(streams.has(child.id)).toBe(false);

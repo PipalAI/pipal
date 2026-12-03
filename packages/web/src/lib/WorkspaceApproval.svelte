@@ -44,7 +44,7 @@
 </script>
 
 <section aria-label="Workspace approval">
-  <strong>Approve {name} in the isolated project?</strong>
+  <strong>Approve {name} in this workspace?</strong>
   {#if approval.hiddenCharacters || text !== approval.arguments}
     <p class="warning">This request contains hidden or direction-changing characters, shown as \u escapes. Review it carefully before approving.</p>
   {/if}
