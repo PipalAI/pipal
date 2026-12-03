@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { CompactionEntry, ResetEntry, type Conversation, type EntryId, type EntryRecord } from '@earendil-works/pi-durable';
 import { formatMessageText, type ConversationSearchResult, type ConversationSummary } from './contracts.ts';
-import { AttachmentMessage } from './view.ts';
+import { AttachmentMessage, ResumeMessage, resumeLabel } from './view.ts';
 
 const resultLimit = 50;
 const hitMarker = '\u0001';
@@ -23,6 +23,7 @@ function searchableText(entry: EntryRecord): string[] {
   if (AttachmentMessage.is(entry)) {
     return [formatMessageText(entry.data.text, entry.data.textFiles)];
   }
+  if (ResumeMessage.is(entry)) return [resumeLabel];
   if (CompactionEntry.is(entry) || ResetEntry.is(entry)) return [];
   return (entry.model ?? [])
     .filter(message => message.role === 'user' || message.role === 'assistant')

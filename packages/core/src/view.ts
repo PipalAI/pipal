@@ -16,6 +16,7 @@ import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-a
 export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
 export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number }>('pipal.routine-message');
 export const ResumeMessage = defineEntry('pipal.resume');
+export const resumeLabel = 'Resume response';
 
 /** The specialist conversation a delegate call's details name. */
 export function delegatedConversation(name: string, details: unknown) {
@@ -58,7 +59,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
   }
   const base = { id, text: contentText(message.content), timestamp: message.timestamp };
   if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name };
-  if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: 'Resume response' };
+  if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: resumeLabel };
   if (message.role === 'toolResult') {
     return { ...base, role: 'tool', callId: message.toolCallId, name: message.toolName, failed: message.isError,
       ...(message.toolName === readArtifactTool && !message.isError && { text: 'Read saved artifact source.' }),

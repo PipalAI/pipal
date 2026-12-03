@@ -635,6 +635,8 @@ it('gives a streaming reply one finishing window and resumes from its saved text
   expect(done.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Make a patch.', 'Resume response']);
   expect(done.messages.at(-1)?.text).toBe('Remaining patch lines.');
   expect(resumedPrompt).toContain(JSON.stringify(partial));
+  expect(await runtime.search('resume')).toMatchObject([{ id, snippet: 'Resume response' }]);
+  expect(await runtime.search('interrupted')).toEqual([]);
   expect(calls).toEqual(['create patch']);
   expect(await runtime.resume(id, run)).toEqual(first);
 });
