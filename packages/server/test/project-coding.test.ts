@@ -9,6 +9,7 @@ import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createProjectTools } from '../src/project-shell.ts';
+import { animations, firstPixel, redBmp } from './image-fixtures.ts';
 
 const docker = vi.hoisted(() => vi.fn<(args: string[]) => Promise<{ stdout: string }>>());
 const attach = vi.hoisted(() => vi.fn<(args: string[]) => ChildProcess>());
@@ -229,6 +230,27 @@ it('resizes a project PNG that exceeds the default model dimensions', async () =
   if (image?.type !== 'image') throw new Error('Expected a resized image.');
   const decoded = await loadImage(Buffer.from(image.data, 'base64'));
   expect([decoded.width, decoded.height]).toEqual([2000, 1250]);
+});
+
+it.each(animations.filter(([ext]) => ext !== 'png'))('preserves Pi’s passthrough for a small project %s', async (ext, mimeType, data) => {
+  const path = `animation.${ext}`;
+  await writeFile(join(root, path), Buffer.from(data, 'base64'));
+  const { coding } = await createProjectTools(config);
+  const read = coding.tools!.find(tool => tool.name === 'read')!;
+  const result = await read.execute({ path } as never, { agent: async () => ({}) } as never, {} as never);
+  expect(result.output).toEqual([{ type: 'image', mimeType, data }]);
+});
+
+it('converts a project BMP to PNG', async () => {
+  await writeFile(join(root, 'dot.bmp'), redBmp);
+
+  const { coding } = await createProjectTools(config);
+  const read = coding.tools!.find(tool => tool.name === 'read')!;
+  const result = await read.execute({ path: 'dot.bmp' } as never, { agent: async () => ({}) } as never, {} as never);
+  const image = result.output?.[0];
+  if (image?.type !== 'image') throw new Error('Expected a converted BMP.');
+  expect(image.mimeType).toBe('image/png');
+  expect(await firstPixel(image.data)).toEqual([255, 0, 0, 255]);
 });
 
 it('writes and edits files up to 512 KiB with the content kept out of the command line', async () => {

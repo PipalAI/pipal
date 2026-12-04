@@ -4,8 +4,8 @@ import { err, FileError, LineScanner, ok, type BinaryReader, type ExecutionEnv }
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
-import { photonImages } from './uploads.ts';
 import { projectCodingName } from './extension-names.ts';
+import { images } from './images.ts';
 
 type Context = Parameters<ExecutionEnv['fileInfo']>[1];
 type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
@@ -16,15 +16,7 @@ type Workspace = {
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-const reader = createReadTool({
-  images: {
-    async prepare(bytes, mimeType, limits) {
-      // Pi transfers a slice to the worker. Buffer.slice() would retain the pooled backing store.
-      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      return (await photonImages()).prepare(view, mimeType, limits);
-    }
-  }
-});
+const reader = createReadTool({ images });
 const editingTools: readonly ToolRegistration[] = [
   { ...reader, description: reader.description + ' Files come from the selected project, up to 512 KiB each.', replay: 'safe' },
   { ...createEditTool(), replay: 'unsafe' },

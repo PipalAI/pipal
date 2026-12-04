@@ -1,16 +1,14 @@
 import { readFile } from 'node:fs/promises';
-import { validateMcpServerConfig } from '@earendil-works/pi-mcp';
+import { validateMcpServerConfig, type McpHttpServerConfig } from '@earendil-works/pi-mcp';
 
-export interface McpServer {
+export type McpServer = Pick<McpHttpServerConfig, 'url' | 'headers' | 'timeout' | 'protocol'> & {
   name: string;
-  url: string;
-  headers?: Record<string, string>;
-  timeout?: number;
-}
+};
 
-const fields = new Set(['url', 'type', 'headers', 'timeout', 'enabled', 'description', 'exposure']);
+const fields = new Set(['url', 'type', 'headers', 'timeout', 'protocol', 'enabled', 'description', 'exposure']);
 const reservedHeaders = new Set([
-  'host', 'connection', 'transfer-encoding', 'content-length', 'content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version'
+  'host', 'connection', 'transfer-encoding', 'content-length', 'content-type', 'accept',
+  'mcp-session-id', 'mcp-protocol-version', 'mcp-method', 'mcp-name'
 ]);
 
 function validMcpName(name: string) {
@@ -47,7 +45,7 @@ export async function loadMcpConfig(path: string, names: readonly string[]): Pro
     if (Object.keys(entry).some(key => !fields.has(key))) throw invalid('The server entry contains an unsupported field.');
     const validated = validateMcpServerConfig(name, entry);
     if (validated.kind !== 'http') throw invalid(validated.kind === 'invalid' ? validated.error : 'Use a Streamable HTTP URL.');
-    const { url, headers, timeout } = validated.config;
+    const { url, headers, timeout, protocol } = validated.config;
     const endpoint = new URL(url);
     if (endpoint.username || endpoint.password || url.includes('#') || url.includes('${')) {
       throw invalid('Use a URL without embedded credentials, fragments or variable references.');
@@ -62,13 +60,17 @@ export async function loadMcpConfig(path: string, names: readonly string[]): Pro
         return secret;
       });
       try {
-        if (reservedHeaders.has(key.toLowerCase()) || resolved.has(key)) throw new Error();
+        const lower = key.toLowerCase();
+        if (reservedHeaders.has(lower) || lower.startsWith('mcp-param-') || resolved.has(key)) throw new Error();
         resolved.set(key, expanded);
       } catch {
         throw invalid('Headers must use valid, distinct names and values. HTTP and MCP protocol headers are managed by Pipal.');
       }
       return [key, expanded] as const;
     });
-    return [{ name, url, ...(headers && { headers: Object.fromEntries(expandedHeaders) }), ...(timeout !== undefined && { timeout }) }];
+    return [{
+      name, url, ...(headers && { headers: Object.fromEntries(expandedHeaders) }),
+      ...(timeout !== undefined && { timeout }), ...(protocol !== undefined && { protocol })
+    }];
   });
 }

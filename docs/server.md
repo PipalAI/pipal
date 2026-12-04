@@ -41,7 +41,7 @@ Keep `data/passkeys/` private and back it up with the data directory. Credential
 
 The model picker includes the visible chat models that your ChatGPT account and the installed [Pi](https://github.com/earendil-works/pi) catalog both support. [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-[Pi AI](https://github.com/earendil-works/pi/tree/fb0fe823539f6d04850f6e34748c01f01f212e1f/packages/ai)’s OpenAI provider runs the browser authorization flow on the Pipal host and refreshes the saved credential as needed. For a browser on that machine, OpenAI redirects to Pi’s temporary listener at `http://127.0.0.1:1455/auth/callback`. If another application already owns port 1455, finish its login or release the port and retry. [Pi AI OAuth providers](https://github.com/earendil-works/pi/blob/fb0fe823539f6d04850f6e34748c01f01f212e1f/packages/ai/README.md#oauth-providers)
+[Pi AI](https://github.com/earendil-works/pi/tree/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/ai)’s OpenAI provider runs the browser authorization flow on the Pipal host and refreshes the saved credential as needed. For a browser on that machine, OpenAI redirects to Pi’s temporary listener at `http://127.0.0.1:1455/auth/callback`. If another application already owns port 1455, finish its login or release the port and retry. [Pi AI OAuth providers](https://github.com/earendil-works/pi/blob/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/ai/README.md#oauth-providers)
 
 To remove the host’s saved credential, open the ChatGPT connection and choose **Disconnect from Pipal**. To revoke the grant at OpenAI, remove Pipal from the login connections in your ChatGPT settings.
 
@@ -158,15 +158,18 @@ Set `config = "mcp.json"` under `[mcp]` in `config.toml`. Pipal resolves the pat
     "docs": {
       "url": "https://docs.example.com/mcp",
       "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "protocol": "auto",
       "timeout": 30
     }
   }
 }
 ```
 
-Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then add `optional_extensions: [mcp.docs]` to the profile you want to grant access to. Restart Pipal. MCP grants are off by default.
+Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then add `optional_extensions: [mcp.docs]` to the profile you want to grant access to. Restart Pipal. MCP grants are off by default.
 
-Pipal discovers the complete tool catalog of each selected server at startup. Discovery has a five-second deadline per server and accepts catalogs of up to 128 tools. If discovery fails, the host logs a warning and that server offers zero tools until the next restart. A server entry with `"enabled": false` is skipped. Each granted tool is available directly to the model under a stable `mcp__` name. Leave `exposure` unset or set it to `"direct"`. Pipal rejects `toolExposure`, OAuth configuration, and stdio for selected servers. Each call opens a fresh session and an interrupted call is never automatically replayed.
+Set `"protocol": "2026-07-28"` on a server entry to use only the stateless revision, starting with `server/discover`. With `"auto"` or the field omitted, Pipal starts with `initialize` and tries stateless discovery if the server rejects it in a way Pi recognizes. The setting applies at startup and to each fresh client used for a tool call. [Pi 1.8 MCP protocol versions](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/mcp.md#protocol-versions)
+
+Pipal discovers the complete tool catalog of each selected server at startup. Discovery has a five-second deadline per server, shortened by a lower configured timeout, and accepts catalogs of up to 128 tools. If discovery fails, the host logs a warning and that server offers zero tools until the next restart. A server entry with `"enabled": false` is skipped. Each granted tool is available directly to the model under a stable `mcp__` name. Leave `exposure` unset or set it to `"direct"`. Pipal rejects `toolExposure`, OAuth configuration, and stdio for selected servers. Each call opens a fresh client. A stateless client lists tools within the call deadline so Pi can generate routing headers from the server's `x-mcp-header` annotations. An interrupted call is never automatically replayed.
 
 With `[mcp]` configured, the `mcp.` extension prefix is reserved for MCP servers.
 
@@ -301,6 +304,8 @@ The store contains conversations and tool outputs in plaintext. Protect filesyst
 When introducing a connector that can write to an external service, account for web and document content in the conversation that requests the write. A specialist can receive that content through its parent’s assignment. The connector design should carry this provenance across delegation and restart, and enforce its write policy when the tool executes.
 
 ## Quiesced backup and restore
+
+Pi Durable 1.8.0 automatically migrates an existing `durable.sqlite` to schema v3 on first open. Take a quiesced backup before upgrading and use that backup if you need to return to the previous release.
 
 Use a clean shutdown and copy the entire data directory, including SQLite sidecars, the workspace token or passkey store, and the ChatGPT connection. Protect backups with the same permissions as the live store. A connected backup contains refresh credentials. A restored older copy may require a new ChatGPT sign-in if the provider has rotated the refresh token. The restore procedure uses a new private directory and preserves the original. [Backup and restore instructions](backup.md)
 

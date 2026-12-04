@@ -72,17 +72,17 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
  import type { Static } from "@earendil-works/pi-schema";
  import type { TelemetryContext } from "@earendil-works/pi-telemetry";
  import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
-@@ -603,6 +603,10 @@
+@@ -602,6 +602,10 @@
+     maxRetries: number;
      baseDelayMs: number;
      maxAgentDelayMs?: number;
- };
++};
 +type GenerationRetryPolicy = ConversationRetryPolicy & {
 +    /** Once true for an event, a live generation error ends the attempt without reissuing it. Host restarts use the durable budget separately. */
 +    preventsReplay?: (event: AssistantMessageEvent) => boolean;
-+};
+ };
  /** Automatic compaction thresholds (spec §8.7); manual compaction ignores `enabled`. */
  export type CompactionPolicy = {
-     /** Threshold and overflow compaction. */
 @@ -654,7 +658,7 @@
      /** Default extension selection; absent: every installed extension, in install order. */
      readonly extensions?: readonly Extension[];

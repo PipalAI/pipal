@@ -128,6 +128,24 @@ it('reuses a conversation creation receipt concurrently and after reopening the 
   expect(await runtime.list()).toHaveLength(1);
 });
 
+it('rejects NUL and lone surrogates in request IDs and keeps valid Unicode receipts usable', async () => {
+  const runtime = await open();
+  const input = { title: 'Unicode receipts' };
+  const { id } = await runtime.create(input, 'receipt-🪁');
+  const invalid = { status: 400, message: 'Request IDs must be well-formed Unicode without NUL characters.' };
+  for (const requestId of ['receipt-\0', 'receipt-\uD83E', 'receipt-\uDE81']) {
+    await expect(runtime.create(input, requestId)).rejects.toMatchObject(invalid);
+    await expect(runtime.submit(id, 'Invalid input', requestId)).rejects.toMatchObject(invalid);
+  }
+
+  expect((await runtime.create(input, 'receipt-🪁')).id).toBe(id);
+  const receipt = await runtime.submit(id, 'Valid input', 'message-🪁');
+  const state = await settled(runtime, id);
+  expect(await runtime.submit(id, 'Valid input', 'message-🪁')).toEqual(receipt);
+  expect(await runtime.list()).toHaveLength(1);
+  expect(state.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Valid input']);
+});
+
 it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backoff and its last failure independently of the run', async mode => {
   const blocking = mode !== 'background';
   const trigger = mode === 'overflow' ? 'overflow' : 'threshold';
@@ -184,6 +202,26 @@ it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backof
     expect(recovered.lastCompactionFailure).toBeUndefined();
     expect(recovered.failureReason).toBeUndefined();
   } finally { release.resolve(); }
+});
+
+it('ends an overflow after streamed text without compacting or replaying the request', async () => {
+  let runtime = await open();
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Seed the history.', 'seed');
+  await settled(runtime, id);
+  await runtime.close();
+  // Make the seeded history eligible for overflow compaction, as in the early overflow case above.
+  await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, backgroundTokens: 0 } });
+
+  const mockResponse = vi.fn<NonNullable<RuntimeOptions['mockResponse']>>()
+    .mockReturnValueOnce(fauxAssistantMessage('First words', { stopReason: 'error', errorMessage: 'Prompt is too long' }))
+    .mockReturnValue(fauxAssistantMessage('Unexpected follow-up.'));
+  runtime = await open({ dataDir: roots[0], mockResponse });
+  await runtime.submit(id, 'Continue.', 'overflow-after-text');
+  const state = await settled(runtime, id);
+  expect(mockResponse).toHaveBeenCalledOnce();
+  expect(state).toMatchObject({ status: 'failed', failureReason: 'context_limit' });
+  expect(state.messages.at(-1)).toMatchObject({ text: 'First words', failed: true });
 });
 
 it('disconnects and reattaches during generation, retaining the final answer and usage', async () => {

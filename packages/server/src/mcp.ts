@@ -2,7 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import {
   createMcpToolName, isJsonRpcNotification, limitMcpContent, McpAbortError, McpClient, McpError, McpHttpError, McpTimeoutError,
-  normalizeMcpInputSchema, StreamableHttpTransport, toMcpModelContent, type JsonRpcMessage, type McpTransportSendOptions
+  normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION, StreamableHttpTransport, toMcpModelContent,
+  type JsonRpcMessage, type McpTransportSendOptions
 } from '@earendil-works/pi-mcp';
 import { compile, obj } from '@earendil-works/pi-schema';
 import { mcpExtensionPrefix, mcpToolPrefix } from './extension-names.ts';
@@ -44,7 +45,7 @@ async function withClient<T>(server: McpServer, timeout: number, abort: AbortSig
   use: (client: McpClient, signal: AbortSignal) => Promise<T>): Promise<T> {
   const deadline = AbortSignal.timeout(timeout);
   const signal = abort ? AbortSignal.any([abort, deadline]) : deadline;
-  const client = new McpClient({ name: 'pipal', version: '1', requestTimeoutMs: timeout });
+  const client = new McpClient({ name: 'pipal', version: '1', protocol: server.protocol, requestTimeoutMs: timeout });
   let connected = false;
   let transport: McpHttpTransport | undefined;
   try {
@@ -74,14 +75,19 @@ async function withClient<T>(server: McpServer, timeout: number, abort: AbortSig
   }
 }
 
+async function listCatalog(client: McpClient, signal: AbortSignal) {
+  const catalog = await client.listTools({ signal });
+  if (catalog.length > maxTools) throw new CatalogError(`tool catalog exceeds ${maxTools} tools`);
+  return catalog;
+}
+
 async function discover(server: McpServer): Promise<Extension> {
   const name = mcpExtensionPrefix + server.name;
   const timeout = server.timeout === undefined ? defaultTimeout : Math.ceil(server.timeout * 1000);
   try {
     const extension: Extension = await withClient(server, Math.min(timeout, discoveryTimeout), undefined, async (client, signal) => {
       if (!client.serverCapabilities?.tools) return { name };
-      const catalog = await client.listTools({ signal });
-      if (catalog.length > maxTools) throw new CatalogError(`tool catalog exceeds ${maxTools} tools`);
+      const catalog = await listCatalog(client, signal);
       const remoteNames = new Set<string>();
       const tools = catalog.map(({ name: remoteName, description, inputSchema }): ToolRegistration => {
         const input = normalizeMcpInputSchema(inputSchema);
@@ -100,6 +106,13 @@ async function discover(server: McpServer): Promise<Extension> {
           parameters: input, callers: ['model'], replay: 'unsafe',
           async execute(args, _api, ctx) {
             return withClient(server, timeout, ctx.abortSignal, async (connection, signal) => {
+              if (connection.protocolVersion === STATELESS_PROTOCOL_VERSION) {
+                // Pi learns x-mcp-header bindings from tools/list on this client.
+                const current = await listCatalog(connection, signal);
+                if (current.filter(tool => tool.name === remoteName).length !== 1) {
+                  throw new CatalogError('tool is unavailable in the current catalog');
+                }
+              }
               const result = await connection.callTool(remoteName, args as Record<string, unknown>, { signal });
               const bounded = await limitMcpContent(await toMcpModelContent(server.name, result));
               return { isError: result.isError === true, output: bounded.content };

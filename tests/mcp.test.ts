@@ -32,13 +32,34 @@ it('rejects a selected stdio server in a Pi MCP config', async () => {
   await expect(loadConfig(path)).rejects.toThrow(/mcp\.stdio.*Streamable HTTP URL/);
 });
 
-it('routes selected HTTP MCP tools by profile grant when another server is unavailable', async () => {
+it.each(['2025-11-25', null])('rejects unsupported protocol %s', async protocol => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
+  const path = await writeMcpConfig(root.path, { docs: { url: 'https://docs.example.com/mcp', protocol } });
+  await expect(loadConfig(path)).rejects.toThrow(/mcp\.docs.*protocol must be "auto" or "2026-07-28"/);
+});
+
+it.each(['MCP-mEtHoD', 'mCp-NaMe', 'McP-PaRaM-Topic', 'mCP-sEsSiOn-iD', 'Mcp-Protocol-Version', 'Content-Length'])(
+  'rejects configured %s headers', async header => {
+    await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
+    const path = await writeMcpConfig(root.path, {
+      docs: { url: 'https://docs.example.com/mcp', headers: { [header]: 'override' } }
+    });
+    await expect(loadConfig(path)).rejects.toThrow(/mcp\.docs.*protocol headers are managed by Pipal/);
+  }
+);
+
+it.each([
+  ['legacy', undefined, undefined],
+  ['stateless (default auto)', undefined, 'fallback'],
+  ['stateless (configured auto)', 'auto', 'fallback'],
+  ['stateless (explicit only)', '2026-07-28', 'explicit-only']
+] as const)('routes %s HTTP MCP tools by profile grant when another server is unavailable', async (_label, protocol, stateless) => {
   await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
   vi.stubEnv('PIPAL_TEST_MCP_TOKEN', 'fixture-token');
-  const server = await serveMcp({ authorization: 'Bearer fixture-token' });
+  const server = await serveMcp({ authorization: 'Bearer fixture-token', stateless });
   try {
     const path = await writeMcpConfig(root.path, {
-      docs: { url: server.url + '/mcp?v=1', headers: { Authorization: 'Bearer ${PIPAL_TEST_MCP_TOKEN}', 'X-Language': 'en' } },
+      docs: { url: server.url + '/mcp?v=1', protocol, headers: { Authorization: 'Bearer ${PIPAL_TEST_MCP_TOKEN}', 'X-Language': 'en' } },
       offline: { url: server.url + '/offline' },
       unselected: { url: server.url + '/unselected' },
       stdio: { command: 'unused-test-mcp-command' }
@@ -54,7 +75,7 @@ it('routes selected HTTP MCP tools by profile grant when another server is unava
         expect(offered.map(tool => tool.name)).toEqual(granted ? [modelTool] : []);
         if (granted) expect(offered[0].description).toBe('Look up a documentation page.');
         const results = ctx.messages.filter(message => message.role === 'toolResult');
-        const topic = (granted ? ['reference 1', 'missing'] : ['forbidden'])[results.length];
+        const topic = (granted ? ['référence 1', 'missing'] : ['forbidden'])[results.length];
         return topic ? fauxAssistantMessage(fauxToolCall(modelTool, { topic }), { stopReason: 'toolUse' })
           : fauxAssistantMessage('Finished.');
       }
@@ -77,7 +98,7 @@ it('routes selected HTTP MCP tools by profile grant when another server is unava
 
       const results = await run('probe', 'Look up two pages.');
       expect(results.map(({ name, text, failed }) => ({ name, text, failed }))).toEqual([
-        { name: modelTool, text: 'Documentation: reference 1', failed: false },
+        { name: modelTool, text: 'Documentation: référence 1', failed: false },
         { name: modelTool, text: 'No matching documentation page.', failed: true }
       ]);
       // Force a call even though the faux model was offered no MCP tools.
@@ -85,7 +106,7 @@ it('routes selected HTTP MCP tools by profile grant when another server is unava
         expect.objectContaining({ name: modelTool, failed: true })
       ]);
       expect(server.calls).toEqual([
-        { name: remoteTool, arguments: { topic: 'reference 1' } },
+        { name: remoteTool, arguments: { topic: 'référence 1' } },
         { name: remoteTool, arguments: { topic: 'missing' } }
       ]);
       expect(server.requests).toEqual(expect.arrayContaining([
@@ -93,6 +114,13 @@ it('routes selected HTTP MCP tools by profile grant when another server is unava
         expect.objectContaining({ path: '/offline', method: 'initialize' })
       ]));
       expect(server.requests.some(request => request.path === '/unselected')).toBe(false);
+      const connect = stateless === 'fallback' ? ['initialize', 'server/discover']
+        : stateless ? ['server/discover'] : ['initialize', 'notifications/initialized'];
+      const list = ['tools/list', 'tools/list'];
+      const call = [...connect, ...(stateless ? list : []), 'tools/call'];
+      expect(server.requests.filter(request => request.path === '/mcp?v=1').map(request => request.method))
+        .toEqual([...connect, ...list, ...call, ...call]);
+      expect(server.deletedSessions).toEqual(stateless ? [] : ['fixture-1', 'fixture-2', 'fixture-3']);
     } finally {
       await runtime.close();
     }
@@ -101,11 +129,13 @@ it('routes selected HTTP MCP tools by profile grant when another server is unava
   }
 }, 15_000);
 
-it('notifies the MCP server when Pipal stops an in-flight tool call', async () => {
+it.each([['legacy', undefined], ['stateless', 'explicit-only']] as const)('cancels an in-flight %s MCP tool call', async (_label, stateless) => {
   await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
-  const server = await serveMcp({ holdFirstCall: true });
+  const server = await serveMcp({ holdFirstCall: true, stateless });
   try {
-    const path = await writeMcpConfig(root.path, { docs: { url: server.url + '/mcp' } });
+    const path = await writeMcpConfig(root.path, {
+      docs: { url: server.url + '/mcp', protocol: stateless ? '2026-07-28' : undefined }
+    });
     const config = await loadConfig(path);
     const runtime = await createRuntime({
       ...config,
@@ -125,7 +155,9 @@ it('notifies the MCP server when Pipal stops an in-flight tool call', async () =
       await runtime.stop(id);
       await vi.waitFor(async () => {
         expect((await runtime.get(id)).status).toBe('stopped');
-        expect(server.cancelledRequestIds).toEqual([requestId]);
+        expect(server.closedCallIds).toEqual([requestId]);
+        expect(server.cancelledRequestIds).toEqual(stateless ? [] : [requestId]);
+        expect(server.deletedSessions).toEqual(stateless ? [] : ['fixture-1', 'fixture-2']);
       }, { timeout: 5000 });
       expect(calls()).toHaveLength(1);
     } finally {
@@ -135,3 +167,37 @@ it('notifies the MCP server when Pipal stops an in-flight tool call', async () =
     await server.close();
   }
 }, 15_000);
+
+it('shares the stateless timeout across connection setup and tool execution', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
+  let slow = false;
+  const server = await serveMcp({
+    stateless: 'explicit-only',
+    responseDelay: method => slow && (method === 'server/discover' || method === 'tools/call') ? 650 : 0
+  });
+  try {
+    const path = await writeMcpConfig(root.path, {
+      docs: { url: server.url + '/mcp', protocol: '2026-07-28', timeout: 1 }
+    });
+    const config = await loadConfig(path);
+    const extensions = await loadMcpExtensions(config.mcpServers);
+    slow = true;
+    const runtime = await createRuntime({
+      ...config,
+      mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult')
+        ? fauxAssistantMessage('Finished.')
+        : fauxAssistantMessage(fauxToolCall(modelTool, { topic: 'slow' }), { stopReason: 'toolUse' })
+    }, async () => ({ profiles: await loadProfiles(config.profilesDir, config.enabledExtensions), extensions }));
+    try {
+      const { id } = await runtime.create({ profile: 'probe' });
+      await runtime.submit(id, 'Look up a page.', 'mcp-deadline');
+      await expect.poll(async () => (await runtime.get(id)).messages.find(message => message.role === 'tool'), { timeout: 5000 })
+        .toMatchObject({ name: modelTool, failed: true, text: expect.stringContaining('request timed out') });
+      expect(server.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+    } finally {
+      await runtime.close();
+    }
+  } finally {
+    await server.close();
+  }
+}, 10_000);

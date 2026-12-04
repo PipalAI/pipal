@@ -2,20 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import { RuntimeError, type PreparedAttachment } from '@pipal/core';
 import { attachmentBatchLimit, uploadLimit, type AttachmentInfo } from '@pipal/core/contracts';
 import { imageSize } from 'image-size';
 import { HTTPException } from 'hono/http-exception';
+import { images } from './images.ts';
 import { processPdf } from './pdf.ts';
 
 type Upload = AttachmentInfo & { size: number };
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
-let photon: ReturnType<typeof createNodePhotonImages> | undefined;
-
-export function photonImages() {
-  return photon ??= createNodePhotonImages({ idleMs: 5_000 });
-}
 
 function contentType(bytes: Buffer) {
   const header = bytes.toString('latin1', 0, 12);
@@ -104,14 +99,10 @@ export function createUploads(dataDir: string) {
           mode = vision ? 'Page text and images' : 'Page text';
         } else {
           const bytes = await readFile(originalPath(id));
-          // Photon sniffs the bytes. Request a static encoding for formats with animation
-          // so a provider that accepts only still images can replay the conversation.
-          const animated = mimeType === 'image/gif'
-            || (mimeType === 'image/webp' && bytes.toString('latin1', 12, 16) === 'VP8X' && (bytes[20] & 2) !== 0)
-            || (mimeType === 'image/png' && bytes.subarray(0, Math.max(0, bytes.indexOf('IDAT'))).includes('acTL'));
-          const sourceType = animated ? 'application/octet-stream' : mimeType;
-          const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          const image = await (await photonImages()).prepare(view, sourceType, {
+          // Pi already re-encodes APNG. Force stills for GIFs and animated WebP, which Pi can pass through.
+          const forceStill = mimeType === 'image/gif'
+            || (mimeType === 'image/webp' && bytes.toString('latin1', 12, 16) === 'VP8X' && (bytes[20] & 2) !== 0);
+          const image = await images.prepare(bytes, forceStill ? 'application/octet-stream' : mimeType, {
             maxWidth: 2000, maxHeight: 2000, maxBytes: 2 * 1024 * 1024
           });
           if (!image) throw new RuntimeError(400, name + ' could not be decoded as an image.');

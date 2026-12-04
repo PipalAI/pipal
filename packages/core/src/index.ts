@@ -123,6 +123,12 @@ function delegationInstructions(instructions: string, delegates: readonly string
   return `${instructions}\n\nYou can delegate a self-contained task to these specialist profiles: ${delegates.join(', ')}. Give the specialist the relevant context and use its answer in your response.`;
 }
 
+function validateRequestId(requestId: string | undefined) {
+  if (requestId !== undefined && (requestId.includes('\0') || !requestId.isWellFormed())) {
+    throw new RuntimeError(400, 'Request IDs must be well-formed Unicode without NUL characters.');
+  }
+}
+
 /** Acquire exclusive ownership before loading host modules or opening any store. */
 export async function createRuntime(options: RuntimeOptions,
   initialize?: () => Promise<Pick<RuntimeOptions, 'profiles' | 'extensions' | 'workspaceApproval'>>) {
@@ -577,6 +583,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   async function create(input: ConversationInput = {}, requestId?: string) {
+    validateRequestId(requestId);
     let location = input.location;
     let checked: WorkspaceBinding | undefined;
     let defaultYolo: boolean | undefined;
@@ -915,6 +922,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     };
   }
   async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = []) {
+    validateRequestId(requestId);
     const attachmentIds = attachments?.ids ?? [];
     const modelText = formatMessageText(text, textFiles);
     if ((!modelText.trim() && !attachmentIds.length) || modelText.length > messageLimit || !requestId.length || requestId.length > 128) {
