@@ -72,10 +72,10 @@ h1,h2,p { margin:0; }
 .list-heading::after { content:""; flex:1; height:1px; background:var(--line); }
 .list-heading:not(:first-child) { margin-top:16px; }
 :where(#workspace-navigation) > nav { overflow-y:auto; flex:1; min-height:0; }
-.chat-row { display:flex; align-items:center; border-radius:var(--radius); }
+.chat-row { --chat-row-background:var(--sidebar); position:relative; display:flex; align-items:center; border-radius:var(--radius); background:var(--chat-row-background); }
 .chat-row > a { min-width:0; flex:1; }
-.chat-row:hover,.chat-row:focus-within { background:var(--sidebar-fill); }
-.chat-row:has(> a[aria-current=page]) { background:var(--sidebar-selection); }
+.chat-row:hover,.chat-row:focus-within { --chat-row-background:var(--sidebar-fill); }
+.chat-row:has(> a[aria-current=page]) { --chat-row-background:var(--sidebar-selection); }
 :where(#workspace-navigation) > nav a {
   display:block; min-height:32px; padding:.42rem .5rem; color:inherit; text-decoration:none;
   border-radius:var(--radius); font-size:.81rem; line-height:1.4;
@@ -86,8 +86,7 @@ h1,h2,p { margin:0; }
 .nav-time { display:block; color:var(--muted); font-size:.7rem; font-weight:400; }
 .nav-snippet { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere;
   margin-top:.15rem; color:var(--muted); font-size:.72rem; line-height:1.35; font-weight:400; }
-:where(#workspace-navigation) > nav a:hover:not([aria-disabled=true]) { background:var(--sidebar-fill); }
-:where(#workspace-navigation) > nav a[aria-current=page] { background:var(--sidebar-selection); color:var(--sidebar-accent); font-weight:550; }
+:where(#workspace-navigation) > nav a[aria-current=page] { color:var(--sidebar-accent); font-weight:550; }
 :where(#workspace-navigation) > nav a[aria-disabled=true] { cursor:default; opacity:.65; }
 .nav-empty { font-size:.8rem; color:var(--muted); padding:.45rem .5rem; }
 .sidebar-foot { display:flex; align-items:center; flex-wrap:wrap; gap:3px; border-top:1px solid var(--sidebar-rule); padding-top:7px; }

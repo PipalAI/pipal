@@ -110,8 +110,18 @@
   .row-options:focus-visible { outline-offset:-2px; }
   .row-options:hover,.row-options:has(+ :popover-open) { color:var(--pipal-foreground); background:var(--tint); }
   @media (hover:hover) and (pointer:fine) {
-    :global(.chat-row:not(:hover):not(:focus-within):not(:has(a[aria-current="page"]))) .row-options:not(:has(+ :popover-open)) { opacity:0; }
+    .row-options {
+      position:absolute; inset-inline-end:2px; margin:0; background:var(--chat-row-background);
+      transition:opacity 150ms ease;
+    }
+    .row-options::before {
+      content:""; position:absolute; inset-block:0; inset-inline-end:100%; width:12px; pointer-events:none;
+      background:linear-gradient(to right, transparent, var(--chat-row-background));
+    }
+    .row-options:dir(rtl)::before { background:linear-gradient(to left, transparent, var(--chat-row-background)); }
+    :global(.chat-row:not(:hover):not(:focus-within)) .row-options:not(:has(+ :popover-open)) { opacity:0; pointer-events:none; }
   }
+  @media (prefers-reduced-motion:reduce) { .row-options { transition:none; } }
   .actions {
     position:fixed; inset:auto; margin:0;
     --panel-width:9.5rem; width:min(var(--panel-width), calc(100vw - 1rem)); padding:4px;
