@@ -14,7 +14,7 @@ export type Draft = {
   text: string; attachments: DraftAttachment[];
   settings?: DraftSettings;
   creation?: DraftSettings & { title: string; requestId: string };
-  attempt?: { requestId: string; digest: string };
+  attempt?: { requestId: string; digest: string; timezone?: string };
 };
 const fileTypes = new Map([
   ['pdf', 'application/pdf'], ['png', 'image/png'], ['jpeg', 'image/jpeg'],

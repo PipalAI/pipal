@@ -660,6 +660,10 @@
     } catch (e) { if (stamp === epoch) report(e); }
     finally { if (stamp === epoch) loadingFiles = false; }
   }
+  function browserTimezone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; }
+    catch { return undefined; }
+  }
   async function send(event?:SubmitEvent) {
     event?.preventDefault();
     if (loadingFiles) return;
@@ -721,10 +725,12 @@
       const message = { text, ...(files.length && { textFiles: files }), ...(ids.length && { attachmentIds: ids }) };
       const digest = await messageDigest(message);
       if (drafts.get(id) !== pending) return;
-      const attempt = pending.attempt?.digest === digest ? pending.attempt : { digest, requestId: crypto.randomUUID() };
+      // Keep the original timezone across retries, including after travel or a tab reload.
+      const attempt = pending.attempt?.digest === digest ? pending.attempt
+        : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone() };
       pending = { ...pending, attempt };
       drafts.set(id, pending);
-      await api('conversations/'+id+'/messages','POST',{ ...message, requestId: attempt.requestId });
+      await api('conversations/'+id+'/messages','POST',{ ...message, requestId: attempt.requestId, timezone: attempt.timezone });
       if (drafts.get(id) === pending) drafts.delete(id);
       await tick();
       if (selected === id && transcript) scrollToLatest();

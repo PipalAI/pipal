@@ -121,6 +121,16 @@ function validateRequestId(requestId: string | undefined) {
   }
 }
 
+function validateTimezone(timezone: string | undefined) {
+  if (timezone === undefined) return;
+  const zone = timezone.trim();
+  try {
+    if (!zone || zone.length > 128 || /^[+-]/.test(zone)) throw new RangeError();
+    new Temporal.ZonedDateTime(0n, zone);
+  } catch { throw new RuntimeError(400, 'Choose an IANA timezone such as Asia/Kolkata or UTC.'); }
+  return zone;
+}
+
 /** Acquire exclusive ownership before loading host modules or opening any store. */
 export async function createRuntime(options: RuntimeOptions,
   initialize?: () => Promise<Pick<RuntimeOptions, 'agent' | 'extensions' | 'workspaceApproval'>>) {
@@ -199,13 +209,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const settings = await tx.doc(AgentDoc, parentId);
     const location = locationOf(parent);
     await configure(tx, childId, {
-      ...grants(true, boundWorkspace(parent), location),
+      ...grants(true, boundWorkspace(parent), location, parent.timezone),
       model: settings.model, thinkingLevel: settings.thinkingLevel,
       maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns)
     });
     const child = await tx.doc(Chat, childId);
     child.title = task.trim().slice(0, 160);
     child.createdAt = Date.now();
+    if (parent.timezone) child.timezone = parent.timezone;
     if (location) child.location = location;
     if (parent.project) child.project = parent.project;
     const inheritedScope = pinnedScope(parent, location);
@@ -219,7 +230,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     conversation: id => harness.conversation(id, context),
     arm, async beginBudget(tx, id) {
       const meta = await tx.doc(Chat, id);
-      await configure(tx, id, { ...grants(true, boundWorkspace(meta), locationOf(meta)),
+      const owner = (await tx.conversation(id))?.owner;
+      if (owner) meta.timezone = (await tx.doc(Chat, owner.conversationId)).timezone;
+      await configure(tx, id, { ...grants(true, boundWorkspace(meta), locationOf(meta), meta.timezone),
         maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) });
       meta.deadline = clock.now() + workerTimeoutMs;
       delete meta.timeLimit; delete meta.toolTime; delete meta.closeoutRun;
@@ -317,10 +330,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const thinkingLevel = requested === undefined && fallback && levels.includes(fallback) ? fallback : requested ?? null;
     return { model: { provider: model.provider, modelId: model.id }, thinkingLevel };
   }
-  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice) {
+  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice, timezone?: string) {
     const selected = extensions.filter(ext => enabled.includes(ext.name)
       && ((!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name)));
     let instructions = agent.instructions;
+    if (timezone) {
+      instructions += '\n\nThe user’s browser timezone is ' + timezone + '. Use this as the default for dates and times without an explicit timezone, including routine schedules such as “every morning at 9 AM”. A timezone explicitly specified by the user takes precedence. Do not ask for a timezone when this default resolves the request. Request timestamps are UTC instants; interpret local dates and times in the chosen timezone.';
+    }
     if (!isChild && routinesEnabled) {
       selected.push(routines.extension);
       instructions += '\n\nUse the routine tools to schedule prompts in this chat when the user asks for recurring or future work. Routines run on the Pipal server even while the browser is closed, using this chat’s current model, tools and approval settings. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
@@ -835,7 +851,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: InputSubmissionDraft) {
       const id = await conv.admit(tx, draft);
       // Reapply current grants, including revocations. Pi records no change for equal values.
-      await configure(tx, conv.id, grants(false, boundWorkspace(meta), locationOf(meta)));
+      await configure(tx, conv.id, grants(false, boundWorkspace(meta), locationOf(meta), meta.timezone));
       delete meta.delegationWait;
       meta.deadline = clock.now() + runTimeoutMs;
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
@@ -857,8 +873,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       });
     };
   }
-  async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = []) {
+  async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = [], timezone?: string) {
     validateRequestId(requestId);
+    const zone = validateTimezone(timezone);
     const attachmentIds = attachments?.ids ?? [];
     const modelText = formatMessageText(text, textFiles);
     if ((!modelText.trim() && !attachmentIds.length) || modelText.length > messageLimit || !requestId.length || requestId.length > 128) {
@@ -891,6 +908,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           text, ...(textFiles.length && { textFiles: [...textFiles] }),
           attachments: files.map(({ id, name, mimeType, mode }) => ({ id, name, mimeType, ...(mode && { mode }) }))
         } } : undefined;
+        // Only a fresh accepted message updates the default. Replays and rejected sends
+        // must not change the timezone of another request or create a duplicate message.
+        if (zone) (await tx.doc(Chat, conv.id)).timezone = zone;
         const id = await place({ type: 'input', content, entry, requestId, whenBusy: 'reject' });
         return { id, fresh: true };
       }, context);

@@ -514,6 +514,54 @@ test('restores each draft and retries a lost create or send reply only on reques
   await expect(message).toHaveValue('');
 });
 
+test('sends the browser timezone and preserves it across lost-reply retries after a timezone change', async ({page,harness}) => {
+  await page.addInitScript(() => {
+    const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function() {
+      return { ...resolvedOptions.call(this), timeZone: sessionStorage.getItem('test-timezone') ?? 'Asia/Kolkata' };
+    };
+  });
+  await openWorkspace(page, harness);
+  const message = page.getByRole('textbox', {name:'Message', exact:true});
+  const send = page.getByRole('button', {name:'Send', exact:true});
+  const posted: { requestId: string; timezone?: string; text: string }[] = [];
+  await page.route('**/conversations/*/messages', async route => {
+    posted.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    expect(response.status()).toBe(202);
+    if (posted.length === 1) return route.abort('failed');
+    await route.fulfill({ response });
+  });
+  await message.fill('Every morning at 9 AM.');
+  await send.click();
+  await expect(page.getByRole('alert')).toHaveText('Could not reach Pipal.');
+  expect(posted[0].timezone).toBe('Asia/Kolkata');
+  await page.evaluate(() => sessionStorage.setItem('test-timezone', 'America/New_York'));
+  await page.reload();
+  await expect(page.getByText(/Delivery is unconfirmed/)).toBeVisible();
+  await send.click();
+  await expect(message).toHaveValue('');
+  expect(posted).toEqual([posted[0], posted[0]]);
+  await expect(page.locator('article.user')).toHaveCount(1);
+  await message.fill('What time is it here?');
+  await send.click();
+  await expect(message).toHaveValue('');
+  expect(posted[2].timezone).toBe('America/New_York');
+  expect(posted[2].requestId).not.toBe(posted[0].requestId);
+});
+
+test('omits the browser timezone when detection is unavailable', async ({page,harness}) => {
+  await page.addInitScript(() => {
+    Intl.DateTimeFormat.prototype.resolvedOptions = () => { throw new Error('Timezone unavailable'); };
+  });
+  await openWorkspace(page, harness);
+  const request = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/messages'));
+  await page.getByRole('textbox', {name:'Message', exact:true}).fill('Hello.');
+  await page.getByRole('button', {name:'Send', exact:true}).click();
+  expect((await request).postDataJSON()).not.toHaveProperty('timezone');
+  await expect(page.locator('.markdown')).toHaveText('Local echo: Hello.');
+});
+
 test('can send a draft when tab storage is full', async ({page,harness}) => {
   await page.addInitScript(() => {
     const write = Storage.prototype.setItem;

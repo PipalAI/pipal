@@ -77,6 +77,7 @@ const message = compileRequest(obj({
   text: str(),
   textFiles: opt(arr(obj({ name: str({ minLength: 1 }), text: str() }))),
   attachmentIds: opt(arr(uuid, { maxItems: attachmentCount, uniqueItems: true })),
+  timezone: opt(timezone),
   requestId: str({ pattern: '^[a-zA-Z0-9_-]{1,128}$' })
 }));
 
@@ -260,9 +261,9 @@ export function createApp(options: {
     return c.text(artifact.html);
   });
   api.post('/conversations/:id/messages', async c => {
-    const { text, requestId, attachmentIds, textFiles } = await body(c, message);
+    const { text, requestId, attachmentIds, textFiles, timezone } = await body(c, message);
     const files = attachmentIds?.length ? { ids: attachmentIds, prepare: (vision: boolean) => uploads.prepare(attachmentIds, vision) } : undefined;
-    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles), 202);
+    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim()), 202);
   });
   api.post('/conversations/:id/workspace-approvals/:task', async c => {
     const { allow, park } = await body(c, workspaceDecision);

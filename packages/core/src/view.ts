@@ -101,6 +101,8 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
  */
 export type Metadata = {
   project?: string; projectScope?: string; location?: WorkspaceChoice;
+  /** Last browser timezone supplied with an accepted message; absent for older clients. */
+  timezone?: string;
   delegations?: Worker[];
   delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
   title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;

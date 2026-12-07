@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
 import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
 import { withoutRequestTime } from '../src/request-time.ts';
@@ -190,6 +190,7 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   })] });
   let child = '';
   const offered: string[][] = [];
+  const childPrompts: string[] = [];
   const mockResponse: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
     const input = text(ctx), last = ctx.messages.at(-1);
     if (input === 'start' || input === 'follow') {
@@ -202,19 +203,23 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
       return done();
     }
     offered.push(getCurrentTools(ctx.messages).map(t => t.name));
+    childPrompts.push(getCurrentSystemPrompt(ctx.messages));
     return done(input);
   };
   let runtime = await open({ agent: { instructions: 'First instructions.' }, extensions: [capability('old_tool')], mockResponse });
   const parent = await runtime.create({ thinkingLevel: 'off' });
-  await runtime.submit(parent.id, 'start', 'start');
+  await runtime.submit(parent.id, 'start', 'start', undefined, [], 'Asia/Kolkata');
   await finished(runtime, parent.id);
   const original = child;
   await runtime.close();
   runtime = await open({ dataDir: roots[0], agent: { instructions: 'New instructions.' }, extensions: [capability('new_tool')], mockResponse });
-  await runtime.submit(parent.id, 'follow', 'follow');
+  await runtime.submit(parent.id, 'follow', 'follow', undefined, [], 'Europe/London');
   await finished(runtime, parent.id);
   expect(child).toBe(original);
   expect(offered).toEqual([['old_tool'], ['new_tool']]);
+  expect(childPrompts[0]).toContain('browser timezone is Asia/Kolkata');
+  expect(childPrompts[1]).toContain('browser timezone is Europe/London');
+  expect(childPrompts[1]).not.toContain('browser timezone is Asia/Kolkata');
   const state = await runtime.get(child);
   expect(state.thinkingLevel).toBe('off');
   expect(state.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['first child turn', 'second child turn']);

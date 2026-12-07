@@ -75,7 +75,7 @@ Read-only host diagnostics are enabled by default. Ask “What’s taking the mo
 
 ### Routines
 
-Ask in chat to create a routine, for example: “Every morning at 7 AM IST, save a new note with the top 15 Hacker News stories from the past 24 hours.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run.
+Ask in chat to create a routine, for example: “Every morning at 7 AM IST, save a new note with the top 15 Hacker News stories from the past 24 hours.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run. Chat uses your browser’s timezone by default, so “every morning at 9 AM” means 9 AM locally; an explicitly requested timezone takes precedence.
 
 Open **Routines** in the sidebar to see schedules across all chats, including archived chats. Select a chat title to manage its routines.
 
