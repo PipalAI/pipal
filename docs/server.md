@@ -37,7 +37,7 @@ Keep `data/passkeys/` private and back it up with the data directory. Credential
 1. Unlock your Pipal workspace. Open **Settings** in the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Start sign-in and follow the link to OpenAI.
 2. Choose your ChatGPT account and workspace and review the request to use your plan. OpenAI handles authentication and consent.
 3. If the new tab says **Authentication successful**, return to Pipal. If it says **This site can’t be reached**, copy the entire address from the address bar. In the original Pipal tab, paste it into **Return link**. Pipal finishes sign-in automatically. The link contains a one-time code for that workspace. If the attempt has expired, start again and use the new link.
-4. Once Pipal shows **Connected**, the bundled profiles in a new chat use the connected model automatically. In an existing conversation, select it in the composer. Usage is subject to the account’s plan limits and workspace policy. [ChatGPT usage settings](https://chatgpt.com/settings/usage)
+4. Once Pipal shows **Connected**, Pipal uses the connected model automatically in a new chat. In an existing conversation, select it in the composer. Usage is subject to the account’s plan limits and workspace policy. [ChatGPT usage settings](https://chatgpt.com/settings/usage)
 
 The model picker includes the visible chat models that your ChatGPT account and the installed [Pi](https://github.com/earendil-works/pi) catalog both support. [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
@@ -51,26 +51,28 @@ Pipal sign-in controls access to your workspace. Connecting ChatGPT authorizes m
 
 Copy `config.example.toml` to `config.toml` to override the defaults. Set `PIPAL_CONFIG` to select a different file. Relative paths resolve from the configuration directory. An explicitly selected missing configuration file is an error. Restart to apply changes.
 
-Profile frontmatter accepts `extensions` for required tools and `optional_extensions` for tools granted only when enabled by the host. An explicit `extensions.enabled` list replaces the defaults.
+The bundled Pipal profile uses `all_enabled_extensions: true` to receive the host’s enabled tool extensions, including custom modules and MCP servers. Custom profiles can instead select required `extensions` and `optional_extensions` granted only when enabled by the host. An explicit `extensions.enabled` list replaces the defaults; existing lists must add newly introduced extensions to use them.
 
-Developer and Code reviewer use `pipal.workspace` when it is enabled with a dedicated `extensions.workspace_root`. Any profile granted this extension can list a directory, search recursively for case-sensitive literal text, and read individual UTF-8 files up to 16 KiB. Listing and search skip dotfiles, dot directories and any file the reader rejects, such as one over 16 KiB or a binary file. They report when a scan or its results were truncated. Supply a narrower relative directory to focus the scan.
+Pipal uses `pipal.workspace` when it is enabled with a dedicated `extensions.workspace_root`. Any profile granted this extension can list a directory, search recursively for case-sensitive literal text, and read individual UTF-8 files up to 16 KiB. Listing and search skip dotfiles, dot directories and any file the reader rejects, such as one over 16 KiB or a binary file. They report when a scan or its results were truncated. Supply a narrower relative directory to focus the scan.
 
-Sysadmin's `top_processes` ranks up to ten visible processes by resident memory or CPU on macOS, Linux, and Windows. `system_overview` reports physical memory, CPU count, uptime, and root volume capacity. `service_status` looks up a named launchd job on macOS or a systemd unit on Linux. `listening_port` checks one local TCP port and reports the process owners visible to the server account. It uses `lsof` on macOS, `ss` on Linux, and PowerShell on Windows. Use `service_logs` with a systemd unit on Linux or an executable name for the last five minutes of unified logs on macOS. Log results enter the model context and chat history.
+`top_processes` ranks up to ten visible processes by resident memory or CPU on macOS, Linux, and Windows. `system_overview` reports physical memory, CPU count, uptime, and root volume capacity. `service_status` looks up a named launchd job on macOS or a systemd unit on Linux. `listening_port` checks one local TCP port and reports the process owners visible to the server account. It uses `lsof` on macOS, `ss` on Linux, and PowerShell on Windows. Use `service_logs` with a systemd unit on Linux or an executable name for the last five minutes of unified logs on macOS. Log results enter the model context and chat history.
 
-Add `"codemode"` alongside `"pipal.system-diagnostics"` in `extensions.enabled` to let Sysadmin combine diagnostics and filter results in sandboxed JavaScript. With the other default extensions enabled, use:
+Add `"codemode"` alongside `"pipal.system-diagnostics"` in `extensions.enabled` to let Pipal combine diagnostics and filter results in sandboxed JavaScript. With the other default extensions enabled, use:
 
 ```toml
 [extensions]
-enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "codemode"]
+enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "codemode"]
 ```
 
-Restart, choose Sysadmin with a tool-capable model, and ask for overall memory and the three processes using the most RAM. The direct diagnostics tools are also available. Existing conversations pick up their current profile grants on the next message. Remove `"codemode"` and restart to turn it off. The bundled Sysadmin profile is the only profile that requests it. Pi exposes approval-gated project actions and delegation only as direct model calls.
+Restart, select a tool-capable model, and ask for overall memory and the three processes using the most RAM. The direct diagnostics tools are also available. Existing conversations pick up their current profile grants on the next message. Remove `"codemode"` and restart to turn it off. Pi exposes approval-gated project actions and delegation only as direct model calls.
 
 For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. A profile selects it by setting `provider: openai` and `model` to the catalog ID. Keep secrets out of profiles and TOML.
 
-Chat and Developer can search through a compatible model provider when you add `"pipal.web-search"` to `extensions.enabled`. Hosted search is off by default. The provider receives the queries. Compaction runs without this grant.
+Pipal can search through a compatible model provider with `pipal.web-search`, which is enabled by default. Include it in any explicit `extensions.enabled` list to retain hosted search. The provider receives the queries. Compaction runs without this grant.
 
-Developer also requests the independent `pipal.public-web` grant. To enable it, add `"pipal.public-web"` to `extensions.enabled` and restart. The `read_url` tool sends a public page URL to Jina Reader for Markdown extraction, and the `search_public_web` tool sends a query to Exa. Both use keyless access and are subject to provider rate limits. When both grants apply, Developer’s instructions favor hosted search and use Exa as a fallback. These tools run outside the project, so the Docker workspace shell stays offline. Custom profiles can request either grant in `optional_extensions`.
+The independent `pipal.public-web` extension is also enabled by default. Include it in an explicit `extensions.enabled` list and restart to make its tools available. The `read_url` tool sends a public page URL to Jina Reader for Markdown extraction, and the `search_public_web` tool sends a query to Exa. Both use keyless access and are subject to provider rate limits. When both grants apply, Pipal’s instructions favor hosted search and use Exa as a fallback. These tools run outside the project, so the Docker workspace shell stays offline. Custom profiles can request either grant in `optional_extensions`.
+
+The default `pipal.clock` extension supplies current UTC time so Pipal can calculate date windows without relying on model knowledge. Include it in an explicit enabled list to retain the clock.
 
 Exa’s keyless endpoint requires a direct IPv4 connection. IPv6 and proxies can receive HTTP 403. [Exa MCP troubleshooting](https://exa.ai/docs/get-started/exa-mcp#troubleshooting)
 
@@ -82,35 +84,35 @@ For access over a tailnet, keep the loopback listener, restrict access through y
 
 ### Automatic delegation
 
-The bundled Chat profile lets a tool-capable model choose Sysadmin, Developer, or Code reviewer based on the request. A profile's `delegates` list names the specialists it can call, and its Markdown instructions tell the model when to call them. Pipal enables `pipal.delegate` by default. If you set `extensions.enabled` explicitly, include `"pipal.delegate"` to keep delegation available. Live host measurements through Sysadmin also require `"pipal.system-diagnostics"`.
+Pipal’s bundled profile performs tasks directly with its enabled tools and has no specialist delegates. Profiles and delegation remain available for custom setups. To opt in, create a specialist profile, add its ID to the caller’s `delegates` list, describe its purpose in the caller’s instructions, and enable `pipal.delegate` on the host. Delegates receive their own profile’s grants, not the caller’s tools.
 
-Restart after editing the configuration or profiles. On its next accepted message, a saved conversation adopts its profile’s current instructions and enabled tool grants while keeping its selected model, thinking level, and turn limit. A retired profile keeps its saved instructions and loses its tool grants. Reapplying a profile resets its model, thinking level, and turn limit to the profile defaults. For example, reapply Developer to give an existing chat the larger turn budget. [Customize a profile](customization.md#extend-what-the-model-can-do)
+Restart after editing configuration or profiles. On its next accepted message, a saved conversation adopts its profile’s current instructions and tool grants while keeping its selected model and thinking level. Conversations using a removed bundled Developer, Code reviewer, Sysadmin, Editor, or Planner profile continue with Pipal and keep their history. An explicitly installed custom profile with one of those IDs still takes precedence. Other removed custom profiles retain saved instructions and lose grants. Reapplying a profile resets its settings to the profile defaults. [Customize a profile](customization.md#extend-what-the-model-can-do)
 
 Each specialist receives a self-contained assignment and uses its own instructions and tool grants. It runs with its configured model. Specialists that omit `provider` and `model` inherit the parent’s selected model. Top-level chats using those profiles choose the first connected ChatGPT model, then a configured OpenAI or DeepSeek API-key model, and finally Local echo. Delegation runs one level deep, within the parent's deadline, and returns one answer per call. Time that either conversation spends waiting for a workspace approval extends that deadline. When the deadline ends the run, the chat and the specialist it stopped both report a failure with the error `time limit reached`, while **Stop** reports a stopped run.
 
 ## Web artifacts
 
-Chat and Developer can publish a self-contained HTML document up to 64 KiB. Ask for a widget or interactive demo using a tool-capable model. Select **Open preview** to run its inline JavaScript and CSS in a sandboxed iframe with an opaque origin. **Download HTML** saves the original source under the artifact's title, with an ASCII fallback name for browsers that need one. Asking for a revision publishes a new version with a reference to the previous artifact.
+Pipal can publish a self-contained HTML document up to 64 KiB. Ask for a widget or interactive demo using a tool-capable model. Select **Open preview** to run its inline JavaScript and CSS in a sandboxed iframe with an opaque origin. **Download HTML** saves the original source under the artifact's title, with an ASCII fallback name for browsers that need one. Asking for a revision publishes a new version with a reference to the previous artifact.
 
 The preview has no storage (localStorage, sessionStorage, IndexedDB, cookies) and no navigation or popups, and its Content Security Policy blocks fetch, XHR, WebSocket, beacons and external subresources. Inline scripts and styles, eval, WebAssembly, forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work. The policy cannot stop WebRTC, so a preview's scripts can still open STUN or TURN connections to any host. Such a connection can carry data from the artifact, or text typed into the preview, and reveals the browser's IP address to that host.
 
 A delegated specialist's artifacts appear with its result in the parent conversation. Every conversation in that delegation tree, the top-level chat and the specialists it delegated to, can read and revise them. Other conversations get not found.
 
-Add `"pipal.web-artifacts"` if you maintain an explicit `extensions.enabled` list. It is on by default for local and remote origins. Saved Chat and Developer conversations gain the tools on their next message after restart. Published versions are entries in `durable.sqlite` and are included in a quiesced backup.
+Add `"pipal.web-artifacts"` if you maintain an explicit `extensions.enabled` list. It is on by default for local and remote origins. Saved conversations gain the tools on their next message after restart. Published versions are entries in `durable.sqlite` and are included in a quiesced backup.
 
 ## Project tools and shells
 
-With `pipal.coding` enabled for a workspace, Developer can attach an existing project file with `publish_file({path})`. **Download file** saves the exact bytes and filename captured at publication. Pass the earlier file’s artifact ID in `revises` to show **Download updated file** for a correction. Each version stays available after edits or deletion of the workspace copy. The project file limit is 512 KiB.
+With `pipal.coding` enabled for a workspace, Pipal can attach an existing project file with `publish_file({path})`. **Download file** saves the exact bytes and filename captured at publication. Pass the earlier file’s artifact ID in `revises` to show **Download updated file** for a correction. Each version stays available after edits or deletion of the workspace copy. The project file limit is 512 KiB.
 
 Enable **This machine** or **SSH machine** in **Settings → Workspace** to install dependencies and run detached services across chats. Settings shows the account and folder for each location. On this machine, Bash runs as the Pipal service user and can read that account’s files, including its chat database and saved model login. An SSH workspace runs under the configured development account. The first send in a new chat binds its location and project. Its workers inherit both. The **Docker** option runs each shell command in a fresh container with network access disabled. Project files persist on a volume. [Workspace deployment](deployment.md#configure-a-developer-workspace)
 
-Project files are opt-in. Enable `pipal.project-read` and set `extensions.coding_root` to the project you want Code reviewer to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. Code reviewer reads this host directory, never Developer's Docker project, so Developer includes the relevant diff, surrounding code, and behavior to verify when it delegates a review.
+Project files are opt-in. Enable `pipal.project-read` and set `extensions.coding_root` to the host project you want Pipal to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. This extension reads the configured host directory. Pipal uses coding tools instead when that extension is loaded, avoiding two different `read` tools.
 
-For the Docker workspace, enable `pipal.coding` and `pipal.bash` on the server. The bundled Developer profile already grants both when available. Keep any other names in your `extensions.enabled` list. Use a trusted Linux image on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the tools you plan to run. A plain local Docker volume writable by container UID/GID `1000:1000` provides a persistent workspace. It can be empty at setup. [Create a writable workspace and verify it from chat](deployment.md#configure-a-developer-workspace)
+For the Docker workspace, enable `pipal.coding` and `pipal.bash` on the server. The bundled Pipal profile receives both when available. Keep any other names in your `extensions.enabled` list. Use a trusted Linux image on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the tools you plan to run. A plain local Docker volume writable by container UID/GID `1000:1000` provides a persistent workspace. It can be empty at setup. [Create a writable workspace and verify it from chat](deployment.md#configure-a-developer-workspace)
 
 ```toml
 [extensions]
-enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
 
 [extensions.project_shell]
 image = "node:22-bookworm"
@@ -120,19 +122,19 @@ allow_git_clone = true
 
 Pipal runs the `docker` CLI as its service account, with the server's environment, so a variable such as `DOCKER_HOST` selects the engine. The account needs access to that engine, and on a rootful engine that access is equivalent to root: Pipal and every in-process host module could start a privileged container that controls the host. Use rootless Docker for the service account, or a dedicated engine or VM that holds only the project. [Docker rootless mode](https://docs.docker.com/engine/security/rootless/) · [Docker daemon attack surface](https://docs.docker.com/engine/security/#docker-daemon-attack-surface)
 
-Restart after editing TOML. Enable **Docker** in Settings and select it in a new Developer chat. On upgrade, Pipal recognizes an already configured Docker workspace. Enabling the location checks the engine, volume and image. The first call cleans up containers from interrupted calls. If a probe fails, Settings shows the reason and lets you retry. Pipal pins the image ID and the volume’s identity. After rebuilding the image or recreating the volume, reopen the location and start a new chat.
+Restart after editing TOML. Enable **Docker** in Settings and select it in a new chat. On upgrade, Pipal recognizes an already configured Docker workspace. Enabling the location checks the engine, volume and image. The first call cleans up containers from interrupted calls. If a probe fails, Settings shows the reason and lets you retry. Pipal pins the image ID and the volume’s identity. After rebuilding the image or recreating the volume, reopen the location and start a new chat.
 
-The default extension list makes `pipal.bash` and `pipal.coding` available for opt-in. An explicit list controls which of them Settings can grant. The bundled Sysadmin profile grants neither.
+The default extension list makes `pipal.bash` and `pipal.coding` available for opt-in. An explicit list controls which of them Settings can grant.
 
 Each Docker shell command or file operation runs in a fresh container labeled `pipal.project=<volume>`, with a read-only root filesystem, no network, the project volume mounted at `/workspace`, at most 2 CPUs or the engine's CPU count if lower, 1 GiB of memory, 128 processes, and a 256 MiB `/tmp`. Calls for the project run one at a time across all conversations, in the order they arrive. A queued call waits for its turn, and **Stop** cancels it.
 
-| What you want to do | How to do it from Developer |
+| What you want to do | How to do it from Pipal |
 | --- | --- |
 | Find a package or read its documentation | Enable hosted search or the public-web tools. These return information to the chat. [Web access configuration](#configuration) |
-| Check out a repository in `/workspace` | Enable `allow_git_clone` and ask Developer to clone the repository URL into a new folder. |
+| Check out a repository in `/workspace` | Enable `allow_git_clone` and ask Pipal to clone the repository URL into a new folder. |
 | Install dependencies from a package registry | Start a **This machine** or **SSH machine** chat and check out the project there. To build in the Docker workspace, supply the dependencies in the image or project volume ahead of time. |
 
-`allow_git_clone` defaults to `false`. Set it to `true` with `pipal.bash` to let Developer clone a user-selected repository from chat. `git_clone` takes an HTTP(S) clone URL accessible without credentials and the name of a new folder under `/workspace`. It runs under the workspace approval policy. A separate networked Git process mounts only a fresh volume subdirectory. An offline operation publishes the finished checkout. Existing destinations are preserved. The image needs Git and the Docker CLI and engine need volume-subpath support (26 or newer). Changing the clone setting invalidates the previous workspace approval scope. [Deployment and chat verification](deployment.md#configure-a-developer-workspace)
+`allow_git_clone` defaults to `false`. Set it to `true` with `pipal.bash` to let Pipal clone a user-selected repository from chat. `git_clone` takes an HTTP(S) clone URL accessible without credentials and the name of a new folder under `/workspace`. It runs under the workspace approval policy. A separate networked Git process mounts only a fresh volume subdirectory. An offline operation publishes the finished checkout. Existing destinations are preserved. The image needs Git and the Docker CLI and engine need volume-subpath support (26 or newer). Changing the clone setting invalidates the previous workspace approval scope. [Deployment and chat verification](deployment.md#configure-a-developer-workspace)
 
 Docker's local volume driver sets no size limit, so files that the project's commands write, such as dependencies, build output, or a runaway log, can grow until they fill the filesystem that holds the engine's data root. That is `/var/lib/docker` by default, or `~/.local/share/docker` for rootless Docker, and it is often the same disk as Pipal's data directory. On a full disk SQLite cannot commit, and a failed commit makes Pipal exit with a failure status. The supplied systemd unit restarts it. Free disk space before retrying. Set the engine's `data-root` to a dedicated filesystem, or give it a filesystem quota, and monitor its free space, for example with `df -h` and `docker system df -v`. [Docker daemon configuration](https://docs.docker.com/engine/daemon/)
 
@@ -165,7 +167,7 @@ Set `config = "mcp.json"` under `[mcp]` in `config.toml`. Pipal resolves the pat
 }
 ```
 
-Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then add `optional_extensions: [mcp.docs]` to the profile you want to grant access to. Restart Pipal. MCP grants are off by default.
+Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then restart Pipal. Its bundled profile receives the enabled MCP tools automatically. For a custom profile with explicit grants, add `optional_extensions: [mcp.docs]`. MCP grants are off by default.
 
 Set `"protocol": "2026-07-28"` on a server entry to use only the stateless revision, starting with `server/discover`. With `"auto"` or the field omitted, Pipal starts with `initialize` and tries stateless discovery if the server rejects it in a way Pi recognizes. The setting applies at startup and to each fresh client used for a tool call. [Pi 1.8 MCP protocol versions](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/mcp.md#protocol-versions)
 
@@ -175,22 +177,22 @@ With `[mcp]` configured, the `mcp.` extension prefix is reserved for MCP servers
 
 ## Custom tool extensions
 
-A host extension adds tools that a model can call. Use the [UTC clock module](../examples/tools/clock.mjs) as a starting point. Its default export has a stable `name` and a `tools` array. Each tool supplies a name, description, JSON Schema `parameters`, and an async `execute(args, api, context)` function. Pi validates model arguments against the schema before calling the function. Return `{ output: [{ type: 'text', text: 'your result' }] }` for a text result. A module that stores data can default-export a function that receives its own directory under the data directory. [Give a host tool its own database](customization.md#give-a-host-tool-its-own-database)
+A host extension adds tools that a model can call. Pipal already supplies a built-in UTC clock; use the [example UTC clock module](../examples/tools/clock.mjs) as a starting point. Its default export has a stable `name` and a `tools` array. Each tool supplies a name, description, JSON Schema `parameters`, and an async `execute(args, api, context)` function. Pi validates model arguments against the schema before calling the function. Return `{ output: [{ type: 'text', text: 'your result' }] }` for a text result. A module that stores data can default-export a function that receives its own directory under the data directory. [Give a host tool its own database](customization.md#give-a-host-tool-its-own-database)
 
-1. Register the local module in your TOML file and include it in the host's enabled list. An explicit list replaces the defaults, so the following configuration lists them too.
+1. Register the local module in your TOML file and include it in the host's enabled list. An explicit list replaces the defaults. This example retains the defaults except `pipal.clock`, because the example supplies the same `current_time` tool.
 
    ```toml
    [extensions]
-   enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "example.clock"]
+   enabled = ["pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "example.clock"]
 
    [extensions.modules]
    "example.clock" = "./examples/tools/clock.mjs"
    ```
 
-2. Add `example.clock` to the `extensions` list in a profile's YAML frontmatter, for example `extensions: [example.clock]`.
-3. Restart Pipal and use a new or existing conversation with that profile. Select a tool-capable model and ask for the current UTC time.
+2. The bundled Pipal profile receives the enabled module automatically. For a custom profile with explicit grants, add `extensions: [example.clock]` to its YAML frontmatter.
+3. Restart Pipal and use a new or existing conversation. Select a tool-capable model and ask for the current UTC time.
 
-The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. Removing the tool from a profile's grants takes effect on restart, including when a saved tool call resumes. To disable a module host-wide, remove it from profile grants and from `extensions.enabled`.
+The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. Removing the tool from a profile's grants takes effect on restart, including when a saved tool call resumes. To disable a module host-wide, remove it from `extensions.enabled` and any required custom-profile grants, then restart.
 
 ## Routines
 

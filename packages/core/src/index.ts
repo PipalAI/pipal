@@ -15,7 +15,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { createTurnBudget } from './turn-budget.ts';
+import { createTurnContext } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInfo, ChatMessage, RoutineInput, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, Profile, TextFile, ThinkingLevel,
@@ -146,11 +146,20 @@ export async function createRuntime(options: RuntimeOptions,
 
 async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof modelRegistry>, release: () => void) {
   const {
-    profiles = [defaultProfile], delegationEnabled = true,
+    delegationEnabled = true,
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 120_000, clock = systemClock
   } = options;
-  const profilesById = new Map(profiles.map(profile => [profile.id, profile]));
   const extensions = [...options.extensions ?? []];
+  // Resolve capabilities once, after host modules have loaded. The readers share a tool name.
+  const enabled = [...new Set([
+    ...extensions.map(extension => extension.name), ...(options.hostedSearchEnabled ? ['pipal.web-search'] : [])
+  ])].filter((name, _, names) => name !== 'pipal.delegate'
+    && !(name === 'pipal.project-read' && names.includes('pipal.coding')));
+  const profiles = (options.profiles ?? [defaultProfile]).map(profile => profile.allEnabledExtensions
+    ? { ...profile, extensions: enabled } : profile);
+  const profilesById = new Map(profiles.map(profile => [profile.id, profile]));
+  const unifiedProfile = profilesById.get('chat')?.allEnabledExtensions ? profilesById.get('chat') : undefined;
+  const retiredProfiles = new Set(['developer', 'sysadmin', 'reviewer', 'editor', 'planner']);
   if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension(profilesById));
   const workspace = options.workspaceApproval;
   const locations = workspace?.locations;
@@ -199,13 +208,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   const registry = createRegistry();
-  const turnBudget = createTurnBudget(() => harness);
+  const turnBudget = createTurnContext(() => harness, profilesById);
   registry.install(turnBudget);
   // A stored call can wake after the host configuration changes. Keep its definition
   // available for recovery and check the current grant at each execution.
-  async function authorizeDelegate(tx: Tx, parentId: ConversationId, target: string) {
+  async function authorizeDelegate(tx: Tx, parentId: ConversationId, target: string, taskId?: TaskId) {
     const meta = await tx.doc(Chat, parentId);
     const caller = profilesById.get(meta.profile);
+    // Finish the child already owned by a pre-upgrade invocation. No new routing
+    // is allowed: the unified profile never receives the delegate tool.
+    if (unifiedProfile && caller === unifiedProfile && taskId !== undefined
+      && retiredProfiles.has(target) && !profilesById.has(target)
+      && (await tx.scanConversations({ ownerTaskId: taskId }, 1)).items.length) return;
     if (!delegationEnabled || !caller?.delegates?.includes(target) || (await tx.conversation(parentId))?.owner) {
       throw new Error('This profile does not permit delegation to that specialist.');
     }
@@ -231,7 +245,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const delegate = createDelegateExtension(authorizeDelegate, prepareChild);
   async function authorizeWorker(tx: Tx, parentId: ConversationId, target: string) {
     const parent = await tx.doc(Chat, parentId);
-    if (!delegationEnabled || !boundWorkspace(parent)?.projects || !projectScope(parent) || !workspaceGranted(profilesById.get(target))
+    if (unifiedProfile && retiredProfiles.has(target) && !profilesById.has(target)) target = unifiedProfile.id;
+    const continuing = unifiedProfile && parent.worker?.status === 'running' && parent.worker.profile === target;
+    if ((!delegationEnabled && !continuing) || !boundWorkspace(parent)?.projects || !projectScope(parent) || !workspaceGranted(profilesById.get(target))
       || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot start that development worker.');
     if (target !== parent.profile) await authorizeDelegate(tx, parentId, target);
     return parent;
@@ -295,7 +311,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const backend = scope !== undefined && meta ? boundWorkspace(meta, location) : undefined;
           const bound = meta && backend && projectScope(meta, backend);
           if (scope !== undefined && !bound) {
-            if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Developer workspace in Settings.');
+            if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Project workspace in Settings.');
             throw new Error('This chat has no current workspace binding. Start a new chat and select the project.');
           }
           const supported = backend?.toolNames;
@@ -375,12 +391,41 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return { instructions, extensions: [...selected, turnBudget], ...(locations && { tools: unsupported?.length ? { remove: unsupported } : null }) };
   }
   function settings(profile: Profile, input: ConversationInput, isChild = false, backend?: WorkspaceBinding, location?: WorkspaceChoice): AgentChange {
-    const turnLimit = options.maxTurns === undefined && profile.id === 'developer' && !isChild ? 50 : maxTurns;
+    const turnLimit = profileTurnLimit(profile, isChild);
     return {
       ...modelSettings(input.model ?? profile.model ?? providers.defaultModel(), input.thinkingLevel, profile.thinkingLevel),
       ...grants(profile, isChild, locations || location === 'none' ? backend : workspace, location),
       maxTurns: Math.min(profile.maxTurns ?? turnLimit, turnLimit)
     };
+  }
+  function profileTurnLimit(profile: Profile, isChild: boolean) {
+    return options.maxTurns === undefined && !isChild && (profile.id === 'developer'
+      || (profile.allEnabledExtensions && workspaceGranted(profile))) ? 50 : maxTurns;
+  }
+
+  async function migrateUnifiedProfile() {
+    if (!unifiedProfile) return;
+    let cursor: Cursor | undefined;
+    do {
+      const page = await harness.commit(async tx => {
+        const page = await tx.scanConversations({ order: 'ascending' }, 100, cursor);
+        for (const { id, owner } of page.items) {
+          const meta = await tx.doc(Chat, id);
+          if (meta.profile !== unifiedProfile.id && (profilesById.has(meta.profile) || !retiredProfiles.has(meta.profile))) continue;
+          meta.profile = unifiedProfile.id;
+          if (meta.worker && retiredProfiles.has(meta.worker.profile) && !profilesById.has(meta.worker.profile)) {
+            meta.worker.profile = unifiedProfile.id;
+          }
+          const limit = meta.independentWorker ? workerMaxTurns : profileTurnLimit(unifiedProfile, !!owner);
+          await configure(tx, id, {
+            ...grants(unifiedProfile, !!owner, boundWorkspace(meta), locationOf(meta)),
+            maxTurns: Math.min(unifiedProfile.maxTurns ?? limit, limit)
+          });
+        }
+        return page;
+      }, context);
+      cursor = page.next;
+    } while (cursor);
   }
   function workspaceToolGranted(profile: Profile | undefined, name: string) {
     return !!workspace && !!profile && extensions.some(extension => workspace.extensions.includes(extension.name)
@@ -610,7 +655,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const backend = eligible ? at(location) : undefined;
       if (location && location !== 'none' && (!locations || !eligible)) throw new RuntimeError(400, 'This profile cannot use the selected workspace.');
       if (locations && location && location !== 'none' && !backend) {
-        throw new RuntimeError(409, workspaceLocationLabels[location] + ' is unavailable. Choose an enabled location or check Developer workspace in Settings.');
+        throw new RuntimeError(409, workspaceLocationLabels[location] + ' is unavailable. Choose an enabled location or check Project workspace in Settings.');
       }
       if (input.yolo && !backend) throw new RuntimeError(400, 'This profile has no available workspace.');
       const projects = backend?.projects;
@@ -1039,7 +1084,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   function setWorkspaceSettings(input: WorkspacePreferences) {
     // An SSH probe can take several seconds. Other chats can still submit messages or approve work.
     const write = changingLocations.then(async () => {
-      if (!locations) throw new RuntimeError(404, 'Developer workspace settings are unavailable.');
+      if (!locations) throw new RuntimeError(404, 'Project workspace settings are unavailable.');
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const previous = locations.settings();
       const saved = await locations.save(input);
@@ -1051,6 +1096,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return write;
   }
   try {
+    await migrateUnifiedProfile();
     if (locations) {
       unsubscribeLocations = locations.subscribe?.(notifyLocations);
       const preferences = locations.settings();

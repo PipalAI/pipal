@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { thinkingLevels, type Profile } from './contracts.ts';
 
-const keys = new Set(['id', 'name', 'model', 'provider', 'extensions', 'optional_extensions', 'delegates', 'max_turns', 'thinking_level']);
+const keys = new Set(['id', 'name', 'model', 'provider', 'extensions', 'optional_extensions', 'all_enabled_extensions', 'delegates', 'max_turns', 'thinking_level']);
 const profileId = /^[a-z][a-z0-9_-]{0,63}$/;
 
 function extensionNames(value: unknown = []): string[] {
@@ -27,8 +27,14 @@ function parseProfile(markdown: string, enabled: readonly string[]): Profile {
   if (!profileId.test(data.id)) throw new Error('invalid profile ID');
   const required = extensionNames(data.extensions);
   const optional = extensionNames(data.optional_extensions);
+  if (data.all_enabled_extensions !== undefined && typeof data.all_enabled_extensions !== 'boolean') {
+    throw new Error('all_enabled_extensions must be a boolean');
+  }
   if (new Set([...required, ...optional]).size !== required.length + optional.length) throw new Error('duplicate extension name');
   const extensions = [...required, ...optional.filter(name => enabled.includes(name))];
+  if (data.all_enabled_extensions && (required.length || optional.length)) {
+    throw new Error('all_enabled_extensions cannot be combined with extension lists');
+  }
   const delegates = data.delegates;
   if (delegates !== undefined && (!Array.isArray(delegates)
       || delegates.some(id => typeof id !== 'string' || !profileId.test(id))
@@ -39,6 +45,7 @@ function parseProfile(markdown: string, enabled: readonly string[]): Profile {
   if (data.thinking_level !== undefined && !thinkingLevels.includes(data.thinking_level)) throw new Error('invalid thinking_level');
   return {
     id: data.id, name: data.name, ...(data.model && { model: data.provider + '/' + data.model }), extensions, delegates,
+    ...(data.all_enabled_extensions !== undefined && { allEnabledExtensions: data.all_enabled_extensions }),
     instructions: match[2].trim(), maxTurns: data.max_turns, thinkingLevel: data.thinking_level
   };
 }

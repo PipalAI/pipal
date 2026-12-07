@@ -65,13 +65,13 @@ With `config.toml` at the Pipal root and `host/checklist.mjs` exporting the name
 
 ```toml
 [extensions]
-enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "example.checklist"]
+enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "example.checklist"]
 
 [extensions.modules]
 "example.checklist" = "../pipal-checklist-host/host/checklist.mjs"
 ```
 
-Add `example.checklist` to the chosen profile’s `extensions` list and restart Pipal. Both new and existing conversations using that profile receive the tool on their next message. A tools-only repository needs just this host setup. Host updates take effect on restart. To disable the tool, remove its profile grants and host configuration and restart. [Working tool module and profile setup](server.md#custom-tool-extensions)
+Restart Pipal. The bundled agent receives enabled tools automatically, including in existing chats on their next message. For custom profiles with explicit grants, add `example.checklist` to their `extensions` list. A tools-only repository needs just this host setup. Host updates take effect on restart. To disable the tool, remove its host enablement and any required custom-profile grants, then restart. [Working tool module and profile setup](server.md#custom-tool-extensions)
 
 ## Choose what to extend
 
@@ -173,11 +173,11 @@ Borders, panels and muted text derive from the palette. Use `--palette-accent` f
 
 ## Extend what the model can do
 
-For a specialist with its own instructions, copy a profile from `agents/`, give it a unique ID and name, and edit its Markdown body. Its YAML frontmatter selects the default model, tool extensions and permitted delegates. Omit both `provider` and `model` to use the host default in a new chat and inherit the parent’s model as a specialist. Set both fields to pin a provider and model, including `faux` and `faux-1` for Local echo. [Bundled Chat profile](../agents/chat.md)
+Pipal ships with one profile, `agents/chat.md`, whose `all_enabled_extensions: true` setting receives the host’s enabled tools. Edit its Markdown body to customize the agent. For an optional custom profile, copy it, give it a unique ID and name, and replace `all_enabled_extensions` with explicit `extensions` or `optional_extensions` if it should have narrower access. Its YAML frontmatter selects the default model, tool extensions and permitted delegates. Omit both `provider` and `model` to use the host default in a new chat and inherit the parent’s model as a specialist. Set both fields to pin a provider and model, including `faux` and `faux-1` for Local echo. [Bundled Pipal profile](../agents/chat.md)
 
-To let a profile delegate automatically, add the specialist's ID to the calling profile's frontmatter, for example `delegates: [reviewer]`. In the calling profile's Markdown body, describe which requests should go to that specialist and what context to pass. The model uses those instructions to decide when to call `delegate`. [Host settings and restart behavior](server.md#automatic-delegation)
+Delegation is optional and disabled in the bundled profile. To configure it, enable `pipal.delegate` on the host and add the specialist's ID to the calling profile's frontmatter, for example `delegates: [reviewer]`. In the calling profile's Markdown body, describe which requests should go to that specialist and what context to pass. The model uses those instructions to decide when to call `delegate`. [Host settings and restart behavior](server.md#automatic-delegation)
 
-For a capability that needs host access, start with the [clock module](../examples/tools/clock.mjs). It exports an extension name and a list of tools. Pi prompt `sections` can supply shared instructions to profiles selecting the module. The optional `namespace` describes its tools in Code Mode. Each tool describes its inputs with JSON Schema and implements `execute`. Register the module path in TOML, enable its name on the host, and grant it to the profile. Restart Pipal and start a chat with that profile. An existing chat picks up the grant on its next message. Host modules run with the service user’s OS privileges. [Step-by-step clock setup](server.md#custom-tool-extensions)
+For a capability that needs host access, start with the [clock module](../examples/tools/clock.mjs). It exports an extension name and a list of tools. Pi prompt `sections` can supply shared instructions to profiles selecting the module. The optional `namespace` describes its tools in Code Mode. Each tool describes its inputs with JSON Schema and implements `execute`. Register the module path in TOML and enable its name on the host. The bundled agent receives it automatically; custom profiles with explicit grants must also name it. Restart Pipal and start or continue a chat. An existing chat picks up the grant on its next message. Host modules run with the service user’s OS privileges. [Example module setup](server.md#custom-tool-extensions)
 
 You can combine these pieces into one user-facing feature. For example, a UI command could call `context.setDraft('Use the clock tool to tell me the current UTC time.')`. The user can edit and send that request. A tool-capable model running under a profile with the clock grant can then call the host tool. Installing the UI command alone grants no host capability.
 

@@ -24,8 +24,6 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 async function run(profile: string, calls: ReturnType<typeof fauxToolCall>[]) {
   const extensions = [await createProjectReadExtension(project, data)];
   const profiles = await loadProfiles(fileURLToPath(new URL('../../../agents/', import.meta.url)), extensions.map(e => e.name));
-  // A custom profile may still opt into the host's read-only tools.
-  profiles.find(item => item.id === 'developer')!.extensions.push(extensions[0].name);
   let offered: string[] = [];
   const runtime = await createRuntime({
     profiles, extensions, dataDir: data,
@@ -54,26 +52,26 @@ it('requires a dedicated project outside hidden directories and the home root', 
   }
 });
 
-it('lets Developer inspect project files and rejects legacy writes and shell calls', async () => {
+it('lets Pipal inspect project files and rejects legacy writes and shell calls', async () => {
   await writeFile(join(project, 'feature.txt'), 'original\n');
-  const { offered, results } = await run('developer', [
+  const { offered, results } = await run('chat', [
     fauxToolCall('read', { path: 'feature.txt' }),
     fauxToolCall('write', { path: 'feature.txt', content: 'changed\n' }),
     fauxToolCall('edit', { path: 'feature.txt', edits: [{ oldText: 'original', newText: 'changed' }] }),
     fauxToolCall('bash', { command: 'echo changed > feature.txt' }),
     fauxToolCall('powershell', { command: 'Set-Content feature.txt changed' })
   ]);
-  expect(offered).toEqual(['read', 'ls', 'find', 'grep', 'delegate']);
+  expect(offered).toEqual(['read', 'ls', 'find', 'grep']);
   expect(results.map(result => result.failed)).toEqual([false, true, true, true, true]);
   expect(results[0].text.trim()).toBe('original');
   expect(await readFile(join(project, 'feature.txt'), 'utf8')).toBe('original\n');
 });
 
-it('keeps the reviewer read-only and denies paths into private storage', async () => {
+it('keeps host project access read-only and denies paths into private storage', async () => {
   await writeFile(join(data, 'sentinel.txt'), 'private');
   await writeFile(join(project, '.gitignore'), 'node_modules\n');
   await writeFile(join(project, '.env'), 'private');
-  const { offered, results } = await run('reviewer', [
+  const { offered, results } = await run('chat', [
     fauxToolCall('ls', {}),
     fauxToolCall('read', { path: '.gitignore' }),
     fauxToolCall('read', { path: 'private-store/sentinel.txt' }),
@@ -91,7 +89,7 @@ it.skipIf(process.platform === 'win32')('rejects reads outside the project and t
   const target = join(root, 'outside.txt');
   await writeFile(target, 'outside');
   await symlink(root, join(project, 'link'));
-  const { results } = await run('developer', [
+  const { results } = await run('chat', [
     fauxToolCall('read', { path: 'link/outside.txt' }),
     fauxToolCall('read', { path: '../outside.txt' })
   ]);
@@ -108,7 +106,7 @@ it.skipIf(spawnSync('rg', ['--version']).status !== 0)('searches by glob and reg
   await mkdir(join(project, 'docs', 'nested'), { recursive: true });
   await writeFile(join(project, 'docs', 'nested', 'readme.md'), 'nested document');
   await link(join(data, 'sentinel.txt'), join(project, 'linked.txt'));
-  const { results } = await run('developer', [
+  const { results } = await run('chat', [
     fauxToolCall('find', { pattern: '*.txt' }),
     fauxToolCall('grep', { pattern: 'value [0-9]+', glob: '*.txt' }),
     fauxToolCall('find', { path: 'docs', pattern: 'nested/*.md' })

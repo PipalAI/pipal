@@ -53,14 +53,14 @@
   });
   let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
-  let specialistName = $derived(profile === 'chat' ? '' : (activeProfile?.name ?? profile));
+  let profileLabel = $derived((profiles.length > 1 || !activeProfile) && profile !== 'chat' ? (activeProfile?.name ?? profile) : '');
   let levels = $derived(activeModel?.reasoning ? activeModel.thinkingLevels : []);
   let thinkingOptions = $derived([
     { id: '', name: thinkingLabel(null) },
     ...levels.map(id => ({ id, name: thinkingLabel(id) }))
   ]);
   let thinkingName = $derived(thinkingLabel(thinkingLevel));
-  let runtimeLabel = $derived(['Runtime settings', modelName, specialistName && 'profile ' + specialistName,
+  let runtimeLabel = $derived(['Runtime settings', modelName, profileLabel && 'profile ' + profileLabel,
     destination || (project && 'project ' + project), levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
 
   export function open(field: 'model' | 'thinking' = 'model') {
@@ -101,13 +101,13 @@
 <button bind:this={trigger} class="runtime-chip" type="button" {disabled} popovertarget={panelId}
   aria-haspopup="dialog" aria-label={runtimeLabel} title={runtimeLabel}>
   <span class="model" class:secondary={hasWorkspace}>{modelName}</span>
-  {#if specialistName}
+  {#if profileLabel}
     <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
-    <span class="specialist" class:secondary={hasWorkspace}>{specialistName}</span>
+    <span class="detail" class:secondary={hasWorkspace}>{profileLabel}</span>
   {/if}
   {#if destination || project}
     <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
-    <span class="specialist" class:destination={!!destination} title={destination || project}>{destination || project}</span>
+    <span class="detail" class:destination={!!destination} title={destination || project}>{destination || project}</span>
   {/if}
   {#if yolo}<span class="yolo">YOLO</span>{/if}
   {#if levels.length}
@@ -126,7 +126,9 @@
     </div>
     <button type="button" aria-label="Close runtime settings" popovertarget={panelId} popovertargetaction="hide"><Icon name="close" /></button>
   </div>
-  {@render field('Profile', profile, profiles, onprofile)}
+  {#if profiles.length > 1 || !activeProfile}
+    {@render field('Profile', profile, profiles, onprofile)}
+  {/if}
   {#if locations.length && location}
     {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice), false, location === 'docker' ? panelId + '-docker' : undefined)}
   {/if}
@@ -177,7 +179,7 @@
     background:var(--tint); color:var(--pipal-accent);
   }
   .runtime-chip:has(+ .runtime-panel:popover-open) .chevron { transform:rotate(180deg); }
-  .model,.specialist { max-width:24ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model,.detail { max-width:24ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .destination { max-width:38ch; }
   .model { color:var(--pipal-foreground); font-weight:600; }
   .effort { border-inline-start:1px solid var(--line); padding-inline-start:7px; }

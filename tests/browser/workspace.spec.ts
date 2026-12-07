@@ -242,7 +242,7 @@ test('explains a stale approval and accepts a fresh decision when it asks again'
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     const approve = approval.getByRole('button', { name: 'Approve', exact: true });
     await expect(approval).toContainText('This request was made under a previous workspace configuration. Deny ends it. '
-      + 'Approve asks again under the current workspace, if this profile still has project access.');
+      + 'Approve asks again under the current workspace, if project access is still enabled.');
     await approve.click();
     await expect(approve).toBeDisabled();
     // Each decision names the park of the request on the card.
@@ -617,7 +617,7 @@ test('labels Docker and explains shell network access in Settings and Runtime', 
     await signIn(page, url, token);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
-    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const preferences = page.getByRole('region', { name: 'Project workspace' });
     const hint = 'Shell commands run without network access.';
     await expect(preferences.getByRole('checkbox', { name: 'Docker', exact: true })).toHaveAccessibleDescription(new RegExp(hint));
     await expect(preferences.getByText(hint, { exact: true })).toBeVisible();
@@ -640,7 +640,7 @@ test('keeps the Workspace tab available when an older server returns 404 and rec
     }), { times: 1 });
     await send(page, '/settings');
     await expect(page.getByRole('tab', { name: 'Account', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByText('Developer workspace', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Project workspace', { exact: true })).toHaveCount(0);
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const panel = page.getByRole('tabpanel', { name: 'Workspace' });
     await expect(panel.getByRole('alert')).toContainText('Update or restart the Pipal server');
@@ -659,7 +659,7 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await send(page, '/settings');
     const workspaceTab = page.getByRole('tab', { name: 'Workspace', exact: true });
     await workspaceTab.click();
-    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const preferences = page.getByRole('region', { name: 'Project workspace' });
     const local = preferences.getByLabel('This machine', { exact: true });
     const ssh = preferences.getByLabel('SSH machine', { exact: true });
     const save = preferences.getByRole('button', { name: 'Save changes' });
@@ -806,7 +806,7 @@ test('keeps SSH setup under Advanced and explicitly creates chats with the works
     await signIn(page, url, token);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
-    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const preferences = page.getByRole('region', { name: 'Project workspace' });
     await expect(preferences.getByRole('checkbox', { name: 'SSH machine', exact: true })).toHaveCount(0);
     await expect(preferences.getByRole('checkbox', { name: 'This machine' })).not.toBeChecked();
     await expect(preferences.getByLabel('Default for new chats')).toHaveCount(0);
@@ -837,7 +837,7 @@ test('retries an unavailable SSH workspace and retains the saved default after a
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: 'review workspace settings' }).click();
     await expect(page.getByRole('tab', { name: 'Workspace', exact: true })).toHaveAttribute('aria-selected', 'true');
-    const preferences = page.getByRole('region', { name: 'Developer workspace' });
+    const preferences = page.getByRole('region', { name: 'Project workspace' });
     await expect(preferences).toContainText('SSH connection timed out.');
     await preferences.getByRole('button', { name: 'Retry connection' }).click();
     await expect(preferences.getByRole('status')).toHaveText('Workspace settings saved.');

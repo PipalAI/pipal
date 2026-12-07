@@ -8,6 +8,7 @@ import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/c
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { codemodeExtensionName, mcpExtensionPrefix, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
 import type { McpServer } from './mcp-config.ts';
+import { clockExtension } from './clock.ts';
 
 const pathString = str({ pattern: '\\S' });
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
@@ -95,7 +96,8 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     }
   }
   const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
-    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, ...workspaceExtensions
+    'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
+    hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
   ];
   if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
   const entries = Object.entries(parsed.extensions?.modules ?? {});
@@ -103,7 +105,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
   const builtins = new Set([
     'pipal.workspace', 'pipal.delegate', 'pipal.system-diagnostics', codemodeExtensionName,
-    projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName,
+    projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName, clockExtension.name,
     ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
   ]);
   for (const name of modules.keys()) {
@@ -122,7 +124,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   const enabledExtensions = [...new Set(enabled.flatMap(name => {
     if (parsed.mcp && name.startsWith(mcpExtensionPrefix) && !enabledMcp.has(name)) return [];
     if (name === 'pipal.powershell') {
-      console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Developer workspace settings.');
+      console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
       return [];
     }
     return [name === 'pipal.project-shell' ? projectShellName : name];

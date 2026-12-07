@@ -2,13 +2,12 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { ExecutionError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createRuntime } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import type { Profile } from '@pipal/core/contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { manualClock } from '../../../tests/manual-clock.ts';
 import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
@@ -29,7 +28,13 @@ vi.mock('node:child_process', async importOriginal => {
 
 const projectShell = { image: 'test-image', volume: 'test-volume' };
 const enabledExtensions = ['pipal.delegate', 'pipal.coding', 'pipal.bash'];
-const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
+// Explicit custom profiles keep coverage for optional delegation and separate grants.
+function testProfiles(enabled: readonly string[]): Profile[] {
+  return [
+    { id: 'chat', name: 'Chat', instructions: '', extensions: [], delegates: ['developer'] },
+    { id: 'developer', name: 'Developer', instructions: '', extensions: enabled.filter(name => ['pipal.coding', 'pipal.bash', 'pipal.web-search', 'pipal.public-web'].includes(name)) }
+  ];
+}
 const engine = async (_program: string, [kind, ...args]: string[]) => {
   if (kind === 'inspect') {
     const create = docker.mock.calls.find(([, command]) => command[0] === 'create' && command[2] === args.at(-1))![1];
@@ -54,7 +59,7 @@ afterEach(async () => {
 });
 
 it('installs the enabled Docker tools behind the approval gate, which exempts read', async () => {
-  const profiles = await loadProfiles(profilesDir, enabledExtensions);
+  const profiles = testProfiles(enabledExtensions);
   const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } }, profiles);
   expect(project.workspaceApproval.locations.settings()).toMatchObject({ enabled: [], defaultLocation: null });
   expect(docker).not.toHaveBeenCalled();
@@ -118,7 +123,7 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
 
 it('searches and reads public documentation in an offline Docker chat without starting a container', async () => {
   const enabled = [...enabledExtensions, 'pipal.public-web'];
-  const profiles = await loadProfiles(profilesDir, enabled);
+  const profiles = testProfiles(enabled);
   const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: enabled, projectShell }, profiles);
   await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   const url = 'https://nodejs.org/api/fs.html';
@@ -192,7 +197,7 @@ it.each([
   const cause = await createProjectTools(projectShell).then(() => '', (error: Error) => error.message);
   expect(cause).toContain(stderr);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const profiles = await loadProfiles(profilesDir, enabledExtensions);
+  const profiles = testProfiles(enabledExtensions);
   const dataDir = join(root, '.data');
   await (await createRuntime({ dataDir })).close();
   const project = await loadWorkspaceLocations({ dataDir, enabledExtensions, projectShell }, profiles);
@@ -212,7 +217,7 @@ it.each([
 });
 
 it('keeps a request from before a restart without Docker visible and decidable', async () => {
-  const profiles = await loadProfiles(profilesDir, enabledExtensions);
+  const profiles = testProfiles(enabledExtensions);
   const options = {
     dataDir: join(root, '.data'),
     mockResponse: (ctx: { messages: { role: string }[] }) => ctx.messages.some(message => message.role === 'toolResult')
@@ -247,7 +252,7 @@ it('keeps a request from before a restart without Docker visible and decidable',
 });
 
 it('keeps pre-upgrade chats on their original Docker volume through a replacement and restart', async () => {
-  const profiles = await loadProfiles(profilesDir, enabledExtensions);
+  const profiles = testProfiles(enabledExtensions);
   const old = await createProjectTools(projectShell);
   const dataDir = join(root, 'store');
   let runtime = await createRuntime({ dataDir, profiles, extensions: [old.coding, old.shell],
@@ -272,7 +277,7 @@ it('rejects a profile with both project readers and leaves Docker alone without 
   const both = { id: 'custom', name: 'Custom', model: 'faux/faux-1', instructions: '', extensions: ['pipal.project-read', 'pipal.coding'] };
   await expect(loadWorkspaceLocations({ dataDir: root, enabledExtensions: [...enabledExtensions, 'pipal.project-read'], projectShell }, [both]))
     .rejects.toThrow('A profile must choose either the isolated project reader or the host project reader.');
-  const profiles = await loadProfiles(profilesDir, ['pipal.delegate']);
+  const profiles = testProfiles(['pipal.delegate']);
   const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: ['pipal.delegate'] }, profiles);
   expect(project).toMatchObject({ profiles, extensions: [] });
   await expect(project.workspaceApproval.locations.save({ revision: 0, enabled: ['local'], defaultLocation: 'local' }))
@@ -364,7 +369,7 @@ it.each([
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const answering = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
   const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } },
-    await loadProfiles(profilesDir, enabledExtensions));
+    testProfiles(enabledExtensions));
   await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async (_argv, options, ctx) => {
     options?.onOutput?.('working\n', ctx, { stream: 'stderr' });

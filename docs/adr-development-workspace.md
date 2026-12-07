@@ -18,4 +18,4 @@ Long builds also require a way for the assistant to stay involved. A developer w
 
 ## Acceptance
 
-From a Developer chat, obtain Discourse and its dependencies, migrate the development database and start the app on the development machine's loopback interface. Close that chat. From a new chat on the same project, verify a successful HTTP response from the setup page and a frontend asset. Stop the service, confirm it stops responding, then restart it and repeat the checks. Record the checkout, start and stop instructions, and the addresses the user can actually reach.
+From a chat, obtain Discourse and its dependencies, migrate the development database and start the app on the development machine's loopback interface. Close that chat. From a new chat on the same project, verify a successful HTTP response from the setup page and a frontend asset. Stop the service, confirm it stops responding, then restart it and repeat the checks. Record the checkout, start and stop instructions, and the addresses the user can actually reach.

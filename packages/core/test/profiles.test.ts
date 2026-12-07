@@ -48,6 +48,8 @@ it('rejects duplicate IDs and missing profiles', async () => {
 it.each(['extensions: true', 'extensions: null', 'extensions: [false]', 'extensions: [foo, foo]',
   'optional_extensions: null', 'optional_extensions: [true]', 'extensions: [foo]\noptional_extensions: [foo]',
   'delegates: editor', 'delegates: [editor, editor]', 'delegates: [42]', 'delegates: [invalid/id]',
+  'all_enabled_extensions: all', 'all_enabled_extensions: true\nextensions: [foo]',
+  'all_enabled_extensions: true\noptional_extensions: [foo]',
   'max_turns: 0', 'thinking_level: unknown', 'extra_field: false'])('rejects invalid fields %s', async field => {
   await writeFile(join(dir, 'bad.md'), markdown('test', field));
   await expect(loadProfiles(dir)).rejects.toThrow('Invalid profile bad.md');

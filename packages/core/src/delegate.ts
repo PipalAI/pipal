@@ -1,13 +1,13 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   AssistantEntry, SubmissionSettled, defineExtension, defineTool,
-  type ConversationId, type Tx
+  type ConversationId, type TaskId, type Tx
 } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import { messageLimit } from './contracts.ts';
 import { artifactRefs } from './web-artifacts.ts';
 
-type Authorize = (tx: Tx, parentId: ConversationId, profile: string) => Promise<void>;
+type Authorize = (tx: Tx, parentId: ConversationId, profile: string, taskId?: TaskId) => Promise<void>;
 type PrepareChild = (tx: Tx, parentId: ConversationId, childId: ConversationId, profile: string, task: string) => Promise<void>;
 
 export function createDelegateExtension(authorize: Authorize, prepareChild: PrepareChild) {
@@ -24,7 +24,7 @@ export function createDelegateExtension(authorize: Authorize, prepareChild: Prep
       replay: 'safe',
       async execute({ profile, task }, api, ctx) {
         // Pi starts a fresh invocation after a park or restart. Recheck the active profile each time.
-        await api.commit(tx => authorize(tx, api.conversationId, profile), ctx);
+        await api.commit(tx => authorize(tx, api.conversationId, profile, api.taskId), ctx);
         if (!task.trim() || task.length > messageLimit) throw new Error(`Supply a task of 1 to ${messageLimit} characters.`);
 
         const signal = await api.readSignal(SubmissionSettled, 'answered', ctx);

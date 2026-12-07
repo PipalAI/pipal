@@ -65,6 +65,7 @@
     }));
   });
   let visible = $derived(groups.flatMap(section => section.rows));
+  let hasProfiles = $derived(items.some(item => item.group === 'Profiles'));
   let active = $derived(visible.find(item => item.id === highlighted) ?? visible[0]);
   const optionId = (item: SwitcherItem) => id + '-option-' + encodeURIComponent(item.id);
 
@@ -98,9 +99,9 @@
   oncancel={event => { event.preventDefault(); if (!composing) dismiss(); }}>
   <div class="search">
     <Icon name="search"/>
-    <input type="text" role="combobox" aria-label="Search chats, profiles, actions and commands"
+    <input type="text" role="combobox" aria-label={hasProfiles ? 'Search chats, profiles, actions and commands' : 'Search chats, actions and commands'}
       aria-expanded="true" aria-autocomplete="list" aria-controls={id + '-list'}
-      aria-activedescendant={active ? optionId(active) : undefined} placeholder="Search chats, profiles, commands…"
+      aria-activedescendant={active ? optionId(active) : undefined} placeholder={hasProfiles ? 'Search chats, profiles, commands…' : 'Search chats and commands…'}
       autocomplete="off" autocapitalize="off" spellcheck="false" value={query}
       oninput={event => { query = event.currentTarget.value; highlighted = ''; list.scrollTop = 0; }}
       oncompositionstart={() => composing = true} oncompositionend={() => composing = false} onkeydown={keys}/>

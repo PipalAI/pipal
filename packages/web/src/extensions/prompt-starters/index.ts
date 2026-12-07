@@ -10,7 +10,7 @@ export default {
     label: 'Insert a prompt starter',
     available: context => context.canEditDraft && !context.conversationId,
     run(context) {
-      const [, prompt] = starters(context.profile)[0];
+      const [, prompt] = starters[0];
       insertStarter(context, prompt);
     }
   }]

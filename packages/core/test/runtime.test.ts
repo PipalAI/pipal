@@ -10,6 +10,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import type { UserMessage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -436,6 +437,132 @@ it('continues a saved chat after its profile is retired', async () => {
   expect((await reopened.configure(id, { profile: 'chat' })).profile).toBe('chat');
 });
 
+it('migrates retired bundled chats to the unified agent and keeps history, model and custom profiles', async () => {
+  const ids = ['developer', 'sysadmin', 'reviewer', 'editor', 'planner'];
+  const makeProfile = (id: string) => ({ id, name: id, model: 'faux/faux-1', instructions: `Old ${id}.`, extensions: [] });
+  let runtime = await open({ profiles: [...ids.map(makeProfile), makeProfile('custom')] });
+  const chats = await Promise.all([...ids, 'custom'].map(profile => runtime.create({ profile, title: profile })));
+  await runtime.submit(chats[0].id, 'Remember this.', 'original');
+  const original = await settled(runtime, chats[0].id);
+  await runtime.close();
+
+  const received: string[][] = [];
+  const notes = defineExtension({ name: 'mcp.notes', tools: [defineTool({
+    name: 'create_note', description: 'Create a note.', parameters: obj({}),
+    execute: async () => ({ output: [{ type: 'text', text: 'Created.' }] })
+  })] });
+  runtime = await open({ dataDir: roots[0], delegationEnabled: false, extensions: [notes], profiles: [
+    { id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: ['unavailable'], allEnabledExtensions: true },
+    makeProfile('reviewer'), makeProfile('custom')
+  ], mockResponse: ctx => {
+    received.push(getCurrentTools(ctx.messages).map(tool => tool.name));
+    return fauxAssistantMessage(getCurrentSystemPrompt(ctx.messages));
+  } });
+  expect(runtime.profiles.map(profile => profile.id)).toEqual(['chat', 'reviewer', 'custom']);
+  for (const chat of chats) {
+    expect(await runtime.get(chat.id)).toMatchObject({
+      profile: ['custom', 'reviewer'].includes(chat.profile) ? chat.profile : 'chat', model: chat.model, title: chat.title
+    });
+  }
+  expect((await runtime.get(chats[0].id)).messages).toEqual(original.messages);
+  await runtime.submit(chats[0].id, 'Continue.', 'continue');
+  expect((await settled(runtime, chats[0].id)).messages.at(-1)?.text).toContain('Do the task directly.');
+  expect(received).toEqual([['create_note']]);
+  await expect(runtime.create({ profile: 'developer' })).rejects.toMatchObject({ status: 400 });
+});
+
+it.each([true, false])('chooses the loaded workspace reader over the host reader: %s', async coding => {
+  const reader = (name: string, result: string) => defineExtension({ name, tools: [defineTool({
+    name: 'read', description: 'Read a project file.', parameters: obj({}),
+    execute: async () => ({ output: [{ type: 'text', text: result }] })
+  })] });
+  const runtime = await open({
+    profiles: [{ id: 'chat', name: 'Pipal', instructions: '', extensions: [], allEnabledExtensions: true }],
+    extensions: [reader('pipal.project-read', 'host'), ...(coding ? [reader('pipal.coding', 'workspace')] : [])],
+    mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult') ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('read', {}), { stopReason: 'toolUse' })
+  });
+  const chat = await runtime.create();
+  await runtime.submit(chat.id, 'Read the project.', 'read');
+  expect((await settled(runtime, chat.id)).messages.find(message => message.role === 'tool')?.text).toBe(coding ? 'workspace' : 'host');
+});
+
+it('keeps request times stable across turns and reopen without changing visible history or custom profiles', async () => {
+  const sent: UserMessage[][] = [];
+  const options: Partial<RuntimeOptions> = { profiles: [
+    { id: 'chat', name: 'Pipal', instructions: '', extensions: [], allEnabledExtensions: true },
+    { id: 'custom', name: 'Custom', instructions: '', extensions: [] }
+  ], mockResponse: ctx => {
+    sent.push(structuredClone(ctx.messages.filter(message => message.role === 'user')));
+    return fauxAssistantMessage('Done.');
+  } };
+  let runtime = await open(options);
+  const chat = await runtime.create();
+  await runtime.submit(chat.id, 'Latest news?', 'first');
+  await settled(runtime, chat.id);
+  await runtime.submit(chat.id, 'And now?', 'second');
+  const before = await settled(runtime, chat.id);
+  await runtime.close();
+
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect((await runtime.get(chat.id)).messages).toEqual(before.messages);
+  await runtime.submit(chat.id, 'After reopening?', 'third');
+  const after = await settled(runtime, chat.id);
+  expect(sent[1][0]).toEqual(sent[0][0]);
+  expect(sent[2].slice(0, 2)).toEqual(sent[1]);
+  const visible = after.messages.filter(message => message.role === 'user');
+  expect(visible.map(message => message.text)).toEqual(['Latest news?', 'And now?', 'After reopening?']);
+  for (let i = 0; i < visible.length; i++) {
+    const parts = sent[2][i].content;
+    expect(Array.isArray(parts) && parts[0]).toEqual({ type: 'text', text: expect.stringContaining(new Date(visible[i].timestamp!).toISOString()) });
+  }
+  const custom = await runtime.create({ profile: 'custom' });
+  await runtime.submit(custom.id, 'Custom input.', 'custom');
+  await settled(runtime, custom.id);
+  expect(sent.at(-1)?.at(-1)?.content).toBe('Custom input.');
+});
+
+it('keeps a migrated workspace approval pending until the user approves it', async () => {
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  let runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
+  const chat = await runtime.create({ profile: 'developer' });
+  await runtime.submit(chat.id, 'pwd', 'before-upgrade');
+  const request = await approval(runtime, chat.id);
+  await runtime.close();
+
+  runtime = await open({ dataDir: roots[0], extensions: [extension], workspaceApproval, delegationEnabled: false,
+    profiles: [{ id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: [], allEnabledExtensions: true }],
+    mockResponse: () => fauxAssistantMessage('Done.') });
+  expect((await runtime.get(chat.id)).profile).toBe('chat');
+  expect(await approval(runtime, chat.id)).toMatchObject({ taskId: request.taskId, park: request.park });
+  expect(calls).toEqual([]);
+  await runtime.approveWorkspace(chat.id, request.taskId, true, request.park);
+  expect((await settled(runtime, chat.id)).status).toBe('idle');
+  expect(calls).toEqual(['pwd']);
+});
+
+it('collects an existing specialist after migration without exposing delegation to the unified agent', async () => {
+  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  let runtime = await open({ extensions: [extension], profiles: [
+    { id: 'chat', name: 'Chat', instructions: '', extensions: [], delegates: ['developer'] }, developer
+  ], workspaceApproval, mockResponse: runScript });
+  const chat = await runtime.create();
+  await runtime.submit(chat.id, 'pwd', 'before-upgrade');
+  const child = await delegated(runtime, chat.id);
+  const request = await approval(runtime, child);
+  await runtime.close();
+
+  const received: string[][] = [];
+  runtime = await open({ dataDir: roots[0], extensions: [extension], workspaceApproval, delegationEnabled: false,
+    profiles: [{ id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: [], allEnabledExtensions: true }],
+    mockResponse: ctx => { received.push(getCurrentTools(ctx.messages).map(tool => tool.name)); return fauxAssistantMessage('Done.'); } });
+  await runtime.approveWorkspace(child, request.taskId, true, request.park);
+  expect((await settled(runtime, chat.id)).status).toBe('idle');
+  expect(calls).toEqual(['pwd']);
+  expect(received.length).toBeGreaterThan(0);
+  expect(received.every(names => !names.includes('delegate'))).toBe(true);
+});
+
 it('delivers the latest rename to a paused reader of an idle conversation', async () => {
   const runtime = await open();
   const { id } = await runtime.create({ title: 'Original' });
@@ -580,17 +707,20 @@ it('inherits profile effort at creation and allows an explicit provider default'
   expect((await runtime.configure(chosen.id, { profile: 'plain' })).thinkingLevel).toBe('off');
 });
 
-it('gives Developer a larger parent turn budget and applies explicit caps when setting a profile', async () => {
-  const profiles = [developer, reviewer, { ...developer, id: 'limited', maxTurns: 3 }];
-  let runtime = await open({ profiles });
-  const original = await runtime.create({ profile: 'developer' });
+it.each([false, true])('gives capable profiles a larger turn budget and respects explicit caps, unified: %s', async unified => {
+  const { extension, workspaceApproval } = workspaceTool();
+  const capable = unified ? { ...developer, id: 'unified', allEnabledExtensions: true } : developer;
+  const profiles = [capable, reviewer, { ...capable, id: 'limited', maxTurns: 3 }];
+  const options = { profiles, extensions: [extension], workspaceApproval };
+  let runtime = await open(options);
+  const original = await runtime.create({ profile: capable.id });
   const ordinary = await runtime.create({ profile: 'reviewer' });
   const limited = await runtime.create({ profile: 'limited' });
-  const reapplied = await runtime.create({ profile: 'developer' });
+  const reapplied = await runtime.create({ profile: capable.id });
   await runtime.close();
   const dataDir = roots[0];
-  runtime = await open({ dataDir, profiles, maxTurns: 7 });
-  await runtime.configure(reapplied.id, { profile: 'developer' });
+  runtime = await open({ ...options, dataDir, maxTurns: 7 });
+  await runtime.configure(reapplied.id, { profile: capable.id });
   await runtime.submit(original.id, 'Hello', 'existing');
   await settled(runtime, original.id);
   await runtime.close();

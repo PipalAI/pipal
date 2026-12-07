@@ -100,6 +100,8 @@ export interface Profile extends Omit<ProfileInfo, 'model'> {
   model?: string;
   instructions: string;
   extensions: string[];
+  /** Select every host-enabled capability, including installed integrations. */
+  allEnabledExtensions?: boolean;
   delegates?: string[];
   maxTurns?: number;
 }

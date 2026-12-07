@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxProvider, type FauxResponseFactory } from '@e
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { withHostedSearch } from './hosted-search.ts';
+import { withoutRequestTime } from './request-time.ts';
 import type { ModelInfo } from './contracts.ts';
 
 export class NoEligibleModels extends Error {}
@@ -19,7 +20,7 @@ function recent(timestamp: number | undefined, now: number, maxAgeMs: number) {
 
 const echo: FauxResponseFactory = (context) => {
   const user = context.messages.findLast(message => message.role === 'user');
-  return fauxAssistantMessage(`Local echo: ${contentText(user?.content ?? '')}`);
+  return fauxAssistantMessage(`Local echo: ${contentText(user ? withoutRequestTime(user) : '')}`);
 };
 
 function nativeEffort(model: Model<Api>, level: ModelThinkingLevel) {

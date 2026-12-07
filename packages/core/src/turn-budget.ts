@@ -1,23 +1,27 @@
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './view.ts';
+import type { Profile } from './contracts.ts';
+import { withRequestTimes } from './request-time.ts';
 
-export function createTurnBudget(harness: () => Harness) {
+export function createTurnContext(harness: () => Harness, profiles: ReadonlyMap<string, Profile>) {
   return defineExtension({
+    // Keep the persisted name so pre-upgrade generations and tool calls still recover.
     name: 'pipal.turn-budget',
     hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
-        const available = await harness().commit(async tx => {
+        const { available, requestTimes } = await harness().commit(async tx => {
+          const chat = await tx.doc(Chat, id);
           const { run } = await tx.doc(LiveDoc, id);
           const { maxTurns } = await tx.doc(AgentDoc, id);
-          if (!maxTurns || run?.taskId !== api.taskId) return;
           // Reserve a final answer while preserving one usable round for a one-round profile.
-          const remaining = Math.max(1, maxTurns - 1) - run.turns;
-          if (remaining <= 0) (await tx.doc(Chat, id)).closeoutRun = run.taskId;
-          return remaining;
+          const available = maxTurns && run?.taskId === api.taskId ? Math.max(1, maxTurns - 1) - run.turns : undefined;
+          if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
+          return { available, requestTimes: profiles.get(chat.profile)?.allEnabledExtensions };
         }, ctx);
-        if (available === undefined || available > 2) return;
+        if (requestTimes) messages = withRequestTimes(messages);
+        if (available === undefined || available > 2) return { messages };
         const final = available <= 0;
         const content = final
           ? 'Give your final answer now using the saved tool results. Deliver the requested work, link any published files, and identify unfinished work or verification.'

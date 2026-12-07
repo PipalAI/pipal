@@ -76,9 +76,9 @@ Open **Settings → Workspace** to choose the allowed locations and the default 
 
 ### Run projects on the Pipal host
 
-Sign in and enable **This machine**, then choose **Save changes**. Pipal starts Bash directly as its service account on Linux or macOS. The panel shows the actual user, host and projects directory. Approved commands, including package install scripts, have this account’s access to the chat database and saved model login. The bundled service writes local projects under `/var/lib/pipal/projects/`. With the default source checkout configuration the path is `data/projects/`. If the operator set an explicit `extensions.enabled` list, include `pipal.bash` and `pipal.coding` for Developer.
+Sign in and enable **This machine**, then choose **Save changes**. Pipal starts Bash directly as its service account on Linux or macOS. The panel shows the actual user, host and projects directory. Approved commands, including package install scripts, have this account’s access to the chat database and saved model login. The bundled service writes local projects under `/var/lib/pipal/projects/`. With the default source checkout configuration the path is `data/projects/`. If the operator set an explicit `extensions.enabled` list, include `pipal.bash` and `pipal.coding` for Pipal.
 
-Start a new Developer chat and select or name a project in **Runtime**. The first send creates the folder. Ask Developer to run `pwd` to see exactly where it is working. Docker is optional for native tools. To start containers, give the service account access to its own rootless Docker engine and install the Docker CLI. Detached containers, images and named volumes live on that engine. The packaged systemd unit needs its rootless socket exposed as described below. [Connect the Docker engine](#connect-the-docker-engine)
+Start a new chat and select or name a project in **Runtime**. The first send creates the folder. Ask Pipal to run `pwd` to see exactly where it is working. Docker is optional for native tools. To start containers, give the service account access to its own rootless Docker engine and install the Docker CLI. Detached containers, images and named volumes live on that engine. The packaged systemd unit needs its rootless socket exposed as described below. [Connect the Docker engine](#connect-the-docker-engine)
 
 ### Use a persistent development account
 
@@ -113,15 +113,15 @@ For projects that download dependencies or run services between tool calls, choo
    projects_root = "/home/pipal-dev/projects"
    ```
 
-4. Restart Pipal to load the SSH configuration and open **Settings → Workspace**. Enable **SSH machine** and save. If SSH is your only enabled location, a new Developer chat uses it automatically. With multiple locations enabled, you can choose SSH in **Runtime** before sending. Keep `pipal-scratch`, type a project name, or select an existing project. The first send opens the folder on the remote account. Ask for `pwd` and `docker info` to verify the destination and its engine. After a connection failure, restore connectivity and use **Retry connection** in Settings to reconnect existing chats to their original projects.
+4. Restart Pipal to load the SSH configuration and open **Settings → Workspace**. Enable **SSH machine** and save. If SSH is your only enabled location, a new chat uses it automatically. With multiple locations enabled, you can choose SSH in **Runtime** before sending. Keep `pipal-scratch`, type a project name, or select an existing project. The first send opens the folder on the remote account. Ask for `pwd` and `docker info` to verify the destination and its engine. After a connection failure, restore connectivity and use **Retry connection** in Settings to reconnect existing chats to their original projects.
 
 Pipal lists direct project directories under `projects_root`. A name can contain up to 64 letters, numbers, internal spaces, hyphens or underscores and must start with a letter or number. Existing `[extensions.development_workspace.projects]` entries still map their names to their original directories. With only those entries configured, Pipal creates user-named directories under `.pipal-projects` inside the first configured directory.
 
-When switching from a Docker volume, keep a backup of the volume. To carry work forward, copy the desired checkout, including uncommitted and untracked files, to a directory owned by the development account under `projects_root`. Select it in a new Developer chat and review the first workspace approval. Chat history stays in Pipal's store. The previous backend's workspace approvals are bound to that backend.
+When switching from a Docker volume, keep a backup of the volume. To carry work forward, copy the desired checkout, including uncommitted and untracked files, to a directory owned by the development account under `projects_root`. Select it in a new chat and review the first workspace approval. Chat history stays in Pipal's store. The previous backend's workspace approvals are bound to that backend.
 
 A foreground Bash call accepts a timeout from 1 to 3600 seconds. Use `docker compose up -d`, a detached container or a systemd user service for a server that should survive a command, a closed chat and a Pipal restart. A published container port such as `127.0.0.1:3000:3000` is reachable on the development machine. A browser on another device needs its own route or tunnel. Use the service's restart policy to control behavior after a machine reboot.
 
-A chat with development access can start one independent worker. The parent can inspect it, wait, continue its conversation, and stop its active assignment. The worker's transcript and pending approvals are available in the parent chat. A timed wait returns control to the parent while the worker continues. Stopping a parent response leaves the worker running. Each worker assignment defaults to 100 model turns and 20 minutes of runtime budget, with approved Bash operations on their own bounded clock. Set `runtime.worker_max_turns` and `runtime.worker_timeout_ms` to change these limits. The workspace allows up to `runtime.max_concurrent_runs` active workers in addition to its ordinary chat runs.
+Independent workers are optional. Enable `pipal.delegate` alongside the other extensions to let a chat with development access start one independent worker using the same Pipal profile. The parent can inspect it, wait, continue its conversation, and stop its active assignment. The worker's transcript and pending approvals are available in the parent chat. A timed wait returns control to the parent while the worker continues. Stopping a parent response leaves the worker running. Each worker assignment defaults to 100 model turns and 20 minutes of runtime budget, with approved Bash operations on their own bounded clock. Set `runtime.worker_max_turns` and `runtime.worker_timeout_ms` to change these limits. The workspace allows up to `runtime.max_concurrent_runs` active workers in addition to its ordinary chat runs.
 
 ### Connect the Docker engine
 
@@ -181,7 +181,7 @@ In `/etc/pipal/config.toml`, keep the extensions already enabled and add `pipal.
 
 ```toml
 [extensions]
-enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
 
 [extensions.project_shell]
 image = "node:22-bookworm"
@@ -190,10 +190,10 @@ allow_git_clone = true
 ```
 
 1. After changing TOML, restart Pipal and open **Settings → Workspace**. Enable **Docker** if needed. Its probe checks the configured engine, image and volume.
-2. Open a new Developer chat, select **Docker** in Runtime, and ask it to run `pwd`. Approve the command. The result should be `/workspace`.
+2. Open a new chat, select **Docker** in Runtime, and ask it to run `pwd`. Approve the command. The result should be `/workspace`.
 3. If the probe fails, check the error in Settings and the service journal. Restore the engine, image or volume, then retry in Settings. If the packaged unit’s socket bind mount points to an obsolete socket after Docker restarts, restart the Pipal service to refresh that mount.
 
-When you want a repository, ask Developer to clone the repository URL into a folder you name. With `allow_git_clone = true`, Developer calls `git_clone` and the default approval card shows the URL and destination. Supply an HTTP(S) URL that the engine can reach without credentials. The tool returns `/workspace/<folder>` on success. Each checkout needs a new folder name. Only the Git fetch container gets network access and it mounts just a fresh staging directory. Bash and file tools remain offline. This requires Git in the image and Docker CLI and Engine 26 or newer for volume subpaths. [Docker volume subpaths](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
+When you want a repository, ask Pipal to clone the repository URL into a folder you name. With `allow_git_clone = true`, Pipal calls `git_clone` and the default approval card shows the URL and destination. Supply an HTTP(S) URL that the engine can reach without credentials. The tool returns `/workspace/<folder>` on success. Each checkout needs a new folder name. Only the Git fetch container gets network access and it mounts just a fresh staging directory. Bash and file tools remain offline. This requires Git in the image and Docker CLI and Engine 26 or newer for volume subpaths. [Docker volume subpaths](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
 
 ## Update and back up
 

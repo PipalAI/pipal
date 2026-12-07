@@ -284,11 +284,11 @@
     if (!busy) {
       for (const row of rows) {
         items.push({ id: 'chat:' + row.id, group: 'Chats', label: row.title,
-          detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt), row.profile].filter(Boolean).join(' · '),
+          detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt), profiles.length > 1 ? profileName(row.profile) : ''].filter(Boolean).join(' · '),
           run: () => choose(row) });
       }
     }
-    if (!controlsDisabled) {
+    if (!controlsDisabled && (profiles.length > 1 || (selected && !activeProfile))) {
       for (const item of profiles) {
         items.push({ id: 'profile:' + item.id, group: 'Profiles', label: item.name,
           detail: item.id === profile ? 'Current profile' : 'Switch profile', keywords: 'agent ' + item.id,
@@ -553,11 +553,11 @@
     return saved.location ?? (managedWorkspaces && saved.project ? 'ssh' : undefined);
   }
   function selectDraftProfile(id: string, saved?: DraftSettings) {
-    const available = profiles.find(item => item.id === id);
+    const available = profiles.find(item => item.id === id) ?? (profiles.length === 1 ? profiles[0] : undefined);
     const model = available?.model ?? '';
     const settings: DraftSettings = saved ?? { profile: id, model, thinkingLevel: compatibleLevel(model, available?.thinkingLevel) };
     const location = restoredLocation(settings) ?? draftLocation(available);
-    draftSettings = { ...settings, location, project: settings.project ?? preferredProject(available, location) };
+    draftSettings = { ...settings, profile: available?.id ?? id, location, project: settings.project ?? preferredProject(available, location) };
   }
   function changeLocation(location: WorkspaceChoice) {
     if (selected || location === workspaceChoice) return;
@@ -627,12 +627,13 @@
       const followDefault = !drafts.has('') && (applyDefault || (previous === draftLocation(activeProfile) && !unavailableReason));
       profiles = list;
       if (selected) return; // Pinned chats receive workspace changes on their existing stream.
-
-      const location = followDefault ? draftLocation(activeProfile) : previous;
+      const available = list.length === 1 ? list[0] : activeProfile;
+      const profile = available?.id ?? draftSettings.profile;
+      const location = followDefault ? draftLocation(available) : previous;
       const sameLocation = location === previous;
-      const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(activeProfile, location);
-      if (location !== previous || project !== draftSettings.project) {
-        draftSettings = { ...draftSettings, location, project,
+      const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(available, location);
+      if (profile !== draftSettings.profile || location !== previous || project !== draftSettings.project) {
+        draftSettings = { ...draftSettings, profile, location, project,
           yolo: sameLocation || draftSettings.yolo === false ? draftSettings.yolo : undefined };
         if (drafts.has('')) updateDraft(draft);
       }

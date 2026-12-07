@@ -21,13 +21,13 @@ Both approaches can download dependencies, reuse the same checkout from a later 
 
 ## When to choose each
 
-For a personal installation used for trusted projects, I would enable local execution, keep the usual command approvals, and use `pipal-scratch` or a named folder across chats. The important judgment is whether the owner trusts the code they ask Developer to run. Approving a package install can also run scripts supplied by that package with the Pipal user’s permissions.
+For a personal installation used for trusted projects, I would enable local execution, keep the usual command approvals, and use `pipal-scratch` or a named folder across chats. The important judgment is whether the owner trusts the code they ask Pipal to run. Approving a package install can also run scripts supplied by that package with the Pipal user’s permissions.
 
 I would choose SSH for an unfamiliar build that should have no access to the chat store, or for a workload large enough to compete with the other services on the Pipal machine. The separation of accounts was the reason for Pipal’s original SSH design. Persistent projects, workers and long-running services are useful in either setup.
 
 ## Choosing a workspace
 
-**Choose once in Settings.** The signed-in owner enables the locations Developer may use. Saving applies the default immediately to new Developer chats. Pipal keeps the preference on the server across browsers, devices and restarts. The owner can return to Settings at any time.
+**Choose once in Settings.** The signed-in owner enables the locations Pipal may use. Saving applies the default immediately to new chats. Pipal keeps the preference on the server across browsers, devices and restarts. The owner can return to Settings at any time.
 
 ### Settings → Workspace
 

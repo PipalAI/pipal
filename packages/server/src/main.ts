@@ -14,6 +14,7 @@ import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
+import { clockExtension } from './clock.ts';
 import { codemodeExtensionName, mcpToolPrefix, projectReadExtensionName } from './extension-names.ts';
 import { publicWebExtension } from './public-web.ts';
 import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
@@ -52,6 +53,7 @@ async function start() {
       const extensions = modules.filter(mod => mod.tools?.length || mod.sections?.length).map(({ fetch, ...extension }) => extension);
       if (config.enabledExtensions.includes(systemDiagnosticsExtension.name)) extensions.push(systemDiagnosticsExtension);
       if (config.enabledExtensions.includes(webArtifactsExtension.name)) extensions.push(webArtifactsExtension);
+      if (config.enabledExtensions.includes(clockExtension.name)) extensions.push(clockExtension);
       if (config.enabledExtensions.includes(publicWebExtension.name)) extensions.push(publicWebExtension);
       if (config.codingRoot && config.enabledExtensions.includes(projectReadExtensionName)) {
         const { createProjectReadExtension } = await import('./coding.ts');

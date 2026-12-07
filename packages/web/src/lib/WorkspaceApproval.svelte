@@ -49,7 +49,7 @@
     <p class="warning">This request contains hidden or direction-changing characters, shown as \u escapes. Review it carefully before approving.</p>
   {/if}
   {#if approval.stale}
-    <p class="note">This request was made under a previous workspace configuration. Deny ends it. Approve asks again under the current workspace, if this profile still has project access.</p>
+    <p class="note">This request was made under a previous workspace configuration. Deny ends it. Approve asks again under the current workspace, if project access is still enabled.</p>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The tool arguments must be keyboard-scrollable.) -->
   <pre bind:this={box} tabindex="0" onscroll={measure}>{text}</pre>

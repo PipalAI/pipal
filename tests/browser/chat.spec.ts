@@ -2,7 +2,7 @@ import { test as base, expect, type APIRequestContext, type Locator, type Page }
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer, type AddressInfo } from 'node:net';
@@ -10,17 +10,32 @@ import pipal from '../../package.json' with { type: 'json' };
 
 type Harness = { origin: string; url: string; token: string };
 
-const test = base.extend<{ apiKeyModel: string; harness: Harness }>({
+const test = base.extend<{ apiKeyModel: string; bundledProfiles: boolean; harness: Harness }>({
   apiKeyModel: ['', {option:true}],
-  harness: async ({apiKeyModel}, use) => {
+  bundledProfiles: [false, {option:true}],
+  harness: async ({apiKeyModel,bundledProfiles}, use) => {
     const basePath = (await readFile('packages/web/build/pipal-base-path.txt', 'utf8')).trim().slice(0, -1);
     const temp = await mkdtemp(join(tmpdir(),'pipal-browser-'));
+    const profiles = bundledProfiles ? resolve('agents') : join(temp, 'profiles');
+    if (!bundledProfiles) {
+      // Keep custom-profile controls and old specialist transcripts covered independently of the bundled agent.
+      await mkdir(profiles);
+      await Promise.all([
+        ['chat', 'Chat', ['pipal.web-artifacts', 'pipal.web-search'], ['sysadmin', 'developer', 'reviewer']],
+        ['developer', 'Developer', ['pipal.coding', 'pipal.bash', 'pipal.web-artifacts'], ['reviewer']],
+        ['reviewer', 'Code reviewer', ['pipal.project-read'], []],
+        ['sysadmin', 'Sysadmin', ['pipal.system-diagnostics'], []]
+      ].map(([id, name, extensions, delegates]) => writeFile(join(profiles, id + '.md'),
+        '---\nid: ' + id + '\nname: ' + name + '\noptional_extensions: ' + JSON.stringify(extensions)
+        + '\ndelegates: ' + JSON.stringify(delegates) + '\n---\nAnswer the user.\n')));
+    }
     const probe = createServer();
     probe.listen(0,'127.0.0.1'); await once(probe,'listening');
     const port = (probe.address() as AddressInfo).port;
     await new Promise<void>(resolve => probe.close(() => resolve()));
     const config = join(temp,'config.toml');
-    await writeFile(config, '[server]\nport = '+port+'\n[profiles]\ndir = '+JSON.stringify(resolve('agents'))
+    await writeFile(config, '[server]\nport = '+port+'\n[profiles]\ndir = '+JSON.stringify(profiles)
+      + (bundledProfiles ? '' : '\n[extensions]\nenabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]')
       + (apiKeyModel ? '\n[runtime]\nopenai_model = '+JSON.stringify(apiKeyModel) : ''));
     const child = spawn(process.execPath,['packages/server/src/main.ts'],{
       env: {...process.env,PIPAL_CONFIG:config,OPENAI_API_KEY:'offline-browser-fixture'}, stdio:['ignore','ignore','pipe']
@@ -78,6 +93,54 @@ function streamSnapshot(page: Page, snapshot: ConversationSnapshot) {
     body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
   }));
 }
+
+test.describe('bundled Pipal agent', () => {
+  test.use({bundledProfiles:true});
+
+  test('lets a saved chat with a removed custom profile switch to Pipal', async ({page,harness}) => {
+    const [chat] = await seedChats(page.request, harness, ['Orphaned custom chat']);
+    const snapshot = {...chat, profile:'removed-custom'};
+    await page.route('**/api/v1/conversations/' + chat.id, route => route.request().method() === 'GET'
+      ? route.fulfill({json:snapshot}) : route.fallback());
+    await streamSnapshot(page, snapshot);
+    await page.goto(harness.url + '/chats/' + chat.id);
+    await page.getByRole('button', {name:/^Runtime settings/}).click();
+    const select = page.getByRole('dialog', {name:'Runtime settings'}).getByRole('combobox', {name:'Profile', exact:true});
+    await expect(select).toHaveValue('removed-custom');
+    await page.unroute('**/api/v1/conversations/' + chat.id);
+    await page.unroute('**/conversations/' + chat.id + '/events?delta=1');
+    const patch = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/conversations/' + chat.id));
+    await select.selectOption('chat');
+    expect((await patch).postDataJSON()).toMatchObject({profile:'chat'});
+    await expect(select).toHaveCount(0);
+  });
+
+  test('restores a draft saved with a retired profile and sends it through Pipal', async ({page,harness}) => {
+    await openWorkspace(page, harness);
+    const message = page.getByRole('textbox', {name:'Message', exact:true});
+    await message.fill('Keep the unsent review.');
+    await page.evaluate(() => {
+      const key = Object.keys(sessionStorage).find(key => key.startsWith('pipal.draft:'))!;
+      const draft = JSON.parse(sessionStorage.getItem(key)!);
+      draft.settings.profile = 'reviewer';
+      sessionStorage.setItem(key, JSON.stringify(draft));
+    });
+    await page.reload();
+    await expect(message).toHaveValue('Keep the unsent review.');
+    await expect(page.getByRole('radiogroup', {name:'New chat profile'})).toHaveCount(0);
+    await page.keyboard.press('Control+k');
+    await expect(page.getByRole('dialog', {name:'Quick switcher'}).getByRole('group', {name:'Profiles', exact:true})).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    const creation = page.waitForRequest(request => request.method() === 'POST'
+      && request.url() === harness.url + '/api/v1/conversations');
+    await page.getByRole('button', {name:'Send', exact:true}).click();
+    expect((await creation).postDataJSON()).toMatchObject({profile:'chat'});
+    await expect(page.locator('.markdown')).toHaveText('Local echo: Keep the unsent review.');
+    await page.reload();
+    await expect(page.locator('article.user')).toContainText('Keep the unsent review.');
+    await expect(message).toHaveValue('');
+  });
+});
 
 test('keeps the new-chat composer above the keyboard as a draft grows', async ({page,harness,isMobile}) => {
   const defaultViewport = page.viewportSize()!;

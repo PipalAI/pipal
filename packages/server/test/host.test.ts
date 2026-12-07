@@ -5,16 +5,20 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { createRuntime, type PipalRuntime } from '@pipal/core';
 import { loadProfiles } from '@pipal/core/profiles';
+import { withoutRequestTime } from '../../core/src/request-time.ts';
 import { loadAccessToken } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { loadExtensionModules } from '../src/extensions.ts';
 import { systemDiagnosticsExtension } from '../src/system-diagnostics.ts';
+import { clockExtension } from '../src/clock.ts';
+import { publicWebExtension } from '../src/public-web.ts';
 
+const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pipal-host-')); });
 afterEach(async () => {
@@ -22,12 +26,19 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+async function finished(runtime: PipalRuntime, id: string) {
+  for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
+    if (state.status !== 'running') return state;
+  }
+  throw new Error('Chat run did not finish.');
+}
+
 it('loads TOML relative to its directory and fails on unsafe or unknown settings', async () => {
   const path = join(root, 'settings.toml');
   await writeFile(path, '[server]\nport = 4321\n[storage]\ndata_dir = "./store"\n[runtime]\ndeepseek_model = "deepseek-flash"');
   expect(await loadConfig(path)).toMatchObject({
     host: '127.0.0.1', origin: 'http://127.0.0.1:4321', dataDir: join(root, 'store'), profilesDir: join(root, 'agents'),
-    deepseekModel: 'deepseek-flash', delegationEnabled: true
+    deepseekModel: 'deepseek-flash', delegationEnabled: false
   });
   for (const source of ['[server]\nhost="0.0.0.0"', '[server]\norigin="http://remote.example"',
     '[server]\norigin="https://user:secret@remote.example"', '[runtime]\nmax_truns=2',
@@ -57,25 +68,32 @@ it('trims config paths and names, rejects duplicate names and reports nested unk
   await expect(loadConfig(path)).rejects.toThrow(/extensions\.project_shell\.extra/);
 });
 
-it('grants diagnostics only to Sysadmin by default and respects an explicit host allowlist', async () => {
+it.each([systemDiagnosticsExtension, publicWebExtension])('offers $name tools only when enabled', async extension => {
   const path = join(root, 'settings.toml');
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
-  for (const [source, expected] of [
-    ['', ['sysadmin']],
-    ['[extensions]\nenabled=["pipal.delegate"]', []],
-    ['[extensions]\nenabled=["pipal.system-diagnostics"]', ['sysadmin']]
-  ] as const) {
-    await writeFile(path, source);
+  for (const enabled of [false, true]) {
+    await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(enabled ? [extension.name] : []));
     const config = await loadConfig(path);
     const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
-    expect(profiles.filter(p => p.extensions.includes('pipal.system-diagnostics')).map(p => p.id)).toEqual(expected);
-    expect(profiles.some(profile => profile.extensions.includes('codemode'))).toBe(false);
+    expect(config.extensionModules).toEqual([]);
+    expect(config.hostedSearchEnabled).toBe(false);
+    let offered: string[] = [];
+    const runtime = await createRuntime({
+      ...config, profiles, extensions: enabled ? [extension] : [], mockResponse: ctx => {
+        offered = getCurrentTools(ctx.messages).map(tool => tool.name);
+        return fauxAssistantMessage('Done.');
+      }
+    });
+    try {
+      const { id } = await runtime.create();
+      await runtime.submit(id, 'Check available tools.', 'tools');
+      await finished(runtime, id);
+      expect(offered).toEqual(enabled ? extension.tools!.map(tool => tool.name) : []);
+    } finally { await runtime.close(); }
   }
 });
 
-it('adds Code Mode to saved Sysadmin chats while enabled and removes it when disabled', async () => {
+it('adds Code Mode to saved chats while enabled and removes it when disabled', async () => {
   const path = join(root, 'settings.toml');
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
   const sandbox = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
   const codemode = createCodemodeExtension({ sandbox, models: false });
   const offered = new Map<string, string[]>();
@@ -85,12 +103,11 @@ it('adds Code Mode to saved Sysadmin chats while enabled and removes it when dis
     const config = await loadConfig(path);
     expect(config.extensionModules).toEqual([]);
     const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
-    expect(profiles.filter(profile => profile.extensions.includes('codemode')).map(profile => profile.id))
-      .toEqual(enabled ? ['sysadmin'] : []);
     return createRuntime({
       ...config, profiles, extensions: enabled ? [systemDiagnosticsExtension, codemode] : [systemDiagnosticsExtension],
       mockResponse: ctx => {
-        const user = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
+        const message = ctx.messages.findLast(message => message.role === 'user');
+        const user = contentText(message ? withoutRequestTime(message) : '');
         const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
         offered.set(user, tools);
         const result = ctx.messages.at(-1);
@@ -107,14 +124,11 @@ it('adds Code Mode to saved Sysadmin chats while enabled and removes it when dis
   };
   const submit = async (runtime: PipalRuntime, id: string, prompt: string) => {
     await runtime.submit(id, prompt, prompt);
-    for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
-      if (state.status !== 'running') return state;
-    }
-    throw new Error('Chat run did not finish.');
+    return finished(runtime, id);
   };
   let runtime = await start(false);
   try {
-    const { id } = await runtime.create({ profile: 'sysadmin' });
+    const { id } = await runtime.create({ profile: 'chat' });
     await submit(runtime, id, 'before opt-in');
     expect(offered.get('before opt-in')).toContain('system_overview');
     expect(offered.get('before opt-in')).not.toContain('codemode');
@@ -138,124 +152,53 @@ it('adds Code Mode to saved Sysadmin chats while enabled and removes it when dis
   }
 });
 
-it('makes host diagnostics available through delegation in new and saved Chat conversations', async () => {
-  const dataDir = join(root, 'data');
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
-  const extensions = [systemDiagnosticsExtension];
-  const profiles = await loadProfiles(profilesDir, [systemDiagnosticsExtension.name]);
-  const [chat, ...specialists] = profiles;
-  expect(chat.delegates).toEqual(['sysadmin', 'developer', 'reviewer']);
-  const question = "how's my system looking now?";
-  const task = 'Measure the current Pipal host CPU, memory, and disk.';
-
-  async function finished(runtime: PipalRuntime, id: string) {
-    for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
-      if (state.status !== 'running') return state;
-    }
-    throw new Error('Chat run did not finish.');
-  }
-
-  const legacy = await createRuntime({ dataDir, extensions, profiles: [
-    { ...chat, delegates: undefined, instructions: 'For host measurements, direct the user to Sysadmin.' }, ...specialists
-  ] });
-  let savedId: string;
-  try {
-    ({ id: savedId } = await legacy.create({ title: 'Saved chat', thinkingLevel: 'off' }));
-    await legacy.submit(savedId, 'Earlier message.', 'earlier');
-    await finished(legacy, savedId);
-  } finally { await legacy.close(); }
-
-  const runtime = await createRuntime({ dataDir, profiles, extensions, mockResponse: ctx => {
-    const user = ctx.messages.findLast(message => message.role === 'user');
-    const result = ctx.messages.findLast(message => message.role === 'toolResult');
+it('offers the clock, web fallback and enabled app tools together without specialist routing', async () => {
+  const save = vi.fn(async () => ({ output: [{ type: 'text' as const, text: 'Saved note 42.' }] }));
+  const notes = { name: 'mcp.notes', tools: [{ name: 'save_note', description: 'Save a note.', parameters: { type: 'object', properties: {} }, execute: save }] };
+  const extensions = [clockExtension, publicWebExtension, notes];
+  const profiles = await loadProfiles(profilesDir, extensions.map(ext => ext.name));
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Title: Hacker News\nContent: A recent story', { headers: { 'content-type': 'text/plain' } }));
+  const calls = [fauxToolCall('current_time', {}), fauxToolCall('read_url', { url: 'https://news.ycombinator.com/newest' }), fauxToolCall('save_note', {})];
+  const runtime = await createRuntime({ dataDir: join(root, 'data'), profiles, extensions, mockResponse: ctx => {
     const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
-    if (contentText(user?.content ?? '') === task) {
-      expect(tools).toContain('system_overview');
-      expect(tools).not.toContain('delegate');
-      if (!result) return fauxAssistantMessage(fauxToolCall('system_overview', {}), { stopReason: 'toolUse' });
-      expect(result.isError).toBe(false);
-      const host = JSON.parse(contentText(result.content));
-      return fauxAssistantMessage(`The host has ${host.logicalCpus} logical CPUs and ${host.memory.totalMiB} MiB of RAM.`);
-    }
-    expect(tools).toEqual(['delegate']);
-    expect(getCurrentSystemPrompt(ctx.messages)).toContain(chat.instructions);
-    if (!result) return fauxAssistantMessage(fauxToolCall('delegate', { profile: 'sysadmin', task }), { stopReason: 'toolUse' });
-    expect(result.isError).toBe(false);
-    return fauxAssistantMessage(contentText(result.content));
+    expect(tools).toEqual(expect.arrayContaining(['current_time', 'read_url', 'search_public_web', 'save_note']));
+    expect(tools).not.toContain('delegate');
+    const call = calls[ctx.messages.filter(message => message.role === 'toolResult').length];
+    return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Saved.');
   } });
   try {
-    const fresh = await runtime.create();
-    for (const id of [fresh.id, savedId]) {
-      const receipt = await runtime.submit(id, question, 'health');
-      const view = await finished(runtime, id);
-      const result = view.messages.find(message => message.role === 'tool');
-      expect(view.profile).toBe('chat');
-      expect(result).toMatchObject({ name: 'delegate', failed: false, delegation: { profile: 'sysadmin' } });
-      expect(view.messages.at(-1)?.text).toMatch(/^The host has \d+ logical CPUs and \d+ MiB of RAM\.$/);
-      const child = await runtime.get(result!.delegation!.conversationId);
-      expect(child.messages.find(message => message.role === 'tool')?.name).toBe('system_overview');
-      expect(await runtime.submit(id, question, 'health')).toEqual(receipt);
-    }
-    const saved = await runtime.get(savedId);
-    expect(saved).toMatchObject({ title: 'Saved chat', model: 'faux/faux-1', thinkingLevel: 'off' });
-    expect(saved.messages.map(message => message.text)).toContain('Local echo: Earlier message.');
-    expect((await runtime.list()).map(item => item.id)).toEqual([fresh.id, savedId]);
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Read the latest HN stories and save a note.', 'research-note');
+    const view = await finished(runtime, id);
+    const results = view.messages.filter(message => message.role === 'tool');
+    expect(results.map(result => [result.name, result.failed])).toEqual([['current_time', false], ['read_url', false], ['save_note', false]]);
+    expect(Date.parse(results[0].text)).not.toBeNaN();
+    expect(save).toHaveBeenCalledOnce();
   } finally { await runtime.close(); }
 });
 
-it('grants the optional workspace to both coding profiles and keeps review delegation available without it', async () => {
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
-  for (const enabled of [[], ['pipal.workspace']]) {
-    const profiles = await loadProfiles(profilesDir, enabled);
-    expect(profiles.filter(p => p.extensions.includes('pipal.workspace')).map(p => p.id))
-      .toEqual(enabled.length ? ['developer', 'reviewer'] : []);
-    expect(profiles.find(p => p.id === 'developer')?.delegates).toEqual(['reviewer']);
-  }
-});
-
-it('grants hosted web search to Chat and Developer only when enabled', async () => {
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
-  for (const enabled of [[], ['pipal.web-search']]) {
-    const profiles = await loadProfiles(profilesDir, enabled);
-    expect(profiles.filter(p => p.extensions.includes('pipal.web-search')).map(p => p.id))
-      .toEqual(enabled.length ? ['chat', 'developer'] : []);
-  }
-});
-
-it('enables the built-in public web tools for Developer independently of hosted search', async () => {
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
+it.each([false, true])('enables hosted search only when configured (%s)', async enabled => {
   const path = join(root, 'settings.toml');
-  await writeFile(path, '[extensions]\nenabled=["pipal.public-web"]');
-  const config = await loadConfig(path);
-  expect(config.hostedSearchEnabled).toBe(false);
-  expect(config.extensionModules).toEqual([]);
-  const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
-  expect(profiles.filter(p => p.extensions.includes('pipal.public-web')).map(p => p.id)).toEqual(['developer']);
+  await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(enabled ? ['pipal.web-search'] : []));
+  expect((await loadConfig(path)).hostedSearchEnabled).toBe(enabled);
 });
 
 it('makes the project tools available for Settings and grants web artifacts locally and remotely', async () => {
   const path = join(root, 'settings.toml');
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
   await writeFile(path, '[extensions]\ncoding_root="./project"');
   const config = await loadConfig(path);
-  const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
   expect(config.codingRoot).toBe(join(root, 'project'));
   expect(config.extensionModules).toEqual([]);
-  expect(profiles.map(({ id, extensions }) => [id, extensions])).toEqual([
-    ['chat', ['pipal.web-artifacts']],
-    ['developer', ['pipal.web-artifacts', 'pipal.coding', 'pipal.bash']],
-    ['reviewer', []],
-    ['sysadmin', ['pipal.system-diagnostics']]
-  ]);
+  const defaults = ['pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
+  expect(config.enabledExtensions).toEqual(defaults);
   await writeFile(path, '[server]\norigin="https://pipal.example.test"');
-  expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.delegate', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.coding', 'pipal.bash']);
+  expect((await loadConfig(path)).enabledExtensions).toEqual(defaults);
   await writeFile(path, '[extensions]\nenabled=["pipal.system-diagnostics"]');
   expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.system-diagnostics']);
 });
 
 it('honors the project tool allowlist and preserves the previous Docker opt-in', async () => {
   const path = join(root, 'settings.toml');
-  const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const load = async (source: string) => {
     warn.mockClear();
@@ -267,7 +210,7 @@ it('honors the project tool allowlist and preserves the previous Docker opt-in',
   expect((await load('[extensions]\ncoding_root="./project"\nenabled=["pipal.coding","pipal.bash","pipal.powershell","pipal.project-read"]')).enabledExtensions)
     .toEqual(['pipal.coding', 'pipal.bash', 'pipal.project-read']);
   expect(warn.mock.calls).toEqual([
-    ['Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Developer workspace settings.']
+    ['Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.']
   ]);
   expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual(['pipal.bash']);
   // The Docker settings alone grant nothing. Say so instead of starting without the tools in silence.
@@ -280,8 +223,6 @@ it('honors the project tool allowlist and preserves the previous Docker opt-in',
   const config = await load('[extensions]\nenabled=["pipal.coding","pipal.bash"]' + project);
   expect(warn).not.toHaveBeenCalled();
   expect(config.projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
-  const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
-  expect(profiles.filter(p => p.extensions.includes('pipal.bash') && p.extensions.includes('pipal.coding')).map(p => p.id)).toEqual(['developer']);
 });
 
 it('loads an enabled local module relative to the config and executes its tool through a profile', async () => {
@@ -298,13 +239,8 @@ it('loads an enabled local module relative to the config and executes its tool t
   try {
     const { id } = await runtime.create();
     await runtime.submit(id, 'Get the time.', 'clock-request');
-    for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
-      if (view.status !== 'running') {
-        expect(view.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'current_time', text: expect.stringMatching(/^\d{4}-/) });
-        return;
-      }
-    }
-    throw new Error('Clock run did not finish.');
+    const view = await finished(runtime, id);
+    expect(view.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'current_time', text: expect.stringMatching(/^\d{4}-/) });
   } finally { await runtime.close(); }
 });
 
@@ -382,10 +318,7 @@ it('opens an independent quiesced copy and preserves receipts, settings and hist
   let receipt;
   try {
     receipt = await original.submit(id, 'example', 'backup-request');
-    const signal = AbortSignal.timeout(5000);
-    for await (const view of original.watch(id, signal)) {
-      if (view.messages.some(msg => msg.role === 'assistant') && view.status === 'idle') break;
-    }
+    await finished(original, id);
     await loadAccessToken(dataDir);
   } finally { await original.close(); }
   const restore = join(root, 'restore');

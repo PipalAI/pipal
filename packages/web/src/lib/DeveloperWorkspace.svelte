@@ -68,7 +68,7 @@
   if (event.key === workspaceSettingsKey && !dirty) void sync();
 }} />
 <section aria-labelledby="developer-workspace-title" aria-busy={busy}>
-  <h3 id="developer-workspace-title">Developer workspace</h3>
+  <h3 id="developer-workspace-title">Project workspace</h3>
   {#if saved}
     <fieldset disabled={busy}>
       <legend>Run project tools on</legend>

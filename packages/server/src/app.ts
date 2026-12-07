@@ -200,7 +200,7 @@ export function createApp(options: {
   api.get('/profiles', c => c.json(runtime.profiles));
   api.get('/settings/workspace', c => {
     const settings = runtime.workspaceSettings;
-    if (!settings) throw new RuntimeError(404, 'Developer workspace settings are unavailable.');
+    if (!settings) throw new RuntimeError(404, 'Project workspace settings are unavailable.');
     return c.json(settings);
   });
   api.put('/settings/workspace', async c => c.json(await runtime.setWorkspaceSettings(await body(c, workspacePreferences))));

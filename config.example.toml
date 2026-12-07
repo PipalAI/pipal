@@ -15,10 +15,10 @@ dir = "./agents"
 
 [runtime]
 max_concurrent_runs = 2
-# Top-level Developer chats default to 50 tool rounds. Other chats and delegated specialists default to 20.
+# Chats with project tools default to 50 tool rounds. Other chats default to 20.
 # Set a global limit to override those defaults. A lower profile limit still applies.
 # max_turns = 50
-# Shared by the chat and its specialists. Approval waits pause the clock. Git clones and Bash
+# Shared by the chat and any explicitly configured delegates. Approval waits pause the clock. Git clones and Bash
 # use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
 # After a timeout or Stop, choose Resume response to continue in the same chat.
 run_timeout_ms = 120000
@@ -32,17 +32,17 @@ run_timeout_ms = 120000
 
 [extensions]
 # Omit enabled to use the default tool extensions. An explicit list replaces them.
-# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.coding", "pipal.bash"]
+# enabled = ["pipal.system-diagnostics", "pipal.web-artifacts", "pipal.clock", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
 # In Settings → Workspace, enable This machine to run approved commands as the
 # Pipal service user. Projects live under data_dir/projects. Local execution starts off.
-# Add "pipal.web-search" to let Chat and Developer search through a compatible model provider.
-# Add "pipal.public-web" to let Developer read public URLs with Jina Reader and search
+# "pipal.web-search" enables search through a compatible model provider.
+# "pipal.public-web" enables public URL reading with Jina Reader and search
 # with Exa when hosted search is unavailable. Both tools work without API keys.
-# Add "codemode" to enabled to let Sysadmin combine and filter diagnostics.
-# Add "mcp.docs" to enabled and to a profile's optional_extensions to grant tools
+# Add "codemode" to enabled to combine and filter diagnostics.
+# Add "mcp.docs" to enabled to grant Pipal tools
 # from the docs server in mcp.json. See docs/server.md for the JSON format.
 # Relative paths are resolved from this configuration file.
-# Add "pipal.project-read" and set coding_root to the directory Code reviewer may inspect.
+# Add "pipal.project-read" and set coding_root to a read-only directory (used when project editing tools are absent).
 # coding_root = "./my-project"
 # For an additional read-only directory, add "pipal.workspace" to enabled and set workspace_root.
 # workspace_root = "./workspace"
@@ -53,7 +53,7 @@ run_timeout_ms = 120000
 # [extensions.project_shell]
 # image = "pipal-project:local"
 # volume = "pipal-project"
-# Enable on-demand HTTP(S) clones from Developer chat. Requires pipal.bash, Git in the image,
+# Enable on-demand HTTP(S) clones from chat. Requires pipal.bash, Git in the image,
 # and Docker volume-subpath support. Files and Bash stay offline.
 # allow_git_clone = true
 # For a separate persistent SSH account, configure this backend in place of project_shell.
@@ -65,7 +65,9 @@ run_timeout_ms = 120000
 # ssh_config = "./development.ssh"
 # projects_root = "/home/pipal-dev/projects"
 # The first chat suggests pipal-scratch. Users can enter their own folder name.
-# To load a custom tool, list its name in enabled and in the profile's extensions.
+# To load a custom tool, list its name in enabled; Pipal automatically receives its tools.
+# Custom profiles can use explicit extensions instead of all_enabled_extensions.
+# Disable pipal.clock before loading this example, which also defines current_time.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"
 
