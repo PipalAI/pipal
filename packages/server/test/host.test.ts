@@ -189,7 +189,7 @@ it('makes the project tools available for Settings and grants web artifacts loca
   const config = await loadConfig(path);
   expect(config.codingRoot).toBe(join(root, 'project'));
   expect(config.extensionModules).toEqual([]);
-  const defaults = ['pipal.delegate', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
+  const defaults = ['pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
   expect(config.enabledExtensions).toEqual(defaults);
   await writeFile(path, '[server]\norigin="https://pipal.example.test"');
   expect((await loadConfig(path)).enabledExtensions).toEqual(defaults);

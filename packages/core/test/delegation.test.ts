@@ -77,6 +77,7 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   const [a, b] = state.delegations!;
   expect((await runtime.get(a.conversationId)).thinkingLevel).toBe('off');
   expect(childTools.every(names => !names.includes('delegate') && !names.includes('continue_delegate'))).toBe(true);
+  expect(childTools.every(names => !names.some(name => /^(?:create_routine|list_routines|update_routine|pause_routine|delete_routine)$/.test(name)))).toBe(true);
   expect(await runtime.list()).toHaveLength(1);
   const stranger = await runtime.create();
   await expect(runtime.cancelDelegation(stranger.id, a.conversationId)).rejects.toMatchObject({ status: 404 });

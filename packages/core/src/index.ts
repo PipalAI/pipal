@@ -73,6 +73,7 @@ export interface RuntimeOptions extends ModelRegistryOptions {
   agent?: AgentConfig;
   extensions?: readonly Extension[];
   delegationEnabled?: boolean;
+  routinesEnabled?: boolean;
   workspaceApproval?: WorkspaceBinding & {
     extensions: readonly string[];
     locations?: WorkspaceLocations;
@@ -137,7 +138,7 @@ export async function createRuntime(options: RuntimeOptions,
 
 async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof modelRegistry>, release: () => void) {
   const {
-    delegationEnabled = true,
+    delegationEnabled = true, routinesEnabled = true,
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 120_000, clock = systemClock
   } = options;
   const extensions = [...options.extensions ?? []];
@@ -230,6 +231,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   });
   registry.install(workers.extension);
   const routines = createRoutines({
+    enabled: routinesEnabled,
     conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
   });
   registry.install(routines.extension);
@@ -319,6 +321,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const selected = extensions.filter(ext => enabled.includes(ext.name)
       && ((!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name)));
     let instructions = agent.instructions;
+    if (!isChild && routinesEnabled) {
+      selected.push(routines.extension);
+      instructions += '\n\nUse the routine tools to schedule prompts in this chat when the user asks for recurring or future work. Routines run on the Pipal server even while the browser is closed, using this chat’s current model, tools and approval settings. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
+    }
     if (!isChild && delegationEnabled) {
       selected.push(workers.extension);
       instructions += '\n\nDelegate independent, bounded tasks when parallel work helps. Give each child a self-contained assignment, relevant context, and a clear expected result. Continue your own work while children run; use wait_delegate to collect and verify their results. Children share the selected workspace: assign separate files for edits and integrate their work before reporting completion. Cancel tasks you no longer need. Stopping your response does not cancel independent tasks.';

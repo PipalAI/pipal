@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
-  LiveDoc, defineDoc, defineSignal, defineTask, type Conversation, type ConversationId, type Harness, type SubmissionId,
-  type TaskId, type Tx
+  LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
+  type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
-import { obj } from '@earendil-works/pi-schema';
+import { bool, int, lit, obj, str, union } from '@earendil-works/pi-schema';
 import { messageLimit, sameSchedule, timeLimitError, type Routine, type RoutineGroup, type RoutineInput, type RoutineRun } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
@@ -22,10 +22,27 @@ const Routines = defineDoc<RoutineState>({
   kind: 'pipal.routines', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
   initial: () => ({ items: [] }), checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 32
 });
+// The result and the mutation commit together. Recovery returns the original result even if the
+// routine has since run, changed, or been deleted, rather than applying the tool a second time.
+const ToolResult = defineDoc<{ text?: string }>({
+  kind: 'pipal.routine-tool-result', version: 1, scope: 'task', initial: () => ({}), checkpointWhen: () => true
+});
 const Changed = defineSignal({ name: 'pipal.routines-changed', version: 1, schema: obj({}) });
 const done = { status: 'terminal', outcome: { status: 'completed', result: null } } as const;
 const retryMs = 5000;
 const routineLimit = 50;
+const timezone = str({ minLength: 1, maxLength: 128, description: 'IANA timezone, such as Asia/Kolkata or UTC.' });
+const definitionFields = {
+  name: str({ minLength: 1, maxLength: 160, description: 'Short name for the routine.' }),
+  prompt: str({ minLength: 1, maxLength: messageLimit, description: 'Complete instructions to send to this chat at each scheduled time.' }),
+  schedule: union([
+    obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32, description: 'Future local date and time, YYYY-MM-DDTHH:mm, without an offset.' }), timezone }),
+    obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128, description: 'Five numeric cron fields: minute hour day-of-month month day-of-week. Daily at 7 AM: 0 7 * * *.' }), timezone })
+  ])
+};
+const handle = str({ format: 'uuid', description: 'Routine ID returned by list_routines or create_routine in this chat.' });
+type Change = (state: RoutineState, archived: boolean) => StoredRoutine | undefined;
+const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
 function earliest(state: RoutineState) {
   let first: StoredRoutine | undefined;
@@ -106,6 +123,7 @@ export async function listWorkspaceRoutines(harness: Harness) {
 
 type Admit = (tx: Tx, item: RoutineInput & { id: string }, scheduledAt: number) => Promise<SubmissionId>;
 export function createRoutines(options: {
+  enabled?: boolean;
   conversation: (id: ConversationId) => Promise<Conversation | undefined>;
   writable: (id: string) => Promise<Conversation>;
   exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -191,21 +209,120 @@ export function createRoutines(options: {
       state.alarm = { id, at };
     }
   }
-  async function change(chat: string, apply: (state: RoutineState, archived: boolean) => StoredRoutine | undefined) {
+  async function changeIn(tx: Tx, id: ConversationId, apply: Change) {
+    const state = await tx.doc(Routines, id);
+    const item = apply(state, (await tx.doc(Chat, id)).archived);
+    const result = item && await present(tx, item, await waitingInputs(tx, id));
+    await rearm(tx, id, state);
+    return result;
+  }
+  async function change(chat: string, apply: Change) {
     const conv = await options.writable(chat);
-    return conv.commit(async tx => {
-      const state = await tx.doc(Routines, conv.id);
-      const item = apply(state, (await tx.doc(Chat, conv.id)).archived);
-      const result = item && await present(tx, item, await waitingInputs(tx, conv.id));
-      await rearm(tx, conv.id, state);
-      return result;
-    }, context);
+    return conv.commit(tx => changeIn(tx, conv.id, apply), context);
   }
   function checkActive(archived: boolean) {
     if (archived) throw new RuntimeError(409, 'Restore this chat before scheduling a prompt.');
   }
+  function createChange(input: RoutineInput, id: string = randomUUID()): Change {
+    const definition = validate(input);
+    const key = id.toLowerCase();
+    return (state, archived) => {
+      const existing = state.items.find(item => item.id === key);
+      if (existing) {
+        if (existing.name === definition.name && existing.prompt === definition.prompt && sameSchedule(existing.schedule, definition.schedule)) return existing;
+        throw new RuntimeError(409, 'This routine ID is already in use.');
+      }
+      checkActive(archived);
+      if (state.items.length >= routineLimit) throw new RuntimeError(409, `A chat can have ${routineLimit} routines. Delete one to add another.`);
+      const item: StoredRoutine = {
+        ...definition, id: key, revision: 1, state: 'active', nextRunAt: nextOccurrence(definition.schedule, Date.now()), lastRun: null
+      };
+      state.items.push(item);
+      return item;
+    };
+  }
+  function editChange(id: string, input: RoutineInput, revision?: number): Change {
+    const definition = validate(input);
+    return (state, archived) => {
+      const item = find(state, id);
+      if (revision !== undefined && revision !== (item.revision ?? 1)) {
+        throw new RuntimeError(409, 'This routine changed since you opened it. Reload it and try again.', 'routine_revision_conflict');
+      }
+      if (!sameSchedule(item.schedule, definition.schedule)) {
+        const at = nextOccurrence(definition.schedule, Date.now());
+        if (item.state !== 'paused') { checkActive(archived); item.state = 'active'; item.nextRunAt = at; }
+      }
+      Object.assign(item, definition);
+      revise(item);
+      return item;
+    };
+  }
+  function pauseChange(id: string, paused: boolean): Change {
+    return (state, archived) => {
+      const item = find(state, id);
+      if (paused && item.state === 'active') { item.state = 'paused'; item.nextRunAt = null; revise(item); }
+      if (!paused && item.state === 'paused') {
+        checkActive(archived);
+        // A saved one-off names a valid time, so only its passing can stop it from resuming.
+        try { item.nextRunAt = nextOccurrence(item.schedule, Date.now()); }
+        catch (error) { throw item.schedule.kind === 'once' ? new RuntimeError(409, 'This one-off time has passed. Edit its time to schedule it again.') : error; }
+        item.state = 'active';
+        revise(item);
+      }
+      return item;
+    };
+  }
+  function removeChange(id: string): Change {
+    return state => {
+      const { id: removed } = find(state, id);
+      state.items = state.items.filter(item => item.id !== removed);
+      return undefined;
+    };
+  }
+  async function authorize(tx: Tx, id: ConversationId) {
+    if (options.enabled === false) throw new Error('Routine tools are disabled.');
+    const conversation = await tx.conversation(id);
+    if (!conversation) throw new RuntimeError(404, 'Conversation not found.');
+    if (conversation.owner) throw new RuntimeError(409, 'Use the parent conversation to manage routines.');
+  }
+  async function mutate(api: ToolExecutionApi, ctx: Context, apply: Change, removed?: string) {
+    return api.commit(async tx => {
+      await authorize(tx, api.conversationId);
+      const receipt = await tx.doc(ToolResult, api.taskId);
+      if (receipt.text !== undefined) return output(receipt.text);
+      const result = await changeIn(tx, api.conversationId, apply);
+      receipt.text = JSON.stringify(result ?? { ok: true, id: removed });
+      return output(receipt.text);
+    }, ctx);
+  }
+  const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm], tools: [
+    defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
+      description: 'Schedule a prompt to run once or repeatedly in this chat, even with the browser closed. Use when the user asks for a routine, reminder, or scheduled task. It runs with this chat’s current model, tools, and approval settings. Returns the saved routine, including nextRunAt in Unix milliseconds. Only report success after this tool succeeds.',
+      parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
+    defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
+      description: 'List this chat’s routines, including IDs, revisions, schedules, states, nextRunAt in Unix milliseconds, and last run results. Read before changing an existing routine.',
+      parameters: obj({}), async execute(_input, api, ctx) {
+        const state = await api.snapshot(Routines, api.conversationId, ctx);
+        return api.commit(async tx => {
+          await authorize(tx, api.conversationId);
+          if (!state?.items.length) return output('[]');
+          const waiting = await waitingInputs(tx, api.conversationId);
+          return output(JSON.stringify(await Promise.all(state.items.map(item => present(tx, item, waiting)))));
+        }, ctx);
+      } }),
+    defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
+      description: 'Replace a routine’s name, prompt, and schedule in this chat. Supply its current revision from list_routines; a concurrent change is refused. A paused routine stays paused. Return the saved routine before confirming the change.',
+      parameters: obj({ id: handle, revision: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), ...definitionFields }),
+      execute: ({ id, revision, ...input }, api, ctx) => mutate(api, ctx, editChange(id, input, revision)) }),
+    defineTool({ name: 'pause_routine', replay: 'safe', callers: ['model'],
+      description: 'Pause a routine in this chat with paused=true, or resume it with paused=false. Resuming schedules its next future occurrence. A finished one-off must be updated with a future time instead.',
+      parameters: obj({ id: handle, paused: bool() }), execute: ({ id, paused }, api, ctx) => mutate(api, ctx, pauseChange(id, paused)) }),
+    defineTool({ name: 'delete_routine', replay: 'safe', callers: ['model'],
+      description: 'Delete a routine from this chat when the user asks to remove it. This stops future occurrences; an already running occurrence is unaffected.',
+      parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => mutate(api, ctx, removeChange(id), id) })
+  ] });
   return {
-    extension: { name: 'pipal.routines', tasks: [Alarm] },
+    extension,
     /** Pause the routines of an archived chat. Only for a chat with routines (`hasRoutines()`): this creates the document. */
     async archive(tx: Tx, id: ConversationId) {
       const state = await tx.doc(Routines, id);
@@ -224,61 +341,17 @@ export function createRoutines(options: {
       }
     },
     async create(chat: string, input: RoutineInput, id: string = randomUUID()) {
-      const definition = validate(input);
-      const key = id.toLowerCase();
-      return (await change(chat, (state, archived) => {
-        const existing = state.items.find(item => item.id === key);
-        if (existing) {
-          if (existing.name === definition.name && existing.prompt === definition.prompt && sameSchedule(existing.schedule, definition.schedule)) return existing;
-          throw new RuntimeError(409, 'This routine ID is already in use.');
-        }
-        checkActive(archived);
-        if (state.items.length >= routineLimit) throw new RuntimeError(409, `A chat can have ${routineLimit} routines. Delete one to add another.`);
-        const item: StoredRoutine = {
-          ...definition, id: key, revision: 1, state: 'active', nextRunAt: nextOccurrence(input.schedule, Date.now()), lastRun: null
-        };
-        state.items.push(item);
-        return item;
-      }))!;
+      return (await change(chat, createChange(input, id)))!;
     },
     /** Replace a routine's definition. With `revision`, only the routine at that revision: an editor's copy that is not current is refused. */
     async edit(chat: string, id: string, input: RoutineInput, revision?: number) {
-      const definition = validate(input);
-      return (await change(chat, (state, archived) => {
-        const item = find(state, id);
-        if (revision !== undefined && revision !== (item.revision ?? 1)) {
-          throw new RuntimeError(409, 'This routine changed since you opened it. Reload it and try again.', 'routine_revision_conflict');
-        }
-        if (!sameSchedule(item.schedule, definition.schedule)) {
-          const at = nextOccurrence(definition.schedule, Date.now());
-          if (item.state !== 'paused') { checkActive(archived); item.state = 'active'; item.nextRunAt = at; }
-        }
-        Object.assign(item, definition);
-        revise(item);
-        return item;
-      }))!;
+      return (await change(chat, editChange(id, input, revision)))!;
     },
     async setPaused(chat: string, id: string, paused: boolean) {
-      return (await change(chat, (state, archived) => {
-        const item = find(state, id);
-        if (paused && item.state === 'active') { item.state = 'paused'; item.nextRunAt = null; revise(item); }
-        if (!paused && item.state === 'paused') {
-          checkActive(archived);
-          // A saved one-off names a valid time, so only its passing can stop it from resuming.
-          try { item.nextRunAt = nextOccurrence(item.schedule, Date.now()); }
-          catch (error) { throw item.schedule.kind === 'once' ? new RuntimeError(409, 'This one-off time has passed. Edit its time to schedule it again.') : error; }
-          item.state = 'active';
-          revise(item);
-        }
-        return item;
-      }))!;
+      return (await change(chat, pauseChange(id, paused)))!;
     },
     async remove(chat: string, id: string) {
-      await change(chat, state => {
-        const { id: removed } = find(state, id);
-        state.items = state.items.filter(item => item.id !== removed);
-        return undefined;
-      });
+      await change(chat, removeChange(id));
     }
   };
 }

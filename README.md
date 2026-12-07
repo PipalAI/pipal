@@ -75,6 +75,8 @@ Read-only host diagnostics are enabled by default. Ask “What’s taking the mo
 
 ### Routines
 
+Ask in chat to create a routine, for example: “Every morning at 7 AM IST, save a new note with the top 15 Hacker News stories from the past 24 hours.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run.
+
 Open **Routines** in the sidebar to see schedules across all chats, including archived chats. Select a chat title to manage its routines.
 
 In an existing chat, open **Chat options → Routines → New routine**, or enter `/routines`. Give the routine a name and a prompt, choose a schedule and timezone, and check the next occurrence before saving. For a one-off prompt, enter `/schedule`, or choose **Schedule message** in the quick switcher to schedule the text already in the message box. Recurring prompts can run daily, on weekdays, weekly, or on a custom five-field cron schedule.

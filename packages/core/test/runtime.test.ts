@@ -14,7 +14,7 @@ import type { UserMessage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
-import type { ConversationSnapshot, WorkspaceApprovalRequest } from '../src/contracts.ts';
+import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequest } from '../src/contracts.ts';
 import { createRuntime, type PipalRuntime, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
@@ -100,7 +100,7 @@ function workspaceTool() {
 const runScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
   const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
   const text = inputText(ctx.messages.findLast(message => message.role === 'user'));
-  if (ctx.messages.at(-1)?.role === 'toolResult' || !tools.length) return fauxAssistantMessage('Done.');
+  if (ctx.messages.at(-1)?.role === 'toolResult' || !tools.some(name => name === 'bash' || name === 'read')) return fauxAssistantMessage('Done.');
   return fauxAssistantMessage(text.startsWith('read ') ? fauxToolCall('read', { path: text.slice(5) }) : fauxToolCall('bash', { command: text }), { stopReason: 'toolUse' });
 };
 // Stores a chat's agent change as an earlier build did, outside Pipal.
@@ -1263,6 +1263,99 @@ it('runs a workspace read without approval and accepts YOLO only with an availab
   await expect(noWorkspace.create({ yolo: true })).rejects.toMatchObject({ status: 400 });
   expect((await runtime.configure(id, { yolo: true })).yolo).toBe(true);
 }, 15_000);
+
+const routineToolNames = ['create_routine', 'list_routines', 'update_routine', 'pause_routine', 'delete_routine'];
+const morningRoutine: RoutineInput = {
+  name: 'Morning Hacker News', prompt: 'Save a new note with the top 15 Hacker News stories from the preceding 24 hours.',
+  schedule: { kind: 'cron', expression: '0 7 * * *', timezone: 'Asia/Kolkata' }
+};
+// The faux model requests the tool named by each user message, then reads its result.
+const routineScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
+  expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(routineToolNames));
+  if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+  const { name, args } = JSON.parse(inputText(ctx.messages.findLast(message => message.role === 'user')));
+  return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+};
+async function routineCall(runtime: PipalRuntime, chat: string, name: string, args: unknown = {}) {
+  await runtime.submit(chat, JSON.stringify({ name, args }), crypto.randomUUID());
+  const state = await settled(runtime, chat);
+  const result = state.messages.findLast(message => message.role === 'tool')!;
+  expect(result).toBeDefined();
+  return result;
+}
+
+it('creates and manages routines from chat without a workspace or enabled extensions', async () => {
+  const runtime = await open({ extensions: [], mockResponse: routineScript });
+  const { id } = await runtime.create({ location: 'none' });
+  const created = await routineCall(runtime, id, 'create_routine', morningRoutine);
+  expect(created.failed).toBe(false);
+  const saved = JSON.parse(created.text) as Routine;
+  expect(saved).toMatchObject({ ...morningRoutine, state: 'active', revision: 1, lastRun: null });
+  expect(new Date(saved.nextRunAt!).toISOString()).toMatch(/T01:30:00.000Z$/);
+  expect(await runtime.routines.list(id)).toEqual([saved]);
+  expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual([saved]);
+
+  const paused = await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: true });
+  expect(JSON.parse(paused.text)).toMatchObject({ state: 'paused', revision: 2, nextRunAt: null });
+  const changed = { ...morningRoutine, name: 'Updated report', schedule: { kind: 'cron', expression: '0 8 * * *', timezone: 'Asia/Kolkata' } };
+  expect(await routineCall(runtime, id, 'update_routine', { ...changed, id: saved.id, revision: 1 })).toMatchObject({ failed: true });
+  const updated = await routineCall(runtime, id, 'update_routine', { ...changed, id: saved.id, revision: 2 });
+  expect(JSON.parse(updated.text)).toMatchObject({ ...changed, state: 'paused', revision: 3 });
+  const resumed = await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: false });
+  expect(JSON.parse(resumed.text)).toMatchObject({ state: 'active', revision: 4, nextRunAt: expect.any(Number) });
+  expect(new Date(JSON.parse(resumed.text).nextRunAt).toISOString()).toMatch(/T02:30:00.000Z$/);
+  expect(await routineCall(runtime, id, 'delete_routine', { id: saved.id })).toMatchObject({ failed: false });
+  expect(await runtime.routines.list(id)).toEqual([]);
+});
+
+it('adds routine tools to saved chats on their next message and supports one-off schedules', async () => {
+  let runtime = await open();
+  const { id } = await runtime.create();
+  await runtime.close();
+  await storeAgentChange(roots[0], id, { extensions: [] });
+  runtime = await open({ dataDir: roots[0], extensions: [], mockResponse: routineScript });
+  const definition = { ...morningRoutine, schedule: { kind: 'once', localTime: '2099-06-04T07:00', timezone: 'Asia/Kolkata' } };
+  const result = await routineCall(runtime, id, 'create_routine', definition);
+  expect(result.failed).toBe(false);
+  expect(JSON.parse(result.text)).toMatchObject({ ...definition, nextRunAt: Date.parse('2099-06-04T01:30:00Z') });
+});
+
+it('rejects invalid schedules and keeps routine tools scoped to the calling chat', async () => {
+  const runtime = await open({ mockResponse: routineScript });
+  const owner = await runtime.create(), stranger = await runtime.create();
+  const saved = await runtime.routines.create(owner.id, morningRoutine);
+  expect(JSON.parse((await routineCall(runtime, stranger.id, 'list_routines')).text)).toEqual([]);
+  for (const [name, args] of [
+    ['update_routine', { ...morningRoutine, id: saved.id, revision: saved.revision }],
+    ['pause_routine', { id: saved.id, paused: true }],
+    ['delete_routine', { id: saved.id }]
+  ] as const) {
+    expect(await routineCall(runtime, stranger.id, name, args)).toMatchObject({ failed: true, text: expect.stringContaining('not found') });
+  }
+  for (const schedule of [
+    { kind: 'cron', expression: '0 7 * * *', timezone: 'not-a-timezone' },
+    { kind: 'cron', expression: 'invalid', timezone: 'UTC' },
+    { kind: 'once', localTime: '2000-01-01T07:00', timezone: 'UTC' }
+  ]) {
+    expect(await routineCall(runtime, stranger.id, 'create_routine', { ...morningRoutine, schedule })).toMatchObject({ failed: true });
+  }
+  expect(await runtime.routines.list(stranger.id)).toEqual([]);
+  expect(await runtime.routines.list(owner.id)).toEqual([saved]);
+});
+
+it('revokes routine tools in saved chats when disabled while retaining UI scheduling', async () => {
+  let runtime = await open();
+  const { id } = await runtime.create();
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0], routinesEnabled: false, mockResponse: ctx => {
+    expect(getCurrentTools(ctx.messages).some(tool => routineToolNames.includes(tool.name))).toBe(false);
+    return ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Unavailable.')
+      : fauxAssistantMessage(fauxToolCall('create_routine', morningRoutine), { stopReason: 'toolUse' });
+  } });
+  expect(await routineCall(runtime, id, 'create_routine', morningRoutine)).toMatchObject({ failed: true });
+  expect(await runtime.routines.list(id)).toEqual([]);
+  expect(await runtime.routines.create(id, morningRoutine)).toMatchObject({ ...morningRoutine, state: 'active' });
+});
 
 it('resumes an overdue routine once, keeps its receipt and pauses the next alarm when archived', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:30Z'));

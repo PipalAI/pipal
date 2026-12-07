@@ -13,7 +13,7 @@ import { clockExtension } from './clock.ts';
 const pathString = str({ pattern: '\\S' });
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
 const defaultExtensions = [
-  'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
+  'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
   hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
 ];
 const extensionName = (name: string) => name === 'pipal.project-shell' ? projectShellName : name;
@@ -125,7 +125,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   const modules = new Map(entries.map(([name, file]) => [name.trim(), file.trim()]));
   if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
   const builtins = new Set([
-    'pipal.workspace', 'pipal.delegate', 'pipal.system-diagnostics', codemodeExtensionName,
+    'pipal.workspace', 'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', codemodeExtensionName,
     projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName, clockExtension.name,
     ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
   ]);
@@ -185,6 +185,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     mcpServers,
     hostedSearchEnabled: enabledExtensions.includes(hostedSearchExtensionName),
     delegationEnabled: enabled.includes('pipal.delegate'),
+    routinesEnabled: enabled.includes('pipal.routines'),
     codingRoot: project ? resolve(root, project) : undefined,
     developmentWorkspace: projectToolsEnabled && dev ? { ...dev, user: dev.user ?? 'pipal-dev',
       ssh_config: dev.ssh_config && resolve(root, dev.ssh_config) } : undefined,

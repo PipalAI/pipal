@@ -51,7 +51,7 @@ Pipal sign-in controls access to your workspace. Connecting ChatGPT authorizes m
 
 Copy `config.example.toml` to `config.toml` to override the defaults. Set `PIPAL_CONFIG` to select a different file. Relative paths resolve from the configuration directory. An explicitly selected missing configuration file is an error. Restart to apply changes.
 
-Pipal starts with delegation, diagnostics, web artifacts, a clock, hosted web search, public URL reading and fallback search, plus coding and Bash tools that require workspace setup. Use `extensions.add` to add tools, custom modules, or MCP servers without copying that list. Use `extensions.disabled` to opt out of named defaults. A name cannot appear in both `add` and `disabled`. This mode inherits new defaults when Pipal is upgraded. Module paths and MCP configuration alone do not enable those capabilities; select their names in `add`.
+Pipal starts with routines, delegation, diagnostics, web artifacts, a clock, hosted web search, public URL reading and fallback search, plus coding and Bash tools that require workspace setup. Use `extensions.add` to add tools, custom modules, or MCP servers without copying that list. Use `extensions.disabled` to opt out of named defaults. A name cannot appear in both `add` and `disabled`. This mode inherits new defaults when Pipal is upgraded. Module paths and MCP configuration alone do not enable those capabilities; select their names in `add`.
 
 For a strict allowlist, `extensions.enabled` still replaces all defaults; `enabled = []` enables none. It cannot be combined with `add` or `disabled`, even if a list is empty. Startup warns that a strict list does not inherit future default capabilities. Existing lists retain exactly their previous grants.
 
@@ -203,6 +203,8 @@ A host extension adds tools that a model can call. Pipal already supplies a buil
 The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. To disable a module, remove it from `extensions.add` (or your strict `extensions.enabled` list) and restart. Existing chats refresh offered tools on their next message.
 
 ## Routines
+
+The default `pipal.routines` extension gives top-level chats `create_routine`, `list_routines`, `update_routine`, `pause_routine`, and `delete_routine`, independently of the workspace. If you use an explicit `extensions.enabled` allowlist, include `pipal.routines`; use `extensions.disabled` to opt out when using defaults. Disabling the tools leaves UI/API scheduling available. Existing chats receive them on their next message. These tools operate only on the calling chat; delegated specialists cannot manage routines. They share the UI/API scheduler and validation. Creation takes a name, a self-contained prompt, and a schedule; updating also requires the current routine ID and revision from `list_routines`. Use `pause_routine` with `paused: false` to resume. Mutations record their result atomically with the routine and alarm, so recovering an interrupted tool call cannot create a duplicate or reapply a change.
 
 A routine sends a named text prompt to an existing top-level conversation. For example, post the following definition to `/api/v1/conversations/:id/routines` to run a weekday report at 9 AM in Kolkata.
 

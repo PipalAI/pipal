@@ -24,7 +24,7 @@ it('adds a local module and Code Mode without losing any default capabilities', 
   const defaults = (await load()).enabledExtensions;
   const config = await load('[extensions]\nadd=[" example.notes ","codemode"]\n[extensions.modules]\n"example.notes"="./notes.mjs"\nunused="./missing.mjs"');
   expect(config.enabledExtensions).toEqual([...defaults, 'example.notes', 'codemode']);
-  expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true });
+  expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true, routinesEnabled: true });
   expect(config.enabledExtensions).toEqual(expect.arrayContaining(['pipal.web-search', 'pipal.public-web', 'pipal.delegate']));
   expect(config.extensionModules).toEqual([{ name: 'example.notes', file: join(root, 'notes.mjs') }]);
   expect(console.warn).not.toHaveBeenCalled();
@@ -32,10 +32,10 @@ it('adds a local module and Code Mode without losing any default capabilities', 
 
 it('removes explicitly disabled defaults while retaining the remaining defaults', async () => {
   const defaults = (await load()).enabledExtensions;
-  const disabled = ['pipal.web-search', 'pipal.public-web', 'pipal.delegate'];
+  const disabled = ['pipal.web-search', 'pipal.public-web', 'pipal.delegate', 'pipal.routines'];
   const config = await load('[extensions]\ndisabled=' + JSON.stringify(disabled));
   expect(config.enabledExtensions).toEqual(defaults.filter(name => !disabled.includes(name)));
-  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false });
+  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false, routinesEnabled: false });
   expect(console.warn).not.toHaveBeenCalled();
 });
 
@@ -49,7 +49,7 @@ it('uses additions and exclusions together to replace a default tool module', as
 it.each([{ enabled: [] }, { enabled: ['pipal.system-diagnostics'] }])('preserves the exact legacy allowlist $enabled and explains migration', async ({ enabled }) => {
   const config = await load('[extensions]\nenabled=' + JSON.stringify(enabled));
   expect(config.enabledExtensions).toEqual(enabled);
-  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false });
+  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false, routinesEnabled: false });
   const warning = vi.mocked(console.warn).mock.calls.flat().join(' ');
   expect(warning).toContain('extensions.enabled');
   expect(warning).toContain('defaults');

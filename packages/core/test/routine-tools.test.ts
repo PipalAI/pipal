@@ -1,0 +1,152 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it } from 'vitest';
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
+import {
+  createRegistry, defineTask, Harness, type ConversationId, type ToolExecutionApi, type ToolRegistration
+} from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import type { Routine, RoutineInput } from '../src/contracts.ts';
+import { createRoutines, hasRoutines, listRoutines } from '../src/routines.ts';
+import { Chat } from '../src/view.ts';
+
+// Keep real task addresses alive so their receipts survive reopening the SQLite store.
+const Invocation = defineTask<null, { phase: 'wait' }, null>({
+  name: 'test.routine-invocation', version: 1, initial: () => ({ phase: 'wait' }),
+  phases: { wait: (_task, runtime, ctx) => runtime.commit(() => ({ status: 'sleeping', checkpoint: { phase: 'wait' } }), ctx) },
+  abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx)
+});
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
+
+async function open() {
+  const directory = await mkdtemp(join(tmpdir(), 'pipal-routine-tools-'));
+  let harness!: Harness;
+  const routines = createRoutines({
+    conversation: id => harness.conversation(id, context),
+    writable: async id => (await harness.conversation(Number(id) as ConversationId, context))!,
+    exclusive: fn => fn(), prepare: async () => null, armDeadline: async () => {}
+  });
+  const registry = createRegistry();
+  registry.install({ name: 'test.routine-invocations', tasks: [Invocation] });
+  registry.install(routines.extension);
+  const reopen = async () => {
+    if (harness) await harness.close(context);
+    harness = await Harness.open(await openNodeSqliteStorage(join(directory, 'durable.sqlite')), {
+      models: createModels(), registry
+    }, context);
+  };
+  cleanups.push(async () => {
+    await harness?.close(context);
+    await rm(directory, { recursive: true, force: true });
+  });
+  await reopen();
+  const chat = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
+  await harness.commit(tx => tx.doc(Chat, chat.id), context);
+  const invocation = async (conversationId = chat.id) => {
+    const taskId = await harness.commit(tx => tx.createTask(Invocation, null, {
+      conversationId, ownership: { kind: 'conversation' }, background: true
+    }), context);
+    // Only the invocation identity and real storage methods are substituted; transactions,
+    // ownership records, alarm tasks, receipts, and persistence are all Pi's implementation.
+    return {
+      taskId, conversationId,
+      commit: (change, ctx, options) => harness.commit(change, ctx, options),
+      get snapshot() { return harness.snapshot.bind(harness); }
+    } as ToolExecutionApi;
+  };
+  const call = async (name: string, args: unknown, api: ToolExecutionApi) => {
+    const tool = (routines.extension.tools as readonly ToolRegistration[]).find(tool => tool.name === name)!;
+    const result = await tool.execute(args, api, context);
+    if ('kind' in result) throw new Error('Routine tools must finish without parking.');
+    return JSON.parse(contentText(result.output ?? []));
+  };
+  return {
+    chat, routines, reopen, invocation, call,
+    list: () => listRoutines(harness, chat.id),
+    hasRoutines: () => hasRoutines(harness, chat.id),
+    child: async () => {
+      const owner = await invocation();
+      const child = await harness.createConversation({ ownership: { kind: 'task', taskId: owner.taskId } }, context);
+      await harness.commit(tx => tx.doc(Chat, child.id), context);
+      return child;
+    }
+  };
+}
+
+const definition: RoutineInput = {
+  name: 'Morning news', prompt: 'Create a note with the top 15 Hacker News stories from the last 24 hours.',
+  schedule: { kind: 'cron', expression: '0 7 * * *', timezone: 'Asia/Kolkata' }
+};
+
+it('replays creation after reopening without duplicating or resurrecting a deleted routine', async () => {
+  const test = await open();
+  const api = await test.invocation();
+  const created: Routine = await test.call('create_routine', definition, api);
+  expect(created).toMatchObject({ ...definition, state: 'active', revision: 1 });
+  await test.reopen();
+  expect(await test.call('create_routine', definition, api)).toEqual(created);
+  expect(await test.list()).toEqual([created]);
+  await test.routines.remove(String(test.chat.id), created.id);
+  await test.reopen();
+  expect(await test.call('create_routine', definition, api)).toEqual(created);
+  expect(await test.list()).toEqual([]);
+});
+
+it('rejects stale updates and replays a successful edit without overwriting a later edit', async () => {
+  const test = await open();
+  const created = await test.routines.create(String(test.chat.id), definition);
+  const api = await test.invocation();
+  const args = { ...definition, name: 'Updated in chat', id: created.id, revision: created.revision };
+  const updated = await test.call('update_routine', args, api);
+  expect(updated).toMatchObject({ name: args.name, revision: 2 });
+  const newer = await test.routines.edit(String(test.chat.id), created.id, { ...definition, name: 'Updated in the interface' }, 2);
+  await test.reopen();
+  expect(await test.call('update_routine', args, api)).toEqual(updated);
+  expect(await test.list()).toEqual([newer]);
+  await expect(test.call('update_routine', args, await test.invocation())).rejects.toMatchObject({
+    status: 409, code: 'routine_revision_conflict'
+  });
+});
+
+it('replays pause and delete without applying those changes a second time', async () => {
+  const test = await open();
+  const created = await test.routines.create(String(test.chat.id), definition);
+  const pauseApi = await test.invocation();
+  const args = { id: created.id, paused: true };
+  const paused = await test.call('pause_routine', args, pauseApi);
+  expect(paused).toMatchObject({ state: 'paused', revision: 2 });
+  const resumed = await test.routines.setPaused(String(test.chat.id), created.id, false);
+  await test.reopen();
+  expect(await test.call('pause_routine', args, pauseApi)).toEqual(paused);
+  expect(await test.list()).toEqual([resumed]);
+  const deleteApi = await test.invocation();
+  const deleted = await test.call('delete_routine', { id: created.id }, deleteApi);
+  expect(deleted).toMatchObject({ ok: true });
+  await test.reopen();
+  expect(await test.call('delete_routine', { id: created.id }, deleteApi)).toEqual(deleted);
+  expect(await test.list()).toEqual([]);
+});
+
+it('lists an empty chat without creating a routines document', async () => {
+  const test = await open();
+  expect(await test.call('list_routines', {}, await test.invocation())).toEqual([]);
+  expect(await test.hasRoutines()).toBe(false);
+});
+
+it('rejects every routine tool when directly invoked by a delegated child', async () => {
+  const test = await open();
+  const created = await test.routines.create(String(test.chat.id), definition);
+  const child = await test.child();
+  for (const [name, args] of [
+    ['create_routine', definition], ['list_routines', {}],
+    ['update_routine', { ...definition, id: created.id, revision: 1 }],
+    ['pause_routine', { id: created.id, paused: true }], ['delete_routine', { id: created.id }]
+  ] as const) {
+    await expect(test.call(name, args, await test.invocation(child.id))).rejects.toThrow(/parent|delegat|top.level/i);
+  }
+  expect(await test.list()).toEqual([created]);
+});

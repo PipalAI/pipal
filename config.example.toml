@@ -31,7 +31,7 @@ run_timeout_ms = 120000
 # deepseek_model = "deepseek-flash"
 
 [extensions]
-# Defaults include delegation, diagnostics, artifacts, clock, web access, coding and Bash.
+# Defaults include routines, delegation, diagnostics, artifacts, clock, web access, coding and Bash.
 # Add capabilities without copying the defaults; future defaults are inherited.
 # add = ["codemode"]
 # Explicitly opt out of a default capability.
