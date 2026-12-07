@@ -12,6 +12,11 @@ import { clockExtension } from './clock.ts';
 
 const pathString = str({ pattern: '\\S' });
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
+const defaultExtensions = [
+  'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
+  hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
+];
+const extensionName = (name: string) => name === 'pipal.project-shell' ? projectShellName : name;
 const settings = compile(obj({
   server: opt(obj({
     host: opt(oneOf(['127.0.0.1', '::1'])),
@@ -33,6 +38,8 @@ const settings = compile(obj({
   mcp: opt(obj({ config: pathString })),
   extensions: opt(obj({
     enabled: opt(arr(pathString, { uniqueItems: true })),
+    add: opt(arr(pathString, { uniqueItems: true })),
+    disabled: opt(arr(pathString, { uniqueItems: true })),
     modules: opt({ ...map(pathString), propertyNames: pathString }),
     workspace_root: opt(pathString),
     coding_root: opt(pathString),
@@ -95,11 +102,25 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
       throw invalid('Development projects require distinct canonical absolute Linux directory paths.');
     }
   }
-  const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
-    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
-    hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
-  ];
-  if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
+  const selection = parsed.extensions;
+  if (selection?.enabled !== undefined && (selection.add !== undefined || selection.disabled !== undefined)) {
+    throw invalid('Use extensions.add and extensions.disabled to customize defaults, or extensions.enabled as a strict allowlist; do not combine them.');
+  }
+  function names(key: 'enabled' | 'add' | 'disabled') {
+    const list = selection?.[key]?.map(name => name.trim());
+    if (list && new Set(list.map(name => key === 'enabled' ? name : extensionName(name))).size !== list.length) {
+      throw invalid(`extensions.${key} Duplicate extension name`);
+    }
+    return list;
+  }
+  const allowlist = names('enabled');
+  const additions = names('add') ?? [];
+  const disabled = new Set((names('disabled') ?? []).map(extensionName));
+  for (const name of additions) {
+    if (disabled.has(extensionName(name))) throw invalid(`Extension ${name} appears in both extensions.add and extensions.disabled.`);
+  }
+  const enabled = (allowlist ?? [...new Set([...defaultExtensions, ...additions])])
+    .filter(name => !disabled.has(extensionName(name)));
   const entries = Object.entries(parsed.extensions?.modules ?? {});
   const modules = new Map(entries.map(([name, file]) => [name.trim(), file.trim()]));
   if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
@@ -108,6 +129,11 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     projectReadExtensionName, webArtifactsExtension.name, hostedSearchExtensionName, publicWebExtensionName, clockExtension.name,
     ...workspaceExtensions, 'pipal.powershell', 'pipal.project-shell'
   ]);
+  for (const name of disabled) {
+    if (!builtins.has(name) && !modules.has(name) && !(parsed.mcp && /^mcp\.[A-Za-z0-9_-]+$/.test(name))) {
+      throw invalid(`Unknown extension ${name} in extensions.disabled.`);
+    }
+  }
   for (const name of modules.keys()) {
     if (builtins.has(name)) throw new Error(`Cannot replace built-in extension ${name}.`);
     if (parsed.mcp && name.startsWith(mcpExtensionPrefix)) {
@@ -127,13 +153,12 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
       console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
       return [];
     }
-    return [name === 'pipal.project-shell' ? projectShellName : name];
+    return [extensionName(name)];
   }))];
   const projectToolsEnabled = enabledExtensions.some(name => workspaceExtensions.includes(name));
-  // The legacy offline Docker configuration also required an explicit tool grant.
-  const dockerGranted = projectToolsEnabled && parsed.extensions?.enabled !== undefined;
-  if (projectShell && !dockerGranted) {
-    console.warn('Ignored extensions.project_shell: add "pipal.coding" or "pipal.bash" to extensions.enabled to use the Docker project.');
+  // The configured backend is available to Settings; opening a location still requires an explicit save.
+  if (projectShell && !projectToolsEnabled) {
+    console.warn('Ignored extensions.project_shell: pipal.coding and pipal.bash are disabled. Enable at least one to make Docker available in Settings.');
   }
   const extensionModules = enabledExtensions.flatMap(name => {
     if (builtins.has(name) || enabledMcp.has(name)) return [];
@@ -148,6 +173,9 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   if (enabledExtensions.includes(projectReadExtensionName) && !project) {
     throw new Error('Set extensions.coding_root when enabling pipal.project-read.');
   }
+  if (allowlist !== undefined) {
+    console.warn('extensions.enabled is a strict allowlist: it replaces defaults and will not inherit new capabilities. Use extensions.add and extensions.disabled to customize defaults, or keep enabled to retain the exact allowlist.');
+  }
   return {
     host, port, origin: origin.origin, localOrigin, authMode,
     dataDir: resolve(root, parsed.storage?.data_dir?.trim() ?? 'data'),
@@ -160,7 +188,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     codingRoot: project ? resolve(root, project) : undefined,
     developmentWorkspace: projectToolsEnabled && dev ? { ...dev, user: dev.user ?? 'pipal-dev',
       ssh_config: dev.ssh_config && resolve(root, dev.ssh_config) } : undefined,
-    projectShell: dockerGranted ? projectShell : undefined,
+    projectShell: projectToolsEnabled ? projectShell : undefined,
     workspaceRoot: workspaceEnabled && workspace ? resolve(root, workspace) : undefined,
     maxTurns: parsed.runtime?.max_turns,
     maxConcurrentRuns: parsed.runtime?.max_concurrent_runs,

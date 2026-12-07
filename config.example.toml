@@ -31,22 +31,30 @@ run_timeout_ms = 120000
 # deepseek_model = "deepseek-flash"
 
 [extensions]
-# Omit enabled to use the default tool extensions. An explicit list replaces them.
-# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.clock", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
+# Defaults include delegation, diagnostics, artifacts, clock, web access, coding and Bash.
+# Add capabilities without copying the defaults; future defaults are inherited.
+# add = ["codemode"]
+# Explicitly opt out of a default capability.
+# disabled = ["pipal.system-diagnostics"]
+# For a strict allowlist, use enabled instead of add/disabled. It replaces all
+# defaults, including future ones; enabled = [] disables every extension.
+# Existing enabled lists retain their meaning and log a migration warning.
+# See docs/server.md#configuration before migrating intentional restrictions.
 # In Settings → Workspace, enable This machine to run approved commands as the
 # Pipal service user. Projects live under data_dir/projects. Local execution starts off.
 # "pipal.web-search" enables search through a compatible model provider.
 # "pipal.public-web" enables public URL reading with Jina Reader and search
 # with Exa when hosted search is unavailable. Both tools work without API keys.
-# Add "codemode" to enabled to combine and filter diagnostics.
-# Add "mcp.docs" to enabled to grant Pipal tools
+# Set add = ["codemode"] to combine and filter diagnostics.
+# Include "mcp.docs" in add to grant Pipal tools
 # from the docs server in mcp.json. See docs/server.md for the JSON format.
 # Relative paths are resolved from this configuration file.
-# Add "pipal.project-read" and set coding_root to a read-only directory (used when project editing tools are absent).
+# Add "pipal.project-read", disable "pipal.coding", and set coding_root for a host-only reader.
 # coding_root = "./my-project"
-# For an additional read-only directory, add "pipal.workspace" to enabled and set workspace_root.
+# For an additional read-only directory, include "pipal.workspace" in add and set workspace_root.
 # workspace_root = "./workspace"
-# To grant edits and commands in an isolated Docker project, add "pipal.coding" and "pipal.bash" to enabled.
+# Docker uses the default coding and Bash extensions; no extension list is needed.
+# Configure it below, then enable Docker in Settings → Workspace.
 # The service account needs Docker engine access, which is root-equivalent on a rootful engine.
 # Docker sets no size limit on the volume. Keep the engine's data root on a dedicated
 # filesystem or quota, apart from data_dir, and monitor its free space.
@@ -57,19 +65,19 @@ run_timeout_ms = 120000
 # and Docker volume-subpath support. Files and Bash stay offline.
 # allow_git_clone = true
 # For a separate persistent SSH account, configure this backend in place of project_shell.
-# Enable the SSH location in Settings after configuration. With an explicit
-# list, include pipal.coding and pipal.bash (and pipal.delegate for delegation).
+# Enable the SSH location in Settings after configuration. The default tools suffice.
 # [extensions.development_workspace]
 # host = "development"
 # user = "pipal-dev"
 # ssh_config = "./development.ssh"
 # projects_root = "/home/pipal-dev/projects"
 # The first chat suggests pipal-scratch. Users can enter their own folder name.
-# To load a custom tool, list its name in enabled; Pipal automatically receives its tools.
-# Disable pipal.clock before loading this example, which also defines current_time.
+# To load a custom tool, select its name in add and declare its path below.
+# For example.clock, set add = ["example.clock"] and disabled = ["pipal.clock"]
+# in [extensions], because both clocks define current_time.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"
 
-# Paths are relative to this file. Only servers selected in extensions.enabled are contacted.
+# Paths are relative to this file. Only servers selected in add (or strict enabled) are contacted.
 # [mcp]
 # config = "mcp.json"

@@ -70,7 +70,7 @@ export async function loadWorkspaceLocations(config: Config) {
       else detail.setup = 'In config.toml, set host, user, projects_root and ssh_config under [extensions.development_workspace]. Use a separate account that can write to the projects folder. Configure its SSH key and pin the verified host key in known_hosts. Restart Pipal, then enable SSH machine.';
     } else if (docker) detail.directory = '/workspace';
     else detail.setup = 'Configure extensions.project_shell with a Docker project image and volume, then restart Pipal.';
-    if (!names.length) detail.setup = 'Add pipal.coding or pipal.bash to extensions.enabled in config.toml and restart Pipal.';
+    if (!names.length) detail.setup = 'Enable pipal.coding or pipal.bash in config.toml: remove it from extensions.disabled, or include it in your strict extensions.enabled list. Restart Pipal.';
     if (failures.has(id)) detail.error = failures.get(id);
     return detail;
   }

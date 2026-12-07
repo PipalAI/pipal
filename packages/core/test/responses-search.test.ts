@@ -199,3 +199,76 @@ it('requests a text-only Responses closeout when local and hosted tools are enab
     expect((await runtime.get(id)).resumableRunId).toBeDefined();
   } finally { await runtime.close(); }
 });
+
+it('keeps hosted search on delegated provider requests and returns the cited result to the parent', async () => {
+  const parentBodies: Record<string, unknown>[] = [];
+  const childBodies: Record<string, unknown>[] = [];
+  const childAnswer = 'The Pipal news story is verified.';
+  const source = { url: 'https://example.org/pipal-news', title: 'Pipal news' };
+  function response(id: string, items: Record<string, unknown>[]) {
+    return transport([
+      ...items.flatMap((item, output_index) => [
+        { type: 'response.output_item.added', output_index, item: { ...item, ...(item.type === 'message' ? { content: [] } : {}) } },
+        { type: 'response.output_item.done', output_index, item }
+      ]),
+      { type: 'response.completed', response: { id, status: 'completed', output: items } }
+    ]);
+  }
+  const intercept: typeof fetch = async (url, init) => {
+    expect(String(url)).toBe('https://api.openai.com/v1/responses');
+    const body = JSON.parse(String(init?.body));
+    expect(body.tools).toContainEqual({ type: 'web_search' });
+    const isParent = body.tools.some((tool: { name?: string }) => tool.name === 'delegate');
+    if (!isParent) {
+      childBodies.push(body);
+      return response('resp_child', [
+        { id: 'ws_child', type: 'web_search_call', status: 'completed', action: { type: 'search', query: 'Pipal news' } },
+        { id: 'msg_child', type: 'message', role: 'assistant', status: 'completed', content: [
+          { type: 'output_text', text: childAnswer, annotations: [
+            { type: 'url_citation', ...source, start_index: 0, end_index: 9 }
+          ] }
+        ] }
+      ])(url, init);
+    }
+    parentBodies.push(body);
+    if (parentBodies.length === 1) {
+      return response('resp_delegate', [{ id: 'fc_delegate', call_id: 'call_delegate', type: 'function_call',
+        name: 'delegate', arguments: JSON.stringify({ task: 'Search for Pipal news and cite the source.' }) }])(url, init);
+    }
+    if (parentBodies.length === 2) {
+      const result = body.input.find((item: { type: string; call_id?: string }) =>
+        item.type === 'function_call_output' && item.call_id === 'call_delegate');
+      const id = JSON.stringify(result).match(/Task (\d+) started/)?.[1];
+      expect(id).toBeDefined();
+      return response('resp_wait', [{ id: 'fc_wait', call_id: 'call_wait', type: 'function_call',
+        name: 'wait_delegate', arguments: JSON.stringify({ id, seconds: 5 }) }])(url, init);
+    }
+    expect(parentBodies).toHaveLength(3);
+    const result = body.input.find((item: { type: string; call_id?: string }) =>
+      item.type === 'function_call_output' && item.call_id === 'call_wait');
+    expect(JSON.stringify(result)).toContain(childAnswer);
+    return response('resp_parent', [{ id: 'msg_parent', type: 'message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: 'Collected the delegated research.', annotations: [] }] }])(url, init);
+  };
+  vi.stubGlobal('fetch', intercept);
+  const runtime = await createRuntime({
+    dataDir: dir, hostedSearchEnabled: true,
+    agent: { model: 'openai/' + modelId, instructions: '' }
+  });
+  try {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Delegate the news research and report back.', 'delegate-search');
+    await vi.waitFor(async () => expect((await runtime.get(id)).messages.at(-1)?.text).toBe('Collected the delegated research.'));
+    const parent = await runtime.get(id);
+    expect(parent.delegations).toEqual([expect.objectContaining({ status: 'completed' })]);
+    expect(parentBodies).toHaveLength(3);
+    expect(childBodies).toHaveLength(1);
+    expect(childBodies[0].model).toBe(parentBodies[0].model);
+    const child = await runtime.get(parent.delegations![0].conversationId);
+    expect(child.messages.at(-1)).toMatchObject({
+      text: childAnswer,
+      searches: [{ id: 'ws_child', status: 'completed', query: 'Pipal news' }],
+      sources: [source]
+    });
+  } finally { await runtime.close(); }
+});

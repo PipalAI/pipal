@@ -197,7 +197,7 @@ it('makes the project tools available for Settings and grants web artifacts loca
   expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.system-diagnostics']);
 });
 
-it('honors the project tool allowlist and preserves the previous Docker opt-in', async () => {
+it('honors the project tool allowlist and supports Docker with the defaults', async () => {
   const path = join(root, 'settings.toml');
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const load = async (source: string) => {
@@ -209,19 +209,18 @@ it('honors the project tool allowlist and preserves the previous Docker opt-in',
   await expect(load('[extensions]\nenabled=["pipal.project-read"]')).rejects.toThrow('extensions.coding_root');
   expect((await load('[extensions]\ncoding_root="./project"\nenabled=["pipal.coding","pipal.bash","pipal.powershell","pipal.project-read"]')).enabledExtensions)
     .toEqual(['pipal.coding', 'pipal.bash', 'pipal.project-read']);
-  expect(warn.mock.calls).toEqual([
-    ['Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.']
-  ]);
+  expect(warn).toHaveBeenCalledWith('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
   expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual(['pipal.bash']);
-  // The Docker settings alone grant nothing. Say so instead of starting without the tools in silence.
-  for (const source of [project, '[extensions]\nenabled=["pipal.delegate","pipal.project-read"]\ncoding_root="./project"' + project]) {
+  expect((await load(project)).projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
+  expect(warn).not.toHaveBeenCalled();
+  // An operator can still exclude the workspace tools with a strict allowlist or explicit opt-outs.
+  for (const source of ['[extensions]\ndisabled=["pipal.coding","pipal.bash"]' + project,
+    '[extensions]\nenabled=["pipal.delegate","pipal.project-read"]\ncoding_root="./project"' + project]) {
     expect((await load(source)).projectShell).toBeUndefined();
-    expect(warn.mock.calls).toEqual([
-      ['Ignored extensions.project_shell: add "pipal.coding" or "pipal.bash" to extensions.enabled to use the Docker project.']
-    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignored extensions.project_shell'));
   }
   const config = await load('[extensions]\nenabled=["pipal.coding","pipal.bash"]' + project);
-  expect(warn).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('Ignored extensions.project_shell'));
   expect(config.projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
 });
 

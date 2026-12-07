@@ -20,7 +20,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export async function loadMcpConfig(path: string, names: readonly string[]): Promise<McpServer[]> {
-  if (names.some(name => !validMcpName(name))) throw new Error('Invalid server name in extensions.enabled. Use mcp.<server> with letters, digits, underscores or hyphens.');
+  if (names.some(name => !validMcpName(name))) throw new Error('Invalid MCP extension name. Use mcp.<server> in extensions.add or extensions.enabled with letters, digits, underscores or hyphens.');
   let source: string;
   try { source = await readFile(path, 'utf8'); }
   catch { throw new Error('Could not read the file set in mcp.config.'); }

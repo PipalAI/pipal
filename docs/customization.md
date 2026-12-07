@@ -61,11 +61,11 @@ Hosting a UI and a tool in one repository still gives the operator two separate 
 git -C ../pipal-checklist worktree add --detach ../pipal-checklist-host '<full-reviewed-host-commit>'
 ```
 
-With `config.toml` at the Pipal root and `host/checklist.mjs` exporting the name `example.checklist`, merge these entries into your configuration. An explicit list replaces the defaults, which this one repeats, so keep any other enabled extensions too.
+With `config.toml` at the Pipal root and `host/checklist.mjs` exporting the name `example.checklist`, merge these entries into your configuration. Append the module to `extensions.add` to retain the current and future defaults. Declaring its path alone does not load it. If you use a strict `extensions.enabled` allowlist, add its name there instead; do not combine the two modes.
 
 ```toml
 [extensions]
-enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "example.checklist"]
+add = ["example.checklist"]
 
 [extensions.modules]
 "example.checklist" = "../pipal-checklist-host/host/checklist.mjs"

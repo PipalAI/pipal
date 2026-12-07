@@ -71,7 +71,7 @@ Use delegation for small independent tasks: Pipal can start several child agents
 
 Pipal’s instructions live in the plain Markdown file `agents/chat.md`, configured by `[agent] instructions`. It receives the host’s enabled tools, including custom modules and MCP servers. Editing the file takes effect after restart; existing chats adopt the instructions and tools on their next message. Host configuration controls capabilities, workspace access requires setup, and command approvals still apply. Actions in another app require that app’s configured tool extension or MCP connection.
 
-Read-only host diagnostics are enabled by default. Ask “What’s taking the most RAM?” or check a service, local TCP listener, or recent service logs. If you maintain an explicit `extensions.enabled` list, include `"pipal.system-diagnostics"`. [Host diagnostics](docs/server.md#configuration)
+Read-only host diagnostics are enabled by default. Ask “What’s taking the most RAM?” or check a service, local TCP listener, or recent service logs. Use `extensions.add` for extra tools and `extensions.disabled` for opt-outs without replacing the defaults. [Host diagnostics](docs/server.md#configuration)
 
 ### Routines
 
@@ -91,9 +91,9 @@ The preview has no storage, cookies, navigation, or popups, and its policy block
 
 For a known public site, Pipal reads the page directly and uses search when it needs to discover sources. Request timestamps ground relative dates without a separate clock call; `current_time` remains available for a fresh reading.
 
-Hosted search (`pipal.web-search`) is enabled by default. If you maintain an explicit `extensions.enabled` list, include it and restart. Compatible OpenAI models support hosted search through ChatGPT sign-in or an API key, and DeepSeek Flash supports it through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages. Source links supplied by the provider stay with the answer when you reopen the conversation.
+Hosted search (`pipal.web-search`) is enabled by default, including when you configure extra tools with `extensions.add`. Compatible OpenAI models support hosted search through ChatGPT sign-in or an API key, and DeepSeek Flash supports it through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages. Source links supplied by the provider stay with the answer when you reopen the conversation.
 
-Public URL reading and fallback search (`pipal.public-web`) are also enabled by default. Include that extension in an explicit enabled list to retain them. Jina Reader receives page URLs, and Exa receives fallback search queries. Both work without API keys. The built-in `pipal.clock` tool provides current UTC time for requests such as “the past 24 hours.” Pipal can use either web extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
+Public URL reading and fallback search (`pipal.public-web`) are also enabled by default. Existing strict `extensions.enabled` lists retain only the capabilities they name; see the [migration guidance](docs/server.md#configuration). Jina Reader receives page URLs, and Exa receives fallback search queries. Both work without API keys. The built-in `pipal.clock` tool provides current UTC time for requests such as “the past 24 hours.” Pipal can use either web extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
 
 ### Project access
 
@@ -118,7 +118,7 @@ The Docker project uses a named volume that can start empty. Use rootless Docker
 You can grant a dedicated, read-only directory through `pipal.workspace`.
 
 1. Create a dedicated directory of shareable text files outside the data directory.
-2. Add `"pipal.workspace"` to `extensions.enabled` and set `extensions.workspace_root` to that directory in TOML. An explicit list replaces the defaults, so also include the defaults listed in `config.example.toml`.
+2. Add `"pipal.workspace"` to `extensions.add` and set `extensions.workspace_root` to that directory in TOML. This preserves the default tools. If you use a strict `extensions.enabled` list, add it there instead.
 3. Restart Pipal. Existing chats pick up the enabled workspace tools on the next message.
 4. Ask “Where is this function called?” The tools can list directories, search for literal text with line numbers, and read UTF-8 files up to 16 KiB. For a review of staged or uncommitted changes, attach the diff.
 

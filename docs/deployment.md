@@ -76,7 +76,7 @@ Open **Settings → Workspace** to choose the allowed locations and the default 
 
 ### Run projects on the Pipal host
 
-Sign in and enable **This machine**, then choose **Save changes**. Pipal starts Bash directly as its service account on Linux or macOS. The panel shows the actual user, host and projects directory. Approved commands, including package install scripts, have this account’s access to the chat database and saved model login. The bundled service writes local projects under `/var/lib/pipal/projects/`. With the default source checkout configuration the path is `data/projects/`. If the operator set an explicit `extensions.enabled` list, include `pipal.bash` and `pipal.coding` for Pipal.
+Sign in and enable **This machine**, then choose **Save changes**. Pipal starts Bash directly as its service account on Linux or macOS. The panel shows the actual user, host and projects directory. Approved commands, including package install scripts, have this account’s access to the chat database and saved model login. The bundled service writes local projects under `/var/lib/pipal/projects/`. With the default source checkout configuration the path is `data/projects/`. The default tools include `pipal.bash` and `pipal.coding`; if you use a strict `extensions.enabled` allowlist, include both there.
 
 Start a new chat and select or name a project in **Runtime**. The first send creates the folder. Ask Pipal to run `pwd` to see exactly where it is working. Docker is optional for native tools. To start containers, give the service account access to its own rootless Docker engine and install the Docker CLI. Detached containers, images and named volumes live on that engine. The packaged systemd unit needs its rootless socket exposed as described below. [Connect the Docker engine](#connect-the-docker-engine)
 
@@ -103,7 +103,7 @@ For projects that download dependencies or run services between tool calls, choo
      'set -e; id -un; cd /home/pipal-dev/projects; test -w .; node --version; docker info --format "{{json .SecurityOptions}}"; docker compose version'
    ```
 
-3. Select the development backend in Pipal's configuration. On an installation using `[extensions.project_shell]`, save a copy of its configuration and replace that table. Those tables configure alternative operator-provided backends. Either can be used alongside **This machine**. With a custom `extensions.enabled` list, include `pipal.coding`, `pipal.bash`, and `pipal.delegate` for workers. With the default list, the stanza below enables the project tools.
+3. Select the development backend in Pipal's configuration. On an installation using `[extensions.project_shell]`, save a copy of its configuration and replace that table. Those tables configure alternative operator-provided backends. Either can be used alongside **This machine**. The default tools include coding, Bash, and delegation. If you use a strict `extensions.enabled` allowlist, include `pipal.coding`, `pipal.bash`, and `pipal.delegate` there. The stanza below configures the backend; enable its location in Settings after restart.
 
    ```toml
    [extensions.development_workspace]
@@ -177,12 +177,9 @@ Pipal mounts the same volume on each tool call. Files created in one call are av
 
 ### Enable and verify the tools
 
-In `/etc/pipal/config.toml`, keep the extensions already enabled and add `pipal.coding` and `pipal.bash`. With the bundled defaults the two relevant tables look like this.
+Add the Docker backend to `/etc/pipal/config.toml`. Coding and Bash are default extensions, so no extension list is needed. This keeps web access, delegation, and future default capabilities available. If you use a strict `extensions.enabled` allowlist, retain `pipal.coding` and `pipal.bash` in it.
 
 ```toml
-[extensions]
-enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
-
 [extensions.project_shell]
 image = "node:22-bookworm"
 volume = "pipal-project"

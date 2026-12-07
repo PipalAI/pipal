@@ -51,28 +51,34 @@ Pipal sign-in controls access to your workspace. Connecting ChatGPT authorizes m
 
 Copy `config.example.toml` to `config.toml` to override the defaults. Set `PIPAL_CONFIG` to select a different file. Relative paths resolve from the configuration directory. An explicitly selected missing configuration file is an error. Restart to apply changes.
 
-Pipal receives the host’s enabled tool extensions, including custom modules and MCP servers. An explicit `extensions.enabled` list replaces the defaults. Instructions load from the plain Markdown path in `[agent] instructions`, defaulting to `agents/chat.md`.
+Pipal starts with delegation, diagnostics, web artifacts, a clock, hosted web search, public URL reading and fallback search, plus coding and Bash tools that require workspace setup. Use `extensions.add` to add tools, custom modules, or MCP servers without copying that list. Use `extensions.disabled` to opt out of named defaults. A name cannot appear in both `add` and `disabled`. This mode inherits new defaults when Pipal is upgraded. Module paths and MCP configuration alone do not enable those capabilities; select their names in `add`.
+
+For a strict allowlist, `extensions.enabled` still replaces all defaults; `enabled = []` enables none. It cannot be combined with `add` or `disabled`, even if a list is empty. Startup warns that a strict list does not inherit future default capabilities. Existing lists retain exactly their previous grants.
+
+To migrate an existing allowlist, first review which omissions were intentional. Put non-default extensions in `add`, put default extensions you intentionally excluded in `disabled`, then remove `enabled`. Keeping `enabled` is appropriate when every future capability must be approved explicitly. Do not simply delete an allowlist that encodes access restrictions. The defaults are listed in the [host extension table](architecture.md#host-extensions).
+
+Instructions load from the plain Markdown path in `[agent] instructions`, defaulting to `agents/chat.md`.
 
 Pipal uses `pipal.workspace` when it is enabled with a dedicated `extensions.workspace_root`. Pipal with this extension enabled can list a directory, search recursively for case-sensitive literal text, and read individual UTF-8 files up to 16 KiB. Listing and search skip dotfiles, dot directories and any file the reader rejects, such as one over 16 KiB or a binary file. They report when a scan or its results were truncated. Supply a narrower relative directory to focus the scan.
 
 `top_processes` ranks up to ten visible processes by resident memory or CPU on macOS, Linux, and Windows. `system_overview` reports physical memory, CPU count, uptime, and root volume capacity. `service_status` looks up a named launchd job on macOS or a systemd unit on Linux. `listening_port` checks one local TCP port and reports the process owners visible to the server account. It uses `lsof` on macOS, `ss` on Linux, and PowerShell on Windows. Use `service_logs` with a systemd unit on Linux or an executable name for the last five minutes of unified logs on macOS. Log results enter the model context and chat history.
 
-Add `"codemode"` alongside `"pipal.system-diagnostics"` in `extensions.enabled` to let Pipal combine diagnostics and filter results in sandboxed JavaScript. With the other default extensions enabled, use:
+Add `"codemode"` to let Pipal combine the default diagnostics tools and filter results in sandboxed JavaScript:
 
 ```toml
 [extensions]
-enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "codemode"]
+add = ["codemode"]
 ```
 
 Restart, select a tool-capable model, and ask for overall memory and the three processes using the most RAM. The direct diagnostics tools are also available. Existing conversations pick up the host’s enabled tools on the next message. Remove `"codemode"` and restart to turn it off. Pi exposes approval-gated project actions and delegation only as direct model calls.
 
 For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. Keep secrets out of instruction files and TOML.
 
-Pipal can search through a compatible model provider with `pipal.web-search`, which is enabled by default. Include it in any explicit `extensions.enabled` list to retain hosted search. The provider receives the queries. Compaction runs without this grant.
+Pipal can search through a compatible model provider with `pipal.web-search`, which is enabled by default. Put it in `extensions.disabled` to turn hosted search off. The provider receives the queries. Compaction runs without this grant.
 
-The independent `pipal.public-web` extension is also enabled by default. Include it in an explicit `extensions.enabled` list and restart to make its tools available. The `read_url` tool sends a public page URL to Jina Reader for Markdown extraction, and the `search_public_web` tool sends a query to Exa. Both use keyless access and are subject to provider rate limits. When both grants apply, Pipal’s instructions favor hosted search and use Exa as a fallback. These tools run outside the project, so the Docker workspace shell stays offline.
+The independent `pipal.public-web` extension is also enabled by default. Put it in `extensions.disabled` to turn both of its tools off, then restart. The `read_url` tool sends a public page URL to Jina Reader for Markdown extraction, and the `search_public_web` tool sends a query to Exa. Both use keyless access and are subject to provider rate limits. When both grants apply, Pipal’s instructions favor hosted search and use Exa as a fallback. These tools run outside the project, so the Docker workspace shell stays offline.
 
-The default `pipal.clock` extension supplies current UTC time so Pipal can calculate date windows without relying on model knowledge. Include it in an explicit enabled list to retain the clock.
+The default `pipal.clock` extension supplies current UTC time so Pipal can calculate date windows without relying on model knowledge.
 
 Exa’s keyless endpoint requires a direct IPv4 connection. IPv6 and proxies can receive HTTP 403. [Exa MCP troubleshooting](https://exa.ai/docs/get-started/exa-mcp#troubleshooting)
 
@@ -84,7 +90,7 @@ For access over a tailnet, keep the loopback listener, restrict access through y
 
 ### Parallel delegation
 
-`pipal.delegate` is enabled by default. Include it in an explicit `extensions.enabled` list to keep delegation available. Each `delegate({task})` call starts a durable child agent and immediately returns its ID. The parent can continue its work and launch other independent tasks. Research and writing tasks need no development workspace.
+`pipal.delegate` is enabled by default. Put it in `extensions.disabled` to turn delegation off. Each `delegate({task})` call starts a durable child agent and immediately returns its ID. The parent can continue its work and launch other independent tasks. Research and writing tasks need no development workspace.
 
 Children receive the explicit assignment rather than the parent transcript. They inherit its selected model, thinking level, allowed tools, workspace binding, and applicable approval mode. Give each child enough context, clear constraints, and an expected result. Avoid overlapping writes in their shared workspace. Delegation is one level deep, with bounded active tasks.
 
@@ -102,7 +108,7 @@ The preview has no storage (localStorage, sessionStorage, IndexedDB, cookies) an
 
 A delegated specialist's artifacts appear with its result in the parent conversation. Every conversation in that delegation tree, the top-level chat and the specialists it delegated to, can read and revise them. Other conversations get not found.
 
-Add `"pipal.web-artifacts"` if you maintain an explicit `extensions.enabled` list. It is on by default for local and remote origins. Saved conversations gain the tools on their next message after restart. Published versions are entries in `durable.sqlite` and are included in a quiesced backup.
+`pipal.web-artifacts` is on by default for local and remote origins. Put it in `extensions.disabled` to turn its tools off. Saved conversations gain the tools on their next message after restart. Published versions are entries in `durable.sqlite` and are included in a quiesced backup.
 
 ## Project tools and shells
 
@@ -110,14 +116,11 @@ With `pipal.coding` enabled for a workspace, Pipal can attach an existing projec
 
 Enable **This machine** or **SSH machine** in **Settings → Workspace** to install dependencies and run detached services across chats. Settings shows the account and folder for each location. On this machine, Bash runs as the Pipal service user and can read that account’s files, including its chat database and saved model login. An SSH workspace runs under the configured development account. The first send in a new chat binds its location and project. Its workers inherit both. The **Docker** option runs each shell command in a fresh container with network access disabled. Project files persist on a volume. [Workspace deployment](deployment.md#configure-a-developer-workspace)
 
-Project files are opt-in. Enable `pipal.project-read` and set `extensions.coding_root` to the host project you want Pipal to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. This extension reads the configured host directory. Pipal uses coding tools instead when that extension is loaded, avoiding two different `read` tools.
+Project files are opt-in. Add `pipal.project-read` to `extensions.add`, put `pipal.coding` in `extensions.disabled` to avoid conflicting readers, and set `extensions.coding_root` to the host project you want Pipal to inspect. Choose a dedicated, visible directory for the files the model may read. Hidden entries are excluded except for `.gitignore`. `find` and `grep` require ripgrep on the server's PATH. Keep that directory under operator control. This extension reads the configured host directory. The host rejects enabling it alongside `pipal.coding`, because both define `read`.
 
-For the Docker workspace, enable `pipal.coding` and `pipal.bash` on the server. Pipal receives both when available. Keep any other names in your `extensions.enabled` list. Use a trusted Linux image on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the tools you plan to run. A plain local Docker volume writable by container UID/GID `1000:1000` provides a persistent workspace. It can be empty at setup. [Create a writable workspace and verify it from chat](deployment.md#configure-a-developer-workspace)
+The Docker workspace uses the default `pipal.coding` and `pipal.bash` extensions. Configure its backend without setting an extension list, then enable Docker in Settings. A strict `extensions.enabled` allowlist must include the project tools you want. Use a trusted Linux image on the selected engine with Node.js, `/bin/bash`, GNU `/usr/bin/timeout`, and the tools you plan to run. A plain local Docker volume writable by container UID/GID `1000:1000` provides a persistent workspace. It can be empty at setup. [Create a writable workspace and verify it from chat](deployment.md#configure-a-developer-workspace)
 
 ```toml
-[extensions]
-enabled = ["pipal.clock", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
-
 [extensions.project_shell]
 image = "node:22-bookworm"
 volume = "pipal-project"
@@ -128,7 +131,7 @@ Pipal runs the `docker` CLI as its service account, with the server's environmen
 
 Restart after editing TOML. Enable **Docker** in Settings and select it in a new chat. Enabling the location checks the engine, volume and image. The first call cleans up containers from interrupted calls. If a probe fails, Settings shows the reason and lets you retry. Pipal pins the image ID and the volume’s identity. After rebuilding the image or recreating the volume, reopen the location and start a new chat.
 
-The default extension list makes `pipal.bash` and `pipal.coding` available for opt-in. An explicit list controls which of them Settings can grant.
+The default extension list makes `pipal.bash` and `pipal.coding` available for opt-in. `extensions.disabled` can remove either capability before Settings grants access. If both are absent, Pipal ignores the Docker backend and logs a warning.
 
 Each Docker shell command or file operation runs in a fresh container labeled `pipal.project=<volume>`, with a read-only root filesystem, no network, the project volume mounted at `/workspace`, at most 2 CPUs or the engine's CPU count if lower, 1 GiB of memory, 128 processes, and a 256 MiB `/tmp`. Calls for the project run one at a time across all conversations, in the order they arrive. A queued call waits for its turn, and **Stop** cancels it.
 
@@ -171,7 +174,7 @@ Set `config = "mcp.json"` under `[mcp]` in `config.toml`. Pipal resolves the pat
 }
 ```
 
-Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.enabled`, retaining the other extensions you use, then restart Pipal. Pipal receives enabled MCP tools automatically. MCP grants are off by default.
+Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.add`, then restart Pipal. Pipal receives enabled MCP tools automatically. MCP grants are off by default; defining `[mcp]` alone does not contact any servers. In strict mode, add the server to `extensions.enabled` instead.
 
 Set `"protocol": "2026-07-28"` on a server entry to use only the stateless revision, starting with `server/discover`. With `"auto"` or the field omitted, Pipal starts with `initialize` and tries stateless discovery if the server rejects it in a way Pi recognizes. The setting applies at startup and to each fresh client used for a tool call. [Pi 1.8 MCP protocol versions](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/mcp.md#protocol-versions)
 
@@ -183,11 +186,12 @@ With `[mcp]` configured, the `mcp.` extension prefix is reserved for MCP servers
 
 A host extension adds tools that a model can call. Pipal already supplies a built-in UTC clock; use the [example UTC clock module](../examples/tools/clock.mjs) as a starting point. Its default export has a stable `name` and a `tools` array. Each tool supplies a name, description, JSON Schema `parameters`, and an async `execute(args, api, context)` function. Pi validates model arguments against the schema before calling the function. Return `{ output: [{ type: 'text', text: 'your result' }] }` for a text result. A module that stores data can default-export a function that receives its own directory under the data directory. [Give a host tool its own database](customization.md#give-a-host-tool-its-own-database)
 
-1. Register the local module in your TOML file and include it in the host's enabled list. An explicit list replaces the defaults. This example retains the defaults except `pipal.clock`, because the example supplies the same `current_time` tool.
+1. Register the local module in your TOML file and select its name in `extensions.add`. This example disables the default `pipal.clock`, because the module supplies the same `current_time` tool.
 
    ```toml
    [extensions]
-   enabled = ["pipal.system-diagnostics", "pipal.web-artifacts", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash", "example.clock"]
+   add = ["example.clock"]
+   disabled = ["pipal.clock"]
 
    [extensions.modules]
    "example.clock" = "./examples/tools/clock.mjs"
@@ -196,7 +200,7 @@ A host extension adds tools that a model can call. Pipal already supplies a buil
 2. Pipal receives the enabled module automatically after restart.
 3. Restart Pipal and use a new or existing conversation. Select a tool-capable model and ask for the current UTC time.
 
-The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. To disable a module, remove it from `extensions.enabled` and restart. Existing chats refresh offered tools on their next message.
+The host imports enabled modules at startup with the service user's privileges. Use operator-controlled paths. The TOML key must match the exported name. To disable a module, remove it from `extensions.add` (or your strict `extensions.enabled` list) and restart. Existing chats refresh offered tools on their next message.
 
 ## Routines
 
