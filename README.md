@@ -67,9 +67,9 @@ Click the context meter beside Send to see how much of the selected model’s wi
 
 Every conversation uses **Pipal**, one agent for research, writing, planning, coding, review, and host diagnostics. It calls the enabled tools directly, so a request that combines research and another action stays in the same conversation. Open **Starters** in the composer toolbar for editable prompts, or type `/starter` to insert one.
 
-Existing Developer, Code reviewer, Sysadmin, Editor, and Planner conversations keep their history and continue with Pipal when their old bundled profile is no longer installed. Custom profiles remain supported for operator-specific setups.
+Use delegation for small independent tasks: Pipal can start several child agents, continue its own work, and collect their results. Children receive an explicit assignment and inherit the parent’s model, thinking level, allowed tools, and selected workspace. Their status and approval requests appear in the parent chat. Stopping the parent response leaves children running; cancel a task explicitly when it is no longer needed.
 
-Pipal’s instructions live in `agents/chat.md`. Its `all_enabled_extensions: true` setting gives it the host’s enabled tools, including custom modules and MCP servers. Editing the file takes effect after restart; existing chats adopt the instructions and tools on their next message. The host still controls available capabilities, workspace access still requires setup, and command approvals still apply. Actions in another app require that app’s configured tool extension or MCP connection; detecting a running service alone does not supply those tools.
+Pipal’s instructions live in the plain Markdown file `agents/chat.md`, configured by `[agent] instructions`. It receives the host’s enabled tools, including custom modules and MCP servers. Editing the file takes effect after restart; existing chats adopt the instructions and tools on their next message. Host configuration controls capabilities, workspace access requires setup, and command approvals still apply. Actions in another app require that app’s configured tool extension or MCP connection.
 
 Read-only host diagnostics are enabled by default. Ask “What’s taking the most RAM?” or check a service, local TCP listener, or recent service logs. If you maintain an explicit `extensions.enabled` list, include `"pipal.system-diagnostics"`. [Host diagnostics](docs/server.md#configuration)
 
@@ -122,7 +122,7 @@ You can grant a dedicated, read-only directory through `pipal.workspace`.
 3. Restart Pipal. Existing chats pick up the enabled workspace tools on the next message.
 4. Ask “Where is this function called?” The tools can list directories, search for literal text with line numbers, and read UTF-8 files up to 16 KiB. For a review of staged or uncommitted changes, attach the diff.
 
-For a custom profile, add `optional_extensions: [pipal.workspace]` to its frontmatter. To remove workspace access from Pipal, disable the extension on the host.
+To remove workspace access from Pipal, disable the extension on the host.
 
 Use an operator-controlled workspace. Keep credentials outside it and prevent untrusted local writes during path resolution. Extensions run with the service user's OS privileges. [Trust boundary](docs/server.md#trust-boundary)
 

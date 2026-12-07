@@ -20,7 +20,7 @@ export const resumeLabel = 'Resume response';
 
 /** The specialist conversation a delegate call's details name. */
 export function delegatedConversation(name: string, details: unknown) {
-  if (name !== 'delegate' || !details || typeof details !== 'object'
+  if (!['delegate', 'continue_delegate', 'delegation_status', 'wait_delegate'].includes(name) || !details || typeof details !== 'object'
       || !('conversationId' in details) || typeof details.conversationId !== 'number'
       || !Number.isSafeInteger(details.conversationId) || details.conversationId < 1) return;
   return details.conversationId as ConversationId;
@@ -38,11 +38,12 @@ export type SpecialistRequests = ReadonlyMap<ConversationId, NonNullable<Delegat
 
 function delegateDetails(name: string, details: unknown, requests?: SpecialistRequests) {
   const conversationId = delegatedConversation(name, details);
-  if (conversationId === undefined || !details || typeof details !== 'object' || !('profile' in details) || typeof details.profile !== 'string') return {};
+  if (conversationId === undefined || !details || typeof details !== 'object' || !('title' in details) || typeof details.title !== 'string'
+      || !('status' in details) || !['running', 'waiting', 'completed', 'failed', 'stopped'].includes(String(details.status))) return {};
   const artifacts = 'artifacts' in details && Array.isArray(details.artifacts) ? details.artifacts.flatMap(artifactRef) : [];
   const approvals = requests?.get(conversationId);
   return { delegation: {
-    conversationId: String(conversationId), profile: details.profile, ...(artifacts.length && { artifacts }), ...(approvals?.length && { approvals })
+    conversationId: String(conversationId), title: details.title, status: details.status as Delegation['status'], ...(artifacts.length && { artifacts }), ...(approvals?.length && { approvals })
   } };
 }
 
@@ -100,9 +101,9 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
  */
 export type Metadata = {
   project?: string; projectScope?: string; location?: WorkspaceChoice;
-  worker?: Worker; independentWorker?: true;
-  workerWait?: { task: TaskId; start: number; until: number };
-  title: string; archived: boolean; createdAt: number; profile: string; deadline: number; yoloScope?: string; timeLimit?: true;
+  delegations?: Worker[];
+  delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
+  title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;
   /** A bounded workspace operation currently using its own timeout on this top-level run. */
   toolTime?: { startedAt: number; limitMs: number };
   /** One final window for a reply already streaming when the deadline arrives. */
@@ -112,7 +113,7 @@ export type Metadata = {
 };
 export const Chat = defineDoc<Metadata>({
   kind: 'pipal.chat', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
-  initial: () => ({ title: 'New conversation', archived: false, createdAt: 0, profile: '', deadline: 0 }),
+  initial: () => ({ title: 'New conversation', archived: false, createdAt: 0, deadline: 0 }),
   checkpointWhen: () => true
 });
 
@@ -130,7 +131,7 @@ type WorkspaceStatus = Pick<ConversationSummary, 'location' | 'workspaceUnavaila
 
 export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspace: WorkspaceStatus): ConversationSummary {
   return {
-    id: String(id), title: meta.title, profile: meta.profile, ...(meta.project && { project: meta.project }), archived: meta.archived,
+    id: String(id), title: meta.title, ...(meta.project && { project: meta.project }), archived: meta.archived,
     thinkingLevel: agent.thinkingLevel ?? null,
     ...workspace,
     model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
@@ -189,8 +190,10 @@ export function snapshot(
     ...(compactionFailure && { lastCompactionFailure: { taskId: String(compactionFailure.taskId),
       trigger: compactionFailure.trigger, reason: publicFailureReason(compactionFailure.error) } }),
     ...(resumable && { resumableRunId: String(resumable) }),
-    ...(meta.worker && { worker: { conversationId: String(meta.worker.child), profile: meta.worker.profile,
-      status: meta.worker.status, approvals: requests?.get(meta.worker.child) } }),
+    ...(meta.delegations?.length && { delegations: meta.delegations.map(task => ({
+      conversationId: String(task.child), title: task.title, status: task.status === 'running' && requests.get(task.child)?.length ? 'waiting' as const : task.status,
+      ...(task.artifacts?.length && { artifacts: task.artifacts }), ...(requests.get(task.child)?.length && { approvals: requests.get(task.child) })
+    })) }),
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
     liveTools: (live.tools ?? []).map(tool => {

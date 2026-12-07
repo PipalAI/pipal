@@ -7,5 +7,5 @@ auth = "passkey"
 [storage]
 data_dir = "/var/lib/pipal"
 
-[profiles]
-dir = "/opt/pipal/agents"
+[agent]
+instructions = "/opt/pipal/agents/chat.md"

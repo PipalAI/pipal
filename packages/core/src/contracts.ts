@@ -83,9 +83,7 @@ export interface ModelInfo {
   supportsImages: boolean;
   thinkingLevels: ThinkingLevel[];
 }
-export interface ProfileInfo {
-  id: string;
-  name: string;
+export interface AgentInfo {
   model: string;
   thinkingLevel?: ThinkingLevel;
   workspace?: true;
@@ -95,21 +93,16 @@ export interface ProfileInfo {
   projects?: string[];
   canCreateProjects?: true;
 }
-export interface Profile extends Omit<ProfileInfo, 'model'> {
-  /** Omit to use the host default, or the parent model for a delegated task. */
-  model?: string;
+export interface AgentConfig {
   instructions: string;
-  extensions: string[];
-  /** Select every host-enabled capability, including installed integrations. */
-  allEnabledExtensions?: boolean;
-  delegates?: string[];
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
   maxTurns?: number;
 }
 export interface ConversationSummary {
   id: string;
   title: string;
   archived: boolean;
-  profile: string;
   model: string;
   thinkingLevel: ThinkingLevel | null;
   createdAt: number;
@@ -140,7 +133,8 @@ export interface HostedSearchMetadata {
 }
 export interface Delegation {
   conversationId: string;
-  profile: string;
+  title: string;
+  status: 'running' | 'waiting' | 'completed' | 'failed' | 'stopped';
   /** Artifacts the specialist published, on the parent's completed delegate result. */
   artifacts?: WebArtifactRef[];
   /** On the parent's live delegate call: the workspace actions the specialist waits on, which belong to its conversation. */
@@ -218,7 +212,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   lastCompactionFailure?: { taskId: string; trigger: CompactionTrigger; reason: ModelFailureReason };
   /** The interrupted run a top-level chat can resume. Used to deduplicate retries and reject stale requests. */
   resumableRunId?: string;
-  worker?: Delegation & { status: 'running' | 'completed' | 'failed' | 'stopped' };
+  delegations?: Delegation[];
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {
@@ -243,7 +237,6 @@ export interface SessionInfo {
 }
 export interface ConversationInput {
   title?: string;
-  profile?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel | null;
   project?: string;

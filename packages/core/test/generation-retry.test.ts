@@ -73,8 +73,7 @@ it.each(['before output', 'after text', 'after OpenAI search', 'after DeepSeek s
     const model = deepseek ? 'deepseek-flash' : 'gpt-5-mini';
     const options: RuntimeOptions = {
       dataDir, ...(deepseek ? { deepseekModel: model } : { openaiModel: model }),
-      hostedSearchEnabled: hosted, profiles: [{ id: 'test', name: 'Test', instructions: '',
-        extensions: hosted ? ['pipal.web-search'] : [] }]
+      hostedSearchEnabled: hosted, agent: { instructions: '' }
     };
     let first: ServerResponse;
     reply = (res, attempt) => {
@@ -133,7 +132,7 @@ it('honors a search reported only in the failed response', async () => {
     status: 'failed', error: { code: 'server_error', message: 'upstream stream read error' }, output: [call]
   } }));
   runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', hostedSearchEnabled: true,
-    profiles: [{ id: 'test', name: 'Test', instructions: '', extensions: ['pipal.web-search'] }] });
+    agent: { instructions: '' } });
   const { id } = await runtime.create();
   await runtime.submit(id, 'Search', 'one-input');
   await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'), { timeout: 4000 });
@@ -170,7 +169,7 @@ it('retries unfinished local arguments and the next empty generation, executing 
     answer(res);
   };
   runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', extensions: [extension],
-    profiles: [{ id: 'test', name: 'Test', instructions: '', extensions: [extension.name] }] });
+    agent: { instructions: '' } });
   const { id } = await runtime.create();
   await runtime.submit(id, 'Use the local tool', 'one-input');
   await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'), { timeout: 4000 });

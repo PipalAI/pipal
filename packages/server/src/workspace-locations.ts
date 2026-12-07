@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join, posix } from 'node:path';
 import { withAbortSignal } from '@earendil-works/chord/context';
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { developmentProject, executionLocation, RuntimeError, type WorkspaceBinding, type WorkspaceLocations } from '@pipal/core';
-import { sameWorkspaceSelection, workspaceLocations, type Profile, type WorkspaceLocation, type WorkspacePreferences, type WorkspaceSettings } from '@pipal/core/contracts';
+import { sameWorkspaceSelection, workspaceLocations, type WorkspaceLocation, type WorkspacePreferences, type WorkspaceSettings } from '@pipal/core/contracts';
 import { createDevelopmentTools, createLocalTools, localWorkspaceAccount, type DevelopmentConfig } from './development-workspace.ts';
 import { projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
 import { projectFileTools } from './project-coding.ts';
@@ -14,7 +14,7 @@ import { bashDefinition, cloneDefinition } from './project-tool-definitions.ts';
 
 type Config = { dataDir: string; enabledExtensions: readonly string[]; developmentWorkspace?: DevelopmentConfig; projectShell?: ProjectShellConfig };
 type OpenLocation = { binding: WorkspaceBinding; tools: Map<string, ToolRegistration>; lifetime: AbortController };
-type Stored = WorkspacePreferences & { legacy?: 'docker'; legacyDockerScope?: string };
+type Stored = WorkspacePreferences;
 
 function valid(input: WorkspacePreferences) {
   return input && Number.isSafeInteger(input.revision) && input.revision >= 0 && Array.isArray(input.enabled)
@@ -23,9 +23,9 @@ function valid(input: WorkspacePreferences) {
     && (input.defaultYolo === undefined || typeof input.defaultYolo === 'boolean');
 }
 
-export async function loadWorkspaceLocations(config: Config, profiles: Profile[]) {
-  if (profiles.some(profile => profile.extensions.includes(projectCodingName) && profile.extensions.includes(projectReadExtensionName))) {
-    throw new Error('A profile must choose either the isolated project reader or the host project reader.');
+export async function loadWorkspaceLocations(config: Config) {
+  if (config.enabledExtensions.includes(projectCodingName) && config.enabledExtensions.includes(projectReadExtensionName)) {
+    throw new Error('Enable either the workspace project reader or the host project reader, not both.');
   }
   const names = [projectShellName, projectCodingName].filter(name => config.enabledExtensions.includes(name));
   const data = await realpath(config.dataDir);
@@ -48,19 +48,10 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
   }
   try {
     prefs = JSON.parse(await readFile(path, 'utf8'));
-    if (!valid(prefs) || (prefs.legacy !== undefined && prefs.legacy !== 'docker') ||
-      (prefs.legacyDockerScope !== undefined && !/^[a-f0-9]{64}$/.test(prefs.legacyDockerScope))) throw new Error('Invalid saved workspace preferences.');
+    if (!valid(prefs)) throw new Error('Invalid saved workspace preferences.');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    // The runtime holds the store lock and has not opened SQLite yet. A configured destination
-    // on a fresh install is available for selection; only an upgrade imports its previous grant.
-    const upgrading = await stat(join(data, 'durable.sqlite')).then(info => info.isFile(), error => {
-      if (error.code === 'ENOENT') return false;
-      throw error;
-    });
-    const configured = ssh ? 'ssh' : docker ? 'docker' : null;
-    const initial = upgrading && names.length ? configured : null;
-    prefs = { enabled: initial ? [initial] : [], defaultLocation: initial, revision: 0, ...(initial === 'docker' && { legacy: 'docker' }) };
+    prefs = { enabled: [], defaultLocation: null, revision: 0 };
     firstStart = true;
   }
 
@@ -121,16 +112,10 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
     try { open.set(id, await probe(id)); }
     catch (error) { console.warn(`Workspace ${id} unavailable: ${(error as Error).message}`); }
   }));
-  // Older approval-mode chats did not record the volume's identity. Remember the migration
-  // target once so those chats cannot follow a subsequent volume or image replacement.
-  const dockerScope = open.get('docker')?.binding.scope;
-  if (prefs.legacy && !prefs.legacyDockerScope && dockerScope) {
-    prefs.legacyDockerScope = dockerScope;
-    await persist(prefs);
-  } else if (firstStart) await persist(prefs);
+  if (firstStart) await persist(prefs);
 
   function settings(): WorkspaceSettings {
-    const ids = workspaceLocations.filter(id => id !== 'docker' || docker || prefs.legacy || prefs.enabled.includes(id));
+    const ids = workspaceLocations.filter(id => id !== 'docker' || docker || prefs.enabled.includes(id));
     return { revision: prefs.revision, defaultLocation: prefs.defaultLocation, enabled: [...prefs.enabled],
       defaultYolo: prefs.defaultYolo ?? false, locations: ids.map(info) };
   }
@@ -147,7 +132,6 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
         if (retry || becameDefault || !prefs.enabled.includes(id)) pending.set(id, await probe(id));
       }
       const next = { ...prefs, revision: prefs.revision + 1, defaultLocation: input.defaultLocation, defaultYolo, enabled: [...input.enabled] };
-      if (next.legacy && !next.legacyDockerScope) next.legacyDockerScope = pending.get('docker')?.binding.scope;
       await persist(next);
       prefs = next;
     } catch (error) {
@@ -163,12 +147,11 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
     return settings();
   }
   const locations: WorkspaceLocations = {
-    settings, save, binding: id => open.get(id)?.binding, legacy: prefs.legacy,
+    settings, save, binding: id => open.get(id)?.binding,
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
-    },
-    get legacyDockerScope() { return prefs.legacyDockerScope; }
+    }
   };
 
   function route(definition: Omit<ToolRegistration, 'execute'>): ToolRegistration {
@@ -188,5 +171,5 @@ export async function loadWorkspaceLocations(config: Config, profiles: Profile[]
     { name: projectShellName, tools: [route(bashDefinition), ...(docker?.allow_git_clone ? [route(cloneDefinition)] : [])] },
     { name: projectCodingName, tools: projectFileTools.map(route) }
   ].filter(ext => names.includes(ext.name));
-  return { profiles, extensions, workspaceApproval: { scope: 'workspace-locations', extensions: names, locations } };
+  return { extensions, workspaceApproval: { scope: 'workspace-locations', extensions: names, locations } };
 }

@@ -21,7 +21,7 @@ declare global {
 const origin = 'https://pipal.example';
 const token = 'test-only-token';
 const first: ConversationSnapshot = {
-  id: '1', title: 'Delta', archived: false, profile: 'chat', model: 'faux/faux-1', thinkingLevel: null, createdAt: 0,
+  id: '1', title: 'Delta', archived: false, model: 'faux/faux-1', thinkingLevel: null, createdAt: 0,
   contextWindow: { used: 0, limit: null, source: 'estimated' }, status: 'idle', partial: '', liveTools: [],
   messages: [{ id: '1.0', role: 'user', text: 'Starting message' }, { id: '2.0', role: 'assistant', text: 'Reply' }]
 };
@@ -361,6 +361,9 @@ it.each([
   ['compactions', [{ taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { at: 'soon', reason: 'unavailable' } }]],
   ['lastCompactionFailure', { taskId: '4', trigger: 'threshold', reason: 'raw provider response' }],
   ['failureReason', 'raw provider response'],
+  ['delegations', 'not an array'],
+  ['delegations', [{ conversationId: '2', title: 'Review', status: 'unknown' }]],
+  ['delegations', [{ conversationId: 2, title: 'Review', status: 'running' }]],
   ['liveSearches', 'not an array'],
   ['liveSearches', [{ id: 'search', status: 'running', queries: [42] }]],
   ['messages', [{ ...first.messages[0], timestamp: 'now' }]],
@@ -372,7 +375,7 @@ it.each([
   ['messages', [{ ...first.messages[1], artifact: { id: 'a', title: 'Page' } }]],
   ['liveTools', [{ name: 'tool', status: 'running', output: '', approval: { taskId: 'task', park: 1, arguments: {} } }]],
   ['liveTools', [{ name: 'delegate', status: 'running', output: '', delegation: {
-    conversationId: '2', profile: 'reviewer', approvals: [{ name: 'tool', approval: { taskId: 'task', park: '1', arguments: '{}' } }]
+    conversationId: '2', title: 'Review', status: 'waiting', approvals: [{ name: 'tool', approval: { taskId: 'task', park: '1', arguments: '{}' } }]
   } }]]
 ] as const)('rejects malformed %s on full and delta frames (%j)', (field, value) => {
   const replica = conversationReplica(first.id);
@@ -426,7 +429,7 @@ it('exposes projected artifacts and approvals without publishing the artifact so
   })] });
   const { request, runtime } = await host(undefined, {
     extensions: [webArtifactsExtension, extension],
-    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name, extension.name] }],
+    agent: { model: 'faux/faux-1', instructions: '' },
     workspaceApproval: { scope, extensions: [extension.name] },
     mockResponse: ctx => {
       const tools = ctx.messages.filter(message => message.role === 'toolResult');

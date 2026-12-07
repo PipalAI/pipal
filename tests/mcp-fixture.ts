@@ -9,9 +9,9 @@ export const remoteTool = 'lookup-page';
 export const modelTool = 'mcp__docs__lookup_page_0a944487';
 
 export async function writeMcpConfig(root: string, mcpServers: Record<string, unknown>, enabled = ['mcp.docs']) {
-  const profiles = join(root, 'profiles');
+  const agents = join(root, 'agents');
   const config = join(root, 'pipal.toml');
-  await mkdir(profiles);
+  await mkdir(agents);
   await Promise.all([
     writeFile(config, `[mcp]
 config = "mcp.json"
@@ -19,19 +19,11 @@ config = "mcp.json"
 [extensions]
 enabled = ${JSON.stringify(enabled)}
 
-[profiles]
-dir = "profiles"
+[agent]
+instructions = "agents/chat.md"
 `),
     writeFile(join(root, 'mcp.json'), JSON.stringify({ mcpServers })),
-    ...['probe', 'plain'].map(id => writeFile(join(profiles, id + '.md'), `---
-id: ${id}
-name: MCP test
-provider: faux
-model: faux-1
-optional_extensions: ${id === 'probe' ? '[mcp.docs, mcp.offline]' : '[]'}
----
-Run the MCP test.
-`))
+    writeFile(join(agents, 'chat.md'), 'Run the MCP test.\n')
   ]);
   return config;
 }

@@ -24,8 +24,7 @@ test('downloads a usable patch and resumes verification in the same checkout aft
     await exec('git', ['checkout-index', '--all', '--prefix=' + clean + '/'], { cwd: checkout });
 
     const extensions = ['pipal.coding', 'pipal.bash'];
-    const profile = { id: 'developer', name: 'Developer', instructions: '', extensions };
-    const workspace = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: extensions }, [profile]);
+    const workspace = await loadWorkspaceLocations({ dataDir: root, enabledExtensions: extensions });
     await workspace.workspaceApproval.locations.save({ revision: 0, enabled: ['local'], defaultLocation: 'local' });
     const calls = [
       fauxToolCall('edit', { path: 'greet.txt', edits: [{ oldText: 'Helo', newText: 'Hello' }] }),
@@ -53,7 +52,7 @@ test('downloads a usable patch and resumes verification in the same checkout aft
       await page.getByRole('button', { name: 'Open workspace' }).click();
       await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
       const created = await page.request.post(url + 'api/v1/conversations', {
-        headers: { Origin: new URL(url).origin }, data: { profile: 'developer', location: 'local', project: 'pipal-scratch', yolo: true }
+        headers: { Origin: new URL(url).origin }, data: { location: 'local', project: 'pipal-scratch', yolo: true }
       });
       await expect(created).toBeOK();
       const { id } = await created.json();

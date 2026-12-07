@@ -2,10 +2,9 @@ import { mkdtempDisposable, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { createRuntime } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import { loadAgent } from '@pipal/core/agent';
 import { afterEach, expect, it, vi } from 'vitest';
 import { loadConfig } from '../packages/server/src/config.ts';
 import { loadMcpExtensions } from '../packages/server/src/mcp.ts';
@@ -53,7 +52,7 @@ it.each([
   ['stateless (default auto)', undefined, 'fallback'],
   ['stateless (configured auto)', 'auto', 'fallback'],
   ['stateless (explicit only)', '2026-07-28', 'explicit-only']
-] as const)('routes %s HTTP MCP tools by profile grant when another server is unavailable', async (_label, protocol, stateless) => {
+] as const)('routes enabled %s HTTP MCP tools when another server is unavailable', async (_label, protocol, stateless) => {
   await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
   vi.stubEnv('PIPAL_TEST_MCP_TOKEN', 'fixture-token');
   const server = await serveMcp({ authorization: 'Bearer fixture-token', stateless });
@@ -69,23 +68,21 @@ it.each([
     const runtime = await createRuntime({
       ...config,
       mockResponse: ctx => {
-        const prompt = ctx.messages.findLast(message => message.role === 'user');
-        const granted = contentText(prompt?.content ?? '') === 'Look up two pages.';
         const offered = getCurrentTools(ctx.messages).filter(tool => tool.name.startsWith('mcp__'));
-        expect(offered.map(tool => tool.name)).toEqual(granted ? [modelTool] : []);
-        if (granted) expect(offered[0].description).toBe('Look up a documentation page.');
+        expect(offered.map(tool => tool.name)).toEqual([modelTool]);
+        expect(offered[0].description).toBe('Look up a documentation page.');
         const results = ctx.messages.filter(message => message.role === 'toolResult');
-        const topic = (granted ? ['référence 1', 'missing'] : ['forbidden'])[results.length];
+        const topic = ['référence 1', 'missing'][results.length];
         return topic ? fauxAssistantMessage(fauxToolCall(modelTool, { topic }), { stopReason: 'toolUse' })
           : fauxAssistantMessage('Finished.');
       }
     }, async () => ({
-      profiles: await loadProfiles(config.profilesDir, config.enabledExtensions),
+      agent: { ...await loadAgent(config.agentInstructions), model: 'faux/faux-1' },
       extensions: await loadMcpExtensions(config.mcpServers)
     }));
     try {
-      async function run(profile: string, prompt: string) {
-        const { id } = await runtime.create({ profile });
+      async function run(prompt: string) {
+        const { id } = await runtime.create({});
         await runtime.submit(id, prompt, 'mcp-test');
         for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
           if (view.status === 'running') continue;
@@ -96,14 +93,10 @@ it.each([
         throw new Error('MCP chat did not finish.');
       }
 
-      const results = await run('probe', 'Look up two pages.');
+      const results = await run('Look up two pages.');
       expect(results.map(({ name, text, failed }) => ({ name, text, failed }))).toEqual([
         { name: modelTool, text: 'Documentation: référence 1', failed: false },
         { name: modelTool, text: 'No matching documentation page.', failed: true }
-      ]);
-      // Force a call even though the faux model was offered no MCP tools.
-      expect(await run('plain', 'Attempt the same tool without a grant.')).toEqual([
-        expect.objectContaining({ name: modelTool, failed: true })
       ]);
       expect(server.calls).toEqual([
         { name: remoteTool, arguments: { topic: 'référence 1' } },
@@ -141,11 +134,11 @@ it.each([['legacy', undefined], ['stateless', 'explicit-only']] as const)('cance
       ...config,
       mockResponse: () => fauxAssistantMessage(fauxToolCall(modelTool, { topic: 'hold' }), { stopReason: 'toolUse' })
     }, async () => ({
-      profiles: await loadProfiles(config.profilesDir, config.enabledExtensions),
+      agent: { ...await loadAgent(config.agentInstructions), model: 'faux/faux-1' },
       extensions: await loadMcpExtensions(config.mcpServers)
     }));
     try {
-      const { id } = await runtime.create({ profile: 'probe' });
+      const { id } = await runtime.create({});
       await runtime.submit(id, 'Look up a page.', 'stop-mcp');
       const calls = () => server.requests.filter(request => request.method === 'tools/call');
       await expect.poll(calls, { timeout: 5000 }).toHaveLength(1);
@@ -187,9 +180,9 @@ it('shares the stateless timeout across connection setup and tool execution', as
       mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult')
         ? fauxAssistantMessage('Finished.')
         : fauxAssistantMessage(fauxToolCall(modelTool, { topic: 'slow' }), { stopReason: 'toolUse' })
-    }, async () => ({ profiles: await loadProfiles(config.profilesDir, config.enabledExtensions), extensions }));
+    }, async () => ({ agent: { ...await loadAgent(config.agentInstructions), model: 'faux/faux-1' }, extensions }));
     try {
-      const { id } = await runtime.create({ profile: 'probe' });
+      const { id } = await runtime.create({});
       await runtime.submit(id, 'Look up a page.', 'mcp-deadline');
       await expect.poll(async () => (await runtime.get(id)).messages.find(message => message.role === 'tool'), { timeout: 5000 })
         .toMatchObject({ name: modelTool, failed: true, text: expect.stringContaining('request timed out') });

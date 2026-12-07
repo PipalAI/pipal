@@ -16,8 +16,8 @@ function workspaceTools() {
     replay: 'unsafe',
     async execute() { executions++; return {}; }
   })] });
-  const developer = { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
-  return { extension, developer, workspaceApproval: { scope: 'fixture', extensions: [extension.name] }, executions: () => executions };
+  const agent = { model: 'faux/faux-1', instructions: '' };
+  return { extension, agent, workspaceApproval: { scope: 'fixture', extensions: [extension.name] }, executions: () => executions };
 }
 
 async function signIn(page: Page, url: string, token: string) {
@@ -50,7 +50,7 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
     }
   })] });
   await withBrowserHost({
-    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    agent: { model: 'faux/faux-1', instructions: '' },
     extensions: [extension], workspaceApproval: { scope: 'fixture', extensions: [extension.name] },
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Checks finished.')
       : fauxAssistantMessage([fauxToolCall('bash', { command: 'node --version', description: 'Check Node version' }),
@@ -126,9 +126,9 @@ test('resumes a timed-out reply after reload and keeps the composer draft', asyn
 });
 
 test('approves an isolated command and saves the per-chat YOLO setting', async ({ page }) => {
-  const { extension, developer, workspaceApproval, executions } = workspaceTools();
+  const { extension, agent, workspaceApproval, executions } = workspaceTools();
   await withBrowserHost({
-    extensions: [extension], profiles: [developer], workspaceApproval,
+    extensions: [extension], agent, workspaceApproval,
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Command finished.')
       : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })
@@ -186,10 +186,10 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
 });
 
 test('flags hidden characters and content below the fold in an approval', async ({ page }) => {
-  const { extension, developer, workspaceApproval, executions } = workspaceTools();
+  const { extension, agent, workspaceApproval, executions } = workspaceTools();
   const command = 'npm test \u202e\u2066; rm -rf ./src \u2069\u2066# cleanup\u2069\u202c' + '\u00a0'.repeat(1500) + '; rm -rf ./docs';
   await withBrowserHost({
-    extensions: [extension], profiles: [developer], workspaceApproval,
+    extensions: [extension], agent, workspaceApproval,
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Command denied.')
       : fauxAssistantMessage(fauxToolCall('bash', { command }), { stopReason: 'toolUse' })
@@ -214,8 +214,8 @@ test('flags hidden characters and content below the fold in an approval', async 
 });
 
 test('explains a stale approval and accepts a fresh decision when it asks again', async ({ page }) => {
-  const { extension, developer, workspaceApproval } = workspaceTools();
-  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval }, async ({ url, token }) => {
+  const { extension, agent, workspaceApproval } = workspaceTools();
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async ({ url, token }) => {
     await signIn(page, url, token);
     const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Stale approval' } });
     await expect(created).toBeOK();
@@ -264,33 +264,31 @@ test('explains a stale approval and accepts a fresh decision when it asks again'
   });
 });
 
-test('shows a specialist approval in the sidebar and parent chat without opening its transcript', async ({ page, isMobile }) => {
-  const { extension, developer, workspaceApproval, executions } = workspaceTools();
+test('shows a delegated task approval in the sidebar and parent chat without opening its transcript', async ({ page, isMobile }) => {
+  const { extension, agent, workspaceApproval, executions } = workspaceTools();
   await withBrowserHost({
-    extensions: [extension], workspaceApproval, profiles: [
-      { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] }, developer
-    ],
+    extensions: [extension], workspaceApproval, agent,
     mockResponse: ctx => {
       const answered = ctx.messages.at(-1)?.role === 'toolResult';
-      if (contentText(ctx.messages.find(message => message.role === 'user')?.content ?? '') === 'Check the directory.') {
+      if (contentText(ctx.messages.find(message => message.role === 'user')?.content ?? '').replace(/^<pipal_request_time>[\s\S]*?<\/pipal_request_time>\s*/, '') === 'Check the directory.') {
         return answered ? fauxAssistantMessage('Command finished.') : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' });
       }
       return answered ? fauxAssistantMessage('Developer checked it.')
-        : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'developer', task: 'Check the directory.' }), { stopReason: 'toolUse' });
+        : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Check the directory.' }), { stopReason: 'toolUse' });
     }
   }, async ({ url, token }) => {
     const streams = new Set<string>();
     page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/events')) streams.add(new URL(request.url()).pathname); });
     await signIn(page, url, token);
     await send(page, 'Ask Developer to check the directory.');
-    const toggle = page.getByRole('button', { name: /^Developer transcript/ });
+    const toggle = page.getByRole('button', { name: /^Check the directory. transcript/ });
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     await expect(toggle).toContainText('· waiting for approval');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect((await toggle.boundingBox())!.height).toBeLessThan(60);
     await expect(approval).toHaveCount(1);
     await expect(approval).toContainText('"command": "pwd"');
-    await expect(page.getByRole('status').filter({ hasText: /^Developer needs approval for bash\.$/ })).toBeAttached();
+    await expect(page.getByRole('status').filter({ hasText: /^Check the directory. needs approval for bash\.$/ })).toBeAttached();
     // The request arrives with the parent chat's own stream.
     expect(streams.size).toBe(1);
     await page.goto(new URL('chats/new', url).href);
@@ -301,7 +299,7 @@ test('shows a specialist approval in the sidebar and parent chat without opening
     await waiting.click();
     await expect(approval).toBeVisible();
     await toggle.click();
-    const transcript = page.getByRole('region', { name: 'Developer transcript' });
+    const transcript = page.getByRole('region', { name: 'Check the directory. transcript' });
     await expect(transcript.getByRole('region', { name: 'Workspace approval' })).toBeVisible();
     await expect(approval).toHaveCount(1);
     await expect(toggle).toContainText('· waiting for approval');
@@ -316,31 +314,30 @@ test('shows a specialist approval in the sidebar and parent chat without opening
     await expect(approval).toHaveCount(0);
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('/session');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    const usage = page.getByRole('table', { name: 'Chat and specialist usage' });
-    await expect(usage.getByRole('rowheader')).toHaveText(['This chat', 'Specialists (1)', 'Total']);
+    const usage = page.getByRole('table', { name: 'Chat and delegated task usage' });
+    await expect(usage.getByRole('rowheader')).toHaveText(['This chat', 'Delegated tasks (1)', 'Total']);
     await page.getByRole('button', { name: 'Close session info' }).click();
     if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
     await expect(waiting).toHaveCount(0);
   });
 });
 
-test('shows one card for a specialist request whether or not its transcript is open', async ({ page }) => {
+test('shows one card for a delegated task request whether or not its transcript is open', async ({ page }) => {
   // The specialist's request stays visible after a restart that leaves the host without project tools.
-  const { developer } = workspaceTools();
-  await withBrowserHost({ profiles: [
-    { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] }, { ...developer, extensions: [] }
-  ] }, async ({ url, token }) => {
+  const { agent } = workspaceTools();
+  await withBrowserHost({ agent }, async ({ url, token }) => {
     await signIn(page, url, token);
     const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Delegated check' } });
     await expect(created).toBeOK();
     const parent: ConversationSnapshot = await created.json();
     const approval = { taskId: '27', park: 3, arguments: '{\n  "command": "pwd"\n}', stale: true as const };
-    const delegation = { conversationId: '98765', profile: 'developer' };
-    const child: ConversationSnapshot = { ...parent, id: delegation.conversationId, profile: delegation.profile, status: 'running',
+    const delegation = { conversationId: '98765', title: 'Check the directory.', status: 'running' as const };
+    const child: ConversationSnapshot = { ...parent, id: delegation.conversationId, status: 'running',
       messages: [{ id: '10', role: 'user', text: 'Check the directory.' }], liveTools: [{ name: 'bash', status: 'sleeping', output: '', approval }] };
     parent.status = 'running';
     // The parent's delegate slot carries the request, which also appears in the specialist's snapshot.
-    parent.liveTools = [{ name: 'delegate', status: 'sleeping', output: '', delegation: { ...delegation, approvals: [{ name: 'bash', approval }] } }];
+    parent.liveTools = [];
+    parent.delegations = [{ ...delegation, status: 'waiting', approvals: [{ name: 'bash', approval }] }];
     const streams = new Set<string>();
     for (const snapshot of [parent, child]) {
       await page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => {
@@ -358,38 +355,38 @@ test('shows one card for a specialist request whether or not its transcript is o
     });
     await page.goto(url + 'chats/' + parent.id);
     const cards = page.getByRole('region', { name: 'Workspace approval' });
-    const toggle = page.getByRole('button', { name: /^Developer transcript/ });
+    const toggle = page.getByRole('button', { name: /^Check the directory. transcript/ });
     await expect(toggle).toContainText('· waiting for approval');
     await expect(cards).toHaveCount(1);
     await expect(cards).toContainText('Approve bash in this workspace?');
     await expect(cards).toContainText('This request was made under a previous workspace configuration.');
-    await expect(page.getByRole('status').filter({ hasText: /^Developer needs approval for bash\.$/ })).toBeAttached();
+    await expect(page.getByRole('status').filter({ hasText: /^Check the directory. needs approval for bash\.$/ })).toBeAttached();
     expect(streams.has(child.id)).toBe(false);
     await toggle.click();
-    await expect(page.getByRole('region', { name: 'Developer transcript' }).getByRole('region', { name: 'Workspace approval' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Check the directory. transcript' }).getByRole('region', { name: 'Workspace approval' })).toBeVisible();
     await expect(cards).toHaveCount(1);
     await cards.getByRole('button', { name: 'Approve', exact: true }).click();
     // The decision goes to the specialist's conversation and names the park on the parent's delegate slot.
     await expect.poll(() => decisions).toEqual(['98765/workspace-approvals/27 {"allow":true,"park":3}']);
     child.liveTools = [{ name: 'bash', status: 'running', output: '' }];
-    parent.liveTools = [{ name: 'delegate', status: 'sleeping', output: '', delegation }];
+    parent.delegations = [delegation];
     await expect(cards).toHaveCount(0);
-    await expect(toggle).toContainText('· sleeping');
+    await expect(toggle).toContainText('· running');
     await expect(page.getByRole('status').filter({ hasText: /needs approval/ })).toHaveCount(0);
   });
 });
 
 test('offers the YOLO setting when the host comes back with project access', async ({ page }) => {
-  const { extension, developer, workspaceApproval } = workspaceTools();
-  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval }, async ({ url, token }) => {
+  const { extension, agent, workspaceApproval } = workspaceTools();
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async ({ url, token }) => {
     await signIn(page, url, token);
     const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Restarted host' } });
     await expect(created).toBeOK();
     const snapshot: ConversationSnapshot = await created.json();
     // Until the restart, the host reports no project access.
     let restarted = false;
-    await page.route('**/api/v1/profiles', route => restarted ? route.fallback()
-      : route.fulfill({ json: [{ id: developer.id, name: developer.name, model: developer.model }] }));
+    await page.route('**/api/v1/agent', route => restarted ? route.fallback()
+      : route.fulfill({ json: { model: agent.model } }));
     // Each stream ends at once, so the browser keeps reconnecting, as it does while the host restarts.
     await page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => route.fulfill({
       contentType: 'text/event-stream', body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
@@ -405,8 +402,8 @@ test('offers the YOLO setting when the host comes back with project access', asy
 });
 
 test('remembers the development project in a new chat and pins the original selection', async ({ page }) => {
-  const { extension, developer, workspaceApproval } = workspaceTools();
-  await withBrowserHost({ extensions: [extension], profiles: [developer],
+  const { extension, agent, workspaceApproval } = workspaceTools();
+  await withBrowserHost({ extensions: [extension], agent,
     workspaceApproval: { ...workspaceApproval, projects: [
       { id: 'source', directory: '/srv/source', scope: 'source' }, { id: 'second', directory: '/srv/second', scope: 'second' }
     ] }
@@ -438,9 +435,9 @@ test('remembers the development project in a new chat and pins the original sele
 });
 
 test('suggests scratch and lets a user name a project before sending the first message', async ({ page }) => {
-  const { extension, developer, workspaceApproval } = workspaceTools();
+  const { extension, agent, workspaceApproval } = workspaceTools();
   const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
-  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval: {
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval: {
     ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
   } }, async ({ url, token }) => {
     await signIn(page, url, token);
@@ -485,9 +482,9 @@ test('suggests scratch and lets a user name a project before sending the first m
 });
 
 test('offers scratch directly alongside a remembered project before its directory exists', async ({ page }) => {
-  const { extension, developer, workspaceApproval } = workspaceTools();
+  const { extension, agent, workspaceApproval } = workspaceTools();
   const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
-  await withBrowserHost({ extensions: [extension], profiles: [developer], workspaceApproval: {
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval: {
     ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
   } }, async ({ url, token }) => {
     await signIn(page, url, token);
@@ -518,7 +515,7 @@ test('offers scratch directly alongside a remembered project before its director
 });
 
 function locationFixture() {
-  const { developer, extension, workspaceApproval } = workspaceTools();
+  const { agent, extension, workspaceApproval } = workspaceTools();
   let settings: WorkspaceSettings = { revision: 0, enabled: [], defaultLocation: null, locations: [
     { id: 'local', account: 'pipal', host: 'chat', directory: '/local/projects' },
     { id: 'ssh', account: 'builder', host: 'build', directory: '/remote/projects' }
@@ -541,7 +538,7 @@ function locationFixture() {
       return settings;
     }
   };
-  return { profiles: [developer], extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
+  return { agent, extensions: [extension], workspaceApproval: { ...workspaceApproval, locations } };
 }
 
 test('starts new chats in YOLO mode by default and remembers a draft approval override', async ({ page }) => {
@@ -857,7 +854,7 @@ test('retries an unavailable SSH workspace and retains the saved default after a
   });
 });
 
-test('recovers an older SSH draft and its lost create reply after the default changes', async ({ page }) => {
+test('recovers an SSH draft and its lost create reply after the default changes', async ({ page }) => {
   const options = locationFixture();
   const prefs = options.workspaceApproval.locations.settings();
   prefs.enabled = ['local', 'ssh'];
@@ -867,7 +864,7 @@ test('recovers an older SSH draft and its lost create reply after the default ch
     const chip = page.getByRole('button', { name: /^Runtime settings/ });
     await expect(chip).toContainText('SSH machine · pipal-scratch');
     const headers = { Origin: new URL(url).origin };
-    const settings = { profile: 'developer', model: 'faux/faux-1', thinkingLevel: null, project: 'Old checkout' };
+    const settings = { model: 'faux/faux-1', thinkingLevel: null, location: 'ssh' as const, project: 'Old checkout' };
     const attempt = { ...settings, title: 'Continue the original checkout', requestId: crypto.randomUUID() };
     const created = await page.request.post(url + 'api/v1/conversations', { headers, data: attempt });
     await expect(created).toBeOK();
@@ -878,7 +875,7 @@ test('recovers an older SSH draft and its lost create reply after the default ch
       headers, data: { revision: prefs.revision, enabled: prefs.enabled, defaultLocation: 'local' }
     })).toBeOK();
     await page.evaluate(({base, settings, attempt}) => {
-      sessionStorage.setItem('pipal.draft:' + base + ':', JSON.stringify({
+      sessionStorage.setItem('pipal.draft:v2:' + base + ':', JSON.stringify({
         text: attempt.title, attachments: [], settings, creation: attempt
       }));
     }, {base: new URL(url).pathname, settings, attempt});

@@ -80,12 +80,12 @@
       </section>
       {#if info.specialists}
         <section>
-          <h3>Chat and specialist usage</h3>
-          <table aria-label="Chat and specialist usage">
+          <h3>Chat and delegated task usage</h3>
+          <table aria-label="Chat and delegated task usage">
             <thead><tr><th>Conversation</th><th>Tokens</th><th>Est. cost</th></tr></thead>
             <tbody>
               <tr><th scope="row">This chat</th><td>{count.format(info.tokens.total)}</td><td>{dollars.format(info.cost)}</td></tr>
-              <tr><th scope="row">Specialists ({info.specialists.count})</th><td>{count.format(info.specialists.tokens)}</td><td>{dollars.format(info.specialists.cost)}</td></tr>
+              <tr><th scope="row">Delegated tasks ({info.specialists.count})</th><td>{count.format(info.specialists.tokens)}</td><td>{dollars.format(info.specialists.cost)}</td></tr>
               <tr><th scope="row">Total</th><td>{count.format(info.tokens.total + info.specialists.tokens)}</td><td>{dollars.format(info.cost + info.specialists.cost)}</td></tr>
             </tbody>
           </table>

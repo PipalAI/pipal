@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable';
-import { Chat } from '../src/view.ts';
 import { createRuntime } from '../src/index.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
 import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
@@ -140,8 +139,7 @@ it.each(['web_search', 'web_search_2025_08_26', 'web_search_preview'])(
 );
 
 it('keeps hosted search out of Pi compaction requests even in a granted conversation', async () => {
-  const profile = { id: 'research', name: 'Research', instructions: '', extensions: ['pipal.web-search'] };
-  const extension = createHostedSearchExtension(new Map([[profile.id, profile]]));
+  const extension = createHostedSearchExtension();
   const extensions = createRegistry();
   extensions.install(extension);
   const harness = await Harness.open(new MemoryStorage(), {
@@ -159,8 +157,7 @@ it('keeps hosted search out of Pi compaction requests even in a granted conversa
   ], request));
   try {
     const conv = await harness.root(ctx, {
-      agent: { extensions: [extension], model: { provider: 'openai', modelId } },
-      init: async (tx, id) => { (await tx.doc(Chat, id)).profile = profile.id; }
+      agent: { extensions: [extension], model: { provider: 'openai', modelId } }
     });
     for (const content of ['Earlier research.', 'Latest question.']) {
       await conv.submit({ type: 'write', entry: { kind: 'test.history', model: [{ role: 'user', content, timestamp: 1 }] } }, ctx);
@@ -190,7 +187,7 @@ it('requests a text-only Responses closeout when local and hosted tools are enab
     ], capture)));
   const runtime = await createRuntime({
     dataDir: dir, maxTurns: 2, hostedSearchEnabled: true, extensions: [webArtifactsExtension],
-    profiles: [{ id: 'test', name: 'Test', model: 'openai/' + modelId, instructions: '', extensions: ['pipal.web-search', webArtifactsExtension.name] }]
+    agent: { model: 'openai/' + modelId, instructions: '' }
   });
   try {
     const { id } = await runtime.create();

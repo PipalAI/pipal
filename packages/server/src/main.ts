@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { getRequestListener } from '@hono/node-server';
 import { createRuntime } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import { loadAgent } from '@pipal/core/agent';
 import { contains, createWorkspaceExtension } from '@pipal/core/workspace';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import pipal from '../../../package.json' with { type: 'json' };
@@ -47,7 +47,7 @@ async function start() {
   let passkeys: PasskeyStore | undefined;
   try {
     runtime = await createRuntime({ ...config, dataDir: data }, async () => {
-      const profiles = await loadProfiles(config.profilesDir, config.enabledExtensions);
+      const agent = await loadAgent(config.agentInstructions);
       const modules = await loadExtensionModules(config.extensionModules, data);
       for (const mod of modules) if (mod.fetch) extensionRoutes.set(mod.name, mod.fetch);
       const extensions = modules.filter(mod => mod.tools?.length || mod.sections?.length).map(({ fetch, ...extension }) => extension);
@@ -59,7 +59,7 @@ async function start() {
         const { createProjectReadExtension } = await import('./coding.ts');
         extensions.push(await createProjectReadExtension(config.codingRoot, data));
       }
-      const project = await loadWorkspaceLocations({ ...config, dataDir: data }, profiles);
+      const project = await loadWorkspaceLocations({ ...config, dataDir: data });
       extensions.push(...project.extensions);
       if (config.workspaceRoot) extensions.push(await createWorkspaceExtension(config.workspaceRoot, data));
       if (config.enabledExtensions.includes(codemodeExtensionName)) {
@@ -77,7 +77,7 @@ async function start() {
         const { loadMcpExtensions } = await import('./mcp.ts');
         extensions.push(...await loadMcpExtensions(mcpServers));
       }
-      return { profiles: project.profiles, extensions, workspaceApproval: project.workspaceApproval };
+      return { agent, extensions, workspaceApproval: project.workspaceApproval };
     });
     const options = { ...config, extensionRoutes, shutdown: shutdown.signal, runtime, dataDir: data, webRoot: web, basePath };
     if (config.authMode === 'passkey') {

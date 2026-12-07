@@ -2,8 +2,7 @@ import type { Api, AssistantMessage, Model, StreamOptions } from '@earendil-work
 import type { Provider } from '@earendil-works/pi-ai/models';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { defineExtension, GenerationTask, hook } from '@earendil-works/pi-durable';
-import { Chat } from './view.ts';
-import { hostedSearchExtensionName, type Profile } from './contracts.ts';
+import { hostedSearchExtensionName } from './contracts.ts';
 import { hostedSearchAdapter } from './hosted-search-capabilities.ts';
 import { withSearchMetadata } from './search-metadata.ts';
 import { record } from './hosted-search-adapter.ts';
@@ -20,16 +19,12 @@ export function hostedSearchPayload(payload: unknown, model: Model<Api>) {
   return { ...body, tools: [{ type: adapter.toolType }, ...tools] };
 }
 
-export function createHostedSearchExtension(profiles: ReadonlyMap<string, Profile>) {
+export function createHostedSearchExtension() {
   return defineExtension({
     name: hostedSearchExtensionName,
     hooks: [hook(GenerationTask, {
-      async beforeProviderRequest({ payload, model }, api, ctx) {
-        // A recovered generation may still select an extension its profile has since lost.
-        const chat = await api.snapshot(Chat, api.conversationId, ctx);
-        if (chat && profiles.get(chat.profile)?.extensions.includes(hostedSearchExtensionName)) {
-          return { payload: hostedSearchPayload(payload, model) };
-        }
+      beforeProviderRequest({ payload, model }) {
+        return { payload: hostedSearchPayload(payload, model) };
       }
     })]
   });

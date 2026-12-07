@@ -27,7 +27,7 @@ for (const mode of ['blocking', 'background']) {
     })] });
     const release = Promise.withResolvers<void>();
     await withBrowserHost({
-      extensions: [setup], profiles: [{ id: 'chat', name: 'Chat', instructions: '', extensions: [setup.name] }],
+      extensions: [setup], agent: { instructions: '' },
       mockResponse: async ctx => {
         if (getCurrentSystemPrompt(ctx.messages).includes('context summarization assistant')) {
           await release.promise;

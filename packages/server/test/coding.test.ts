@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { createRuntime } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import { loadAgent } from '@pipal/core/agent';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createProjectReadExtension } from '../src/coding.ts';
 
@@ -21,12 +21,12 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-async function run(profile: string, calls: ReturnType<typeof fauxToolCall>[]) {
+async function run(calls: ReturnType<typeof fauxToolCall>[]) {
   const extensions = [await createProjectReadExtension(project, data)];
-  const profiles = await loadProfiles(fileURLToPath(new URL('../../../agents/', import.meta.url)), extensions.map(e => e.name));
+  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/chat.md', import.meta.url)));
   let offered: string[] = [];
   const runtime = await createRuntime({
-    profiles, extensions, dataDir: data,
+    agent, extensions, dataDir: data, delegationEnabled: false,
     mockResponse: ctx => {
       const index = ctx.messages.filter(msg => msg.role === 'toolResult').length;
       if (index === 0) offered = getCurrentTools(ctx.messages).map(tool => tool.name);
@@ -35,7 +35,7 @@ async function run(profile: string, calls: ReturnType<typeof fauxToolCall>[]) {
     }
   });
   try {
-    const { id } = await runtime.create({ profile });
+    const { id } = await runtime.create();
     await runtime.submit(id, 'Use the project tools.', 'coding-test');
     for await (const view of runtime.watch(id, AbortSignal.timeout(4500))) {
       if (view.status === 'idle') return { offered, results: view.messages.filter(msg => msg.role === 'tool') };
@@ -54,7 +54,7 @@ it('requires a dedicated project outside hidden directories and the home root', 
 
 it('lets Pipal inspect project files and rejects legacy writes and shell calls', async () => {
   await writeFile(join(project, 'feature.txt'), 'original\n');
-  const { offered, results } = await run('chat', [
+  const { offered, results } = await run([
     fauxToolCall('read', { path: 'feature.txt' }),
     fauxToolCall('write', { path: 'feature.txt', content: 'changed\n' }),
     fauxToolCall('edit', { path: 'feature.txt', edits: [{ oldText: 'original', newText: 'changed' }] }),
@@ -71,7 +71,7 @@ it('keeps host project access read-only and denies paths into private storage', 
   await writeFile(join(data, 'sentinel.txt'), 'private');
   await writeFile(join(project, '.gitignore'), 'node_modules\n');
   await writeFile(join(project, '.env'), 'private');
-  const { offered, results } = await run('chat', [
+  const { offered, results } = await run([
     fauxToolCall('ls', {}),
     fauxToolCall('read', { path: '.gitignore' }),
     fauxToolCall('read', { path: 'private-store/sentinel.txt' }),
@@ -89,7 +89,7 @@ it.skipIf(process.platform === 'win32')('rejects reads outside the project and t
   const target = join(root, 'outside.txt');
   await writeFile(target, 'outside');
   await symlink(root, join(project, 'link'));
-  const { results } = await run('chat', [
+  const { results } = await run([
     fauxToolCall('read', { path: 'link/outside.txt' }),
     fauxToolCall('read', { path: '../outside.txt' })
   ]);
@@ -106,7 +106,7 @@ it.skipIf(spawnSync('rg', ['--version']).status !== 0)('searches by glob and reg
   await mkdir(join(project, 'docs', 'nested'), { recursive: true });
   await writeFile(join(project, 'docs', 'nested', 'readme.md'), 'nested document');
   await link(join(data, 'sentinel.txt'), join(project, 'linked.txt'));
-  const { results } = await run('chat', [
+  const { results } = await run([
     fauxToolCall('find', { pattern: '*.txt' }),
     fauxToolCall('grep', { pattern: 'value [0-9]+', glob: '*.txt' }),
     fauxToolCall('find', { path: 'docs', pattern: 'nested/*.md' })

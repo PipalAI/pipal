@@ -72,7 +72,7 @@ it('stages a verified account model and restores its private credentials without
     { id: 'openai/gpt-5.4', name: 'Third model', thinkingLevels: ['off', 'low'] }
   ];
   expect(runtime.models).toMatchObject(expectedCatalog);
-  expect(runtime.profiles[0].model).toBe(runtime.chatgpt.status().model);
+  expect(runtime.agent.model).toBe(runtime.chatgpt.status().model);
   const { id, model } = await runtime.create();
   expect(model).toBe(runtime.chatgpt.status().model);
   const file = join(dir, 'chatgpt-auth.json');
@@ -394,8 +394,8 @@ it('uses the same account-restricted Pi model for request construction and the s
 });
 
 it('streams granted hosted search before any answer text and restores its activity and sources from SQLite', async () => {
-  const profile = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: ['pipal.web-search'] };
-  runtime = await createRuntime({ dataDir: dir, hostedSearchEnabled: true, profiles: [profile] });
+  const agent = { model: 'faux/faux-1', instructions: '' };
+  runtime = await createRuntime({ dataDir: dir, hostedSearchEnabled: true, agent });
   await runtime.chatgpt.login(interaction);
   const { id } = await runtime.create({ model: runtime.chatgpt.status().model });
   const release = Promise.withResolvers<void>();
@@ -451,9 +451,9 @@ it('streams granted hosted search before any answer text and restores its activi
     sources: [{ url: citation.url, title: citation.title }]
   });
   expect((await runtime.sessionInfo(id)).messages.toolCalls).toBe(1);
-  // Even when enabled on the host, the next conversation request must honor a revoked grant.
+  // The next conversation request must honor hosted search being disabled on the host.
   await runtime.close();
-  runtime = await createRuntime({ dataDir: dir, hostedSearchEnabled: true, profiles: [{ ...profile, extensions: [] }] });
+  runtime = await createRuntime({ dataDir: dir, hostedSearchEnabled: false, agent });
   transport.mockImplementationOnce(async (_url, init) => {
     expect(JSON.parse(String(init.body)).tools ?? []).not.toContainEqual({ type: 'web_search' });
     return new Response('data: ' + JSON.stringify({

@@ -212,10 +212,15 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
   .chat-search input { font-size:1rem; }
   .dock { padding-bottom:max(10px,env(safe-area-inset-bottom)); }
 }
-.delegation > button { display:flex; align-items:center; gap:.35rem; width:100%; padding:.5rem .7rem; text-align:start; background:none; border:0; font-size:.78rem; }
+.delegation-head { display:flex; align-items:center; gap:.25rem; }
+.delegation-head > button:first-child { display:flex; flex:1; min-width:0; align-items:center; gap:.35rem; width:100%; padding:.5rem .7rem; text-align:start; background:none; border:0; font-size:.78rem; min-height:32px; }
 .delegation .disclosure { display:inline-flex; }
 .delegation .disclosure svg { width:12px; height:12px; }
-.delegation > [aria-expanded=true] .disclosure { transform:rotate(90deg); }
-.delegate-status { color:var(--muted); }
+.delegation-head > [aria-expanded=true] .disclosure { transform:rotate(90deg); }
+.delegate-status { flex:none; color:var(--muted); }
 .delegate-approvals { display:grid; gap:.8rem; padding:.8rem; border-top:1px solid var(--line); }
 .delegate-status.attention { color:var(--pipal-foreground); font-weight:650; }
+
+.delegate-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.delegate-cancel { flex:none; min-height:32px; margin-inline-end:.4rem; padding:.25rem .4rem; font-size:.75rem; background:none; border:0; }
+@media (pointer:coarse) { .delegation-head > button { min-height:44px; } .delegate-cancel { min-width:44px; } }

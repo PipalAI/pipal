@@ -27,14 +27,18 @@
   {#if row.kind === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
   {:else if delegateActivity && row.message.role === 'tool' && row.message.delegation}
-    {@render delegateActivity(row.message.delegation, row.message.failed ? 'failed' : 'completed', false, row.message.text)}
+    {#if !snapshot?.delegations?.some(child => child.conversationId === row.message.delegation?.conversationId)}
+      {@render delegateActivity(row.message.delegation, row.message.delegation.status, false, row.message.text)}
+    {/if}
   {:else}
     <ChatEntry msg={row.message} {assistantName} {userName} {anchor}/>
   {/if}
 {/each}
 {#if snapshot}
-  {#if delegateActivity && snapshot.worker}
-    {@render delegateActivity(snapshot.worker, snapshot.worker.status, snapshot.worker.status === 'running', '')}
+  {#if delegateActivity}
+    {#each snapshot.delegations ?? [] as child (child.conversationId)}
+      {@render delegateActivity(child, child.status, child.status === 'running' || child.status === 'waiting', '')}
+    {/each}
   {/if}
   {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
   {#if snapshot.partial}
@@ -52,7 +56,9 @@
   {/if}
   {#each snapshot.liveTools as tool, index (transcript.liveToolKey(index))}
     {#if delegateActivity && tool.delegation}
-      {@render delegateActivity(tool.delegation, tool.status, true, '')}
+      {#if !snapshot.delegations?.some(child => child.conversationId === tool.delegation?.conversationId)}
+        {@render delegateActivity(tool.delegation, tool.delegation.status, true, '')}
+      {/if}
     {:else if tool.approval}
       {#key tool.approval.taskId}
         <WorkspaceApproval id={snapshot.id} name={tool.name} approval={tool.approval} {unauthorized}/>

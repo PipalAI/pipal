@@ -10,19 +10,19 @@ port = 8080
 [storage]
 data_dir = "./data"
 
-[profiles]
-dir = "./agents"
+[agent]
+instructions = "./agents/chat.md"
 
 [runtime]
 max_concurrent_runs = 2
 # Chats with project tools default to 50 tool rounds. Other chats default to 20.
-# Set a global limit to override those defaults. A lower profile limit still applies.
+# Set a global limit to override those defaults.
 # max_turns = 50
-# Shared by the chat and any explicitly configured delegates. Approval waits pause the clock. Git clones and Bash
+# The parent chat uses this budget; delegated tasks have independent budgets. Approval waits pause the clock. Git clones and Bash
 # use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
 # After a timeout or Stop, choose Resume response to continue in the same chat.
 run_timeout_ms = 120000
-# Independent development workers have their own time and turn budgets.
+# Independent delegated tasks have their own time and turn budgets.
 # worker_timeout_ms = 1200000
 # worker_max_turns = 100
 # Set OPENAI_API_KEY in the server environment before enabling a catalog model.
@@ -32,7 +32,7 @@ run_timeout_ms = 120000
 
 [extensions]
 # Omit enabled to use the default tool extensions. An explicit list replaces them.
-# enabled = ["pipal.system-diagnostics", "pipal.web-artifacts", "pipal.clock", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
+# enabled = ["pipal.delegate", "pipal.system-diagnostics", "pipal.web-artifacts", "pipal.clock", "pipal.web-search", "pipal.public-web", "pipal.coding", "pipal.bash"]
 # In Settings → Workspace, enable This machine to run approved commands as the
 # Pipal service user. Projects live under data_dir/projects. Local execution starts off.
 # "pipal.web-search" enables search through a compatible model provider.
@@ -57,8 +57,8 @@ run_timeout_ms = 120000
 # and Docker volume-subpath support. Files and Bash stay offline.
 # allow_git_clone = true
 # For a separate persistent SSH account, configure this backend in place of project_shell.
-# On upgrade, a previously configured SSH workspace stays enabled. With an explicit
-# list, include pipal.coding and pipal.bash (and pipal.delegate for workers).
+# Enable the SSH location in Settings after configuration. With an explicit
+# list, include pipal.coding and pipal.bash (and pipal.delegate for delegation).
 # [extensions.development_workspace]
 # host = "development"
 # user = "pipal-dev"
@@ -66,7 +66,6 @@ run_timeout_ms = 120000
 # projects_root = "/home/pipal-dev/projects"
 # The first chat suggests pipal-scratch. Users can enter their own folder name.
 # To load a custom tool, list its name in enabled; Pipal automatically receives its tools.
-# Custom profiles can use explicit extensions instead of all_enabled_extensions.
 # Disable pipal.clock before loading this example, which also defines current_time.
 # [extensions.modules]
 # "example.clock" = "./examples/tools/clock.mjs"

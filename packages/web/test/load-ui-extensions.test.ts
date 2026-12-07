@@ -3,7 +3,7 @@ import { loadUiExtensions } from '../src/lib/load-ui-extensions';
 import { isUiCommandAvailable, type UiCommand, type UiContext, type UiExtension } from '../src/lib/ui-extensions';
 
 const context: UiContext = {
-  conversationId: null, profile: 'chat', model: 'faux/faux-1', draft: '', canEditDraft: true, setDraft: vi.fn()
+  conversationId: null, model: 'faux/faux-1', draft: '', canEditDraft: true, setDraft: vi.fn()
 };
 function command(name: UiCommand['command']): UiCommand {
   return { command: name, label: name.slice(1), run: ctx => ctx.setDraft(name) };

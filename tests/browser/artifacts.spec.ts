@@ -40,9 +40,7 @@ async function send(page: Page, text: string) {
 
 test('publishes, previews and downloads an isolated web artifact', async ({ page, request }) => {
   await withBrowserHost({
-    extensions: [webArtifactsExtension], profiles: [{
-      id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name]
-    }],
+    extensions: [webArtifactsExtension], agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult')
       ? fauxAssistantMessage('The counter is ready.')
       : fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Interactive counter', html }), { stopReason: 'toolUse' })
@@ -96,16 +94,13 @@ test('publishes, previews and downloads an isolated web artifact', async ({ page
   });
 });
 
-test('shows a specialist’s artifact with its delegate result and revises it from the parent chat', async ({ page }) => {
+test('shows a child task’s artifact and revises it from the parent chat', async ({ page }) => {
   let revises = '';
   await withBrowserHost({
-    extensions: [webArtifactsExtension], profiles: [
-      { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name], delegates: ['developer'] },
-      { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name] }
-    ],
+    extensions: [webArtifactsExtension], agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => {
       const answered = ctx.messages.at(-1)?.role === 'toolResult';
-      switch (contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '')) {
+      switch (contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '').replace(/^<pipal_request_time>[\s\S]*?<\/pipal_request_time>\s*/, '')) {
         case 'Build the counter.':
           return answered ? fauxAssistantMessage('Published the counter.')
             : fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Delegated counter', html }), { stopReason: 'toolUse' });
@@ -114,14 +109,14 @@ test('shows a specialist’s artifact with its delegate result and revises it fr
             : fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Blue counter', html, revises }), { stopReason: 'toolUse' });
         default:
           return answered ? fauxAssistantMessage('Developer built it.')
-            : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'developer', task: 'Build the counter.' }), { stopReason: 'toolUse' });
+            : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Build the counter.' }), { stopReason: 'toolUse' });
       }
     }
   }, async ({ url, token }) => {
     await signIn(page, url, token);
     await send(page, 'Ask Developer for a counter.');
     await expect(page.getByText('Developer built it.', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^Developer transcript/ })).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('button', { name: /^Build the counter. transcript/ })).toHaveAttribute('aria-expanded', 'false');
     const card = page.getByRole('region', { name: 'Delegated counter' });
     await expect(card).toHaveCount(1);
     await card.getByRole('button', { name: 'Open preview' }).click();

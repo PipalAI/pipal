@@ -17,11 +17,7 @@ export const starters: Starter[] = [
   ['Diagnose a service', 'Help me diagnose this service issue. The symptoms are: ']
 ];
 
-const prefixes = [
-  ...starters.map(([, prompt]) => prompt),
-  // Replace a saved starter from before the specialist profiles were consolidated.
-  'Ask Code reviewer to check this patch for regressions, then explain which findings you agree with: '
-];
+const prefixes = starters.map(([, prompt]) => prompt);
 
 export function insertStarter(context: UiContext, prompt: string) {
   const previous = prefixes.find(prefix => context.draft.startsWith(prefix));

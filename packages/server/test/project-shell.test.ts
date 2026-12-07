@@ -48,7 +48,7 @@ async function open(scripts: Record<string, Call[]>) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-project-shell-'));
   const runtime = await createRuntime({
     dataDir, extensions: [shell],
-    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [projectShellName] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => {
       const prompt = JSON.stringify(ctx.messages.find(msg => msg.role === 'user'));
       const calls = Object.entries(scripts).find(([word]) => prompt.includes(word))?.[1] ?? [];

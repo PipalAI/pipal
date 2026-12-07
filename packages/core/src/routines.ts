@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import {
-  LiveDoc, defineDoc, defineSignal, defineTask, type Conversation, type ConversationId, type Harness, type LiveState, type SubmissionId,
+  LiveDoc, defineDoc, defineSignal, defineTask, type Conversation, type ConversationId, type Harness, type SubmissionId,
   type TaskId, type Tx
 } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
@@ -49,11 +49,17 @@ function validate(input: RoutineInput) {
   if (!input.prompt.trim() || input.prompt.length > messageLimit) throw new RuntimeError(400, `Supply a prompt of 1 to ${messageLimit} characters.`);
   return { name: input.name.trim(), prompt: input.prompt, schedule: input.schedule };
 }
-type LiveReader = (id: ConversationId) => Promise<Pick<LiveState, 'run' | 'tools'> | undefined>;
 /** The inputs of a chat's run while it waits for a workspace decision, in the chat or in a specialist it runs. */
-async function waitingInputs(read: LiveReader, id: ConversationId): Promise<ReadonlySet<SubmissionId>> {
-  const run = (await read(id))?.run;
-  return new Set(run && await awaitingApproval(read, id) ? run.inputs : []);
+async function waitingInputs(tx: Tx, id: ConversationId): Promise<ReadonlySet<SubmissionId>> {
+  const read = (child: ConversationId) => tx.doc(LiveDoc, child);
+  const live = await read(id);
+  if (!live.run) return new Set();
+  if (await awaitingApproval(read, id)) return new Set(live.run.inputs);
+  for (const child of (await tx.doc(Chat, id)).delegations ?? []) {
+    if (child.waiters?.some(waiter => live.tools?.some(tool => tool.taskId === waiter && tool.status === 'sleeping'))
+        && await awaitingApproval(read, child.child)) return new Set(live.run.inputs);
+  }
+  return new Set();
 }
 async function present(tx: Tx, item: StoredRoutine, waiting: ReadonlySet<SubmissionId>): Promise<Routine> {
   let lastRun: RoutineRun | null = null;
@@ -83,8 +89,10 @@ export async function hasRoutines(harness: Harness, id: ConversationId) {
 export async function listRoutines(harness: Harness, id: ConversationId) {
   const state = await harness.snapshot(Routines, id, context);
   if (!state?.items.length) return [];
-  const waiting = await waitingInputs(child => harness.snapshot(LiveDoc, child, context), id);
-  return harness.commit(tx => Promise.all(state.items.map(item => present(tx, item, waiting))), context);
+  return harness.commit(async tx => {
+    const waiting = await waitingInputs(tx, id);
+    return Promise.all(state.items.map(item => present(tx, item, waiting)));
+  }, context);
 }
 export async function listWorkspaceRoutines(harness: Harness) {
   const groups: RoutineGroup[] = [];
@@ -188,7 +196,7 @@ export function createRoutines(options: {
     return conv.commit(async tx => {
       const state = await tx.doc(Routines, conv.id);
       const item = apply(state, (await tx.doc(Chat, conv.id)).archived);
-      const result = item && await present(tx, item, await waitingInputs(id => tx.doc(LiveDoc, id), conv.id));
+      const result = item && await present(tx, item, await waitingInputs(tx, conv.id));
       await rearm(tx, conv.id, state);
       return result;
     }, context);

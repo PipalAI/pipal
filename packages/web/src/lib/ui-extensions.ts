@@ -5,7 +5,6 @@ export interface UiContext {
   /** IDs of browser extensions that registered successfully in this workspace. */
   readonly uiExtensions?: readonly string[];
   readonly conversationId: string | null;
-  readonly profile: string;
   readonly model: string;
   readonly thinkingLevel?: string | null;
   readonly draft: string;

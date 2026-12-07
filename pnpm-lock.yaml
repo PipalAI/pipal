@@ -251,9 +251,6 @@ importers:
       cron-parser:
         specifier: 5.10.7
         version: 5.10.7
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
 
   packages/server:
     dependencies:
@@ -2839,7 +2836,8 @@ snapshots:
 
   ws@8.23.0: {}
 
-  yaml@2.9.1: {}
+  yaml@2.9.1:
+    optional: true
 
   zimmerframe@1.1.5: {}
 

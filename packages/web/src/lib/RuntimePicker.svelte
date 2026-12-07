@@ -2,7 +2,7 @@
   import { dockerShellHint, projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
-  import type { ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
+  import type { ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
 
   type Choice = { id: string; name: string; disabled?: boolean };
   const approvalOptions = [
@@ -10,11 +10,10 @@
     { id: 'yolo', name: 'YOLO in this chat' }
   ];
   let {
-    profiles, models, profile, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onprofile, onmodel, onthinking, onopen
+    agent, models, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onmodel, onthinking, onopen
   }: {
-    profiles: ProfileInfo[];
+    agent?: AgentInfo;
     models: ModelInfo[];
-    profile: string;
     model: string;
     thinkingLevel: ThinkingLevel | null;
     disabled: boolean;
@@ -28,7 +27,6 @@
     onproject: (id: string) => void;
     yolo?: boolean;
     onyolo: (enabled: boolean) => void;
-    onprofile: (id: string) => void;
     onmodel: (id: string) => void;
     onthinking: (level: ThinkingLevel | null) => void;
     onopen: () => void;
@@ -41,8 +39,7 @@
   }
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
-  let activeProfile = $derived(profiles.find(item => item.id === profile));
-  let access = $derived(projectAccess(activeProfile, location));
+  let access = $derived(projectAccess(agent, location));
   let canName = $derived(!projectLocked && !!access?.canCreateProjects);
   let hasWorkspace = $derived(!!location && location !== 'none');
   let destination = $derived(location && [workspaceLabel(location), project].filter(Boolean).join(' · '));
@@ -53,14 +50,13 @@
   });
   let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
-  let profileLabel = $derived((profiles.length > 1 || !activeProfile) && profile !== 'chat' ? (activeProfile?.name ?? profile) : '');
   let levels = $derived(activeModel?.reasoning ? activeModel.thinkingLevels : []);
   let thinkingOptions = $derived([
     { id: '', name: thinkingLabel(null) },
     ...levels.map(id => ({ id, name: thinkingLabel(id) }))
   ]);
   let thinkingName = $derived(thinkingLabel(thinkingLevel));
-  let runtimeLabel = $derived(['Runtime settings', modelName, profileLabel && 'profile ' + profileLabel,
+  let runtimeLabel = $derived(['Runtime settings', modelName,
     destination || (project && 'project ' + project), levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
 
   export function open(field: 'model' | 'thinking' = 'model') {
@@ -101,10 +97,6 @@
 <button bind:this={trigger} class="runtime-chip" type="button" {disabled} popovertarget={panelId}
   aria-haspopup="dialog" aria-label={runtimeLabel} title={runtimeLabel}>
   <span class="model" class:secondary={hasWorkspace}>{modelName}</span>
-  {#if profileLabel}
-    <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
-    <span class="detail" class:secondary={hasWorkspace}>{profileLabel}</span>
-  {/if}
   {#if destination || project}
     <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
     <span class="detail" class:destination={!!destination} title={destination || project}>{destination || project}</span>
@@ -126,9 +118,6 @@
     </div>
     <button type="button" aria-label="Close runtime settings" popovertarget={panelId} popovertargetaction="hide"><Icon name="close" /></button>
   </div>
-  {#if profiles.length > 1 || !activeProfile}
-    {@render field('Profile', profile, profiles, onprofile)}
-  {/if}
   {#if locations.length && location}
     {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice), false, location === 'docker' ? panelId + '-docker' : undefined)}
   {/if}
@@ -158,7 +147,7 @@
   {#if levels.length}
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => onthinking(levels.find(level => level === id) ?? null))}
   {/if}
-  {#if location ? hasWorkspace && activeProfile?.locations : activeProfile?.workspace}
+  {#if location ? hasWorkspace && agent?.locations : agent?.workspace}
     {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => onyolo(id === 'yolo'), workspaceUnavailable)}
   {/if}
   {#if usingChatGPTPlan}

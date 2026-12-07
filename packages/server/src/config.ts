@@ -29,7 +29,7 @@ const settings = compile(obj({
     openai_model: opt(pathString),
     deepseek_model: opt(pathString)
   })),
-  profiles: opt(obj({ dir: opt(pathString) })),
+  agent: opt(obj({ instructions: opt(pathString) })),
   mcp: opt(obj({ config: pathString })),
   extensions: opt(obj({
     enabled: opt(arr(pathString, { uniqueItems: true })),
@@ -96,7 +96,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     }
   }
   const enabled = parsed.extensions?.enabled?.map(name => name.trim()) ?? [
-    'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
+    'pipal.delegate', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
     hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
   ];
   if (new Set(enabled).size !== enabled.length) throw invalid('extensions.enabled Duplicate extension name');
@@ -151,7 +151,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   return {
     host, port, origin: origin.origin, localOrigin, authMode,
     dataDir: resolve(root, parsed.storage?.data_dir?.trim() ?? 'data'),
-    profilesDir: resolve(root, parsed.profiles?.dir?.trim() ?? 'agents'),
+    agentInstructions: resolve(root, parsed.agent?.instructions?.trim() ?? 'agents/chat.md'),
     enabledExtensions,
     extensionModules,
     mcpServers,

@@ -50,7 +50,7 @@ async function run(...calls: ReturnType<typeof fauxToolCall>[]) {
   const { coding } = await createProjectTools(config);
   const runtime = await createRuntime({
     dataDir: join(root, 'data'), extensions: [coding],
-    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [coding.name] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => {
       const call = calls[ctx.messages.filter(msg => msg.role === 'toolResult').length];
       return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Done.');
@@ -107,7 +107,7 @@ it('delivers immutable workspace files, including an applicable Git patch, throu
   const dataDir = join(root, 'store');
   let runtime = await createRuntime({
     dataDir, extensions: [coding],
-    profiles: [{ id: 'developer', name: 'Developer', instructions: '', model: 'faux/faux-1', extensions: [coding.name] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => {
       const path = paths[ctx.messages.filter(msg => msg.role === 'toolResult').length];
       return path ? fauxAssistantMessage(fauxToolCall('publish_file', { path }), { stopReason: 'toolUse' }) : fauxAssistantMessage('Published.');
@@ -163,7 +163,7 @@ it('updates a published file while preserving both versions and checking revisio
   let call = fauxToolCall('publish_file', { path });
   const runtime = await createRuntime({
     dataDir: join(root, 'store'), extensions: [coding, webArtifactsExtension],
-    profiles: [{ id: 'developer', name: 'Developer', instructions: '', model: 'faux/faux-1', extensions: [coding.name, webArtifactsExtension.name] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Published.') : fauxAssistantMessage(call, { stopReason: 'toolUse' })
   });

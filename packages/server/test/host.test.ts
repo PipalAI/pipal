@@ -9,7 +9,7 @@ import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { createRuntime, type PipalRuntime } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import { loadAgent } from '@pipal/core/agent';
 import { withoutRequestTime } from '../../core/src/request-time.ts';
 import { loadAccessToken } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -18,7 +18,7 @@ import { systemDiagnosticsExtension } from '../src/system-diagnostics.ts';
 import { clockExtension } from '../src/clock.ts';
 import { publicWebExtension } from '../src/public-web.ts';
 
-const profilesDir = fileURLToPath(new URL('../../../agents/', import.meta.url));
+const instructionsFile = fileURLToPath(new URL('../../../agents/chat.md', import.meta.url));
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pipal-host-')); });
 afterEach(async () => {
@@ -37,15 +37,15 @@ it('loads TOML relative to its directory and fails on unsafe or unknown settings
   const path = join(root, 'settings.toml');
   await writeFile(path, '[server]\nport = 4321\n[storage]\ndata_dir = "./store"\n[runtime]\ndeepseek_model = "deepseek-flash"');
   expect(await loadConfig(path)).toMatchObject({
-    host: '127.0.0.1', origin: 'http://127.0.0.1:4321', dataDir: join(root, 'store'), profilesDir: join(root, 'agents'),
-    deepseekModel: 'deepseek-flash', delegationEnabled: false
+    host: '127.0.0.1', origin: 'http://127.0.0.1:4321', dataDir: join(root, 'store'), agentInstructions: join(root, 'agents/chat.md'),
+    deepseekModel: 'deepseek-flash', delegationEnabled: true
   });
   for (const source of ['[server]\nhost="0.0.0.0"', '[server]\norigin="http://remote.example"',
     '[server]\norigin="https://user:secret@remote.example"', '[runtime]\nmax_truns=2',
     '[extensions]\nenabled=["pipal.workspace"]', '[extensions]\nenabled=["unknown"]',
     '[extensions]\nenabled=["pipal.delegate","pipal.delegate"]', '[extensions.modules]\n"pipal.delegate"="test.mjs"',
     '[extensions.modules]\n"pipal.system-diagnostics"="test.mjs"', '[extensions.modules]\n"pipal.bash"="test.mjs"',
-    '[runtime]\napi_key="secret"']) {
+    '[runtime]\napi_key="secret"', '[profiles]\ndir="agents"']) {
     await writeFile(path, source);
     await expect(loadConfig(path)).rejects.toThrow();
   }
@@ -53,9 +53,9 @@ it('loads TOML relative to its directory and fails on unsafe or unknown settings
 
 it('trims config paths and names, rejects duplicate names and reports nested unknown keys', async () => {
   const path = join(root, 'settings.toml');
-  await writeFile(path, '[storage]\ndata_dir = " store "\n[extensions]\nenabled = [" example.clock "]\n[extensions.modules]\n" example.clock " = " clock.mjs "');
+  await writeFile(path, '[storage]\ndata_dir = " store "\n[agent]\ninstructions = " instructions.md "\n[extensions]\nenabled = [" example.clock "]\n[extensions.modules]\n" example.clock " = " clock.mjs "');
   await expect(loadConfig(path)).resolves.toMatchObject({
-    dataDir: join(root, 'store'),
+    dataDir: join(root, 'store'), agentInstructions: join(root, 'instructions.md'),
     extensionModules: [{ name: 'example.clock', file: join(root, 'clock.mjs') }]
   });
   for (const extra of ['example.clock', ' example.clock']) {
@@ -73,12 +73,12 @@ it.each([systemDiagnosticsExtension, publicWebExtension])('offers $name tools on
   for (const enabled of [false, true]) {
     await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(enabled ? [extension.name] : []));
     const config = await loadConfig(path);
-    const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
+    const agent = await loadAgent(instructionsFile);
     expect(config.extensionModules).toEqual([]);
     expect(config.hostedSearchEnabled).toBe(false);
     let offered: string[] = [];
     const runtime = await createRuntime({
-      ...config, profiles, extensions: enabled ? [extension] : [], mockResponse: ctx => {
+      ...config, agent, extensions: enabled ? [extension] : [], mockResponse: ctx => {
         offered = getCurrentTools(ctx.messages).map(tool => tool.name);
         return fauxAssistantMessage('Done.');
       }
@@ -102,9 +102,9 @@ it('adds Code Mode to saved chats while enabled and removes it when disabled', a
     await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(names));
     const config = await loadConfig(path);
     expect(config.extensionModules).toEqual([]);
-    const profiles = await loadProfiles(profilesDir, config.enabledExtensions);
+    const agent = await loadAgent(instructionsFile);
     return createRuntime({
-      ...config, profiles, extensions: enabled ? [systemDiagnosticsExtension, codemode] : [systemDiagnosticsExtension],
+      ...config, agent, extensions: enabled ? [systemDiagnosticsExtension, codemode] : [systemDiagnosticsExtension],
       mockResponse: ctx => {
         const message = ctx.messages.findLast(message => message.role === 'user');
         const user = contentText(message ? withoutRequestTime(message) : '');
@@ -128,7 +128,7 @@ it('adds Code Mode to saved chats while enabled and removes it when disabled', a
   };
   let runtime = await start(false);
   try {
-    const { id } = await runtime.create({ profile: 'chat' });
+    const { id } = await runtime.create({});
     await submit(runtime, id, 'before opt-in');
     expect(offered.get('before opt-in')).toContain('system_overview');
     expect(offered.get('before opt-in')).not.toContain('codemode');
@@ -156,10 +156,10 @@ it('offers the clock, web fallback and enabled app tools together without specia
   const save = vi.fn(async () => ({ output: [{ type: 'text' as const, text: 'Saved note 42.' }] }));
   const notes = { name: 'mcp.notes', tools: [{ name: 'save_note', description: 'Save a note.', parameters: { type: 'object', properties: {} }, execute: save }] };
   const extensions = [clockExtension, publicWebExtension, notes];
-  const profiles = await loadProfiles(profilesDir, extensions.map(ext => ext.name));
+  const agent = await loadAgent(instructionsFile);
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Title: Hacker News\nContent: A recent story', { headers: { 'content-type': 'text/plain' } }));
   const calls = [fauxToolCall('current_time', {}), fauxToolCall('read_url', { url: 'https://news.ycombinator.com/newest' }), fauxToolCall('save_note', {})];
-  const runtime = await createRuntime({ dataDir: join(root, 'data'), profiles, extensions, mockResponse: ctx => {
+  const runtime = await createRuntime({ dataDir: join(root, 'data'), agent, extensions, delegationEnabled: false, mockResponse: ctx => {
     const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
     expect(tools).toEqual(expect.arrayContaining(['current_time', 'read_url', 'search_public_web', 'save_note']));
     expect(tools).not.toContain('delegate');
@@ -189,7 +189,7 @@ it('makes the project tools available for Settings and grants web artifacts loca
   const config = await loadConfig(path);
   expect(config.codingRoot).toBe(join(root, 'project'));
   expect(config.extensionModules).toEqual([]);
-  const defaults = ['pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
+  const defaults = ['pipal.delegate', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
   expect(config.enabledExtensions).toEqual(defaults);
   await writeFile(path, '[server]\norigin="https://pipal.example.test"');
   expect((await loadConfig(path)).enabledExtensions).toEqual(defaults);
@@ -225,15 +225,15 @@ it('honors the project tool allowlist and preserves the previous Docker opt-in',
   expect(config.projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
 });
 
-it('loads an enabled local module relative to the config and executes its tool through a profile', async () => {
+it('loads an enabled local module relative to the config and executes its tool through the agent', async () => {
   const path = join(root, 'settings.toml');
   await writeFile(path, '[extensions]\nenabled=["example.clock"]\n[extensions.modules]\n"example.clock"="./clock.mjs"\nunused="./missing.mjs"');
   await cp(new URL('../../../examples/tools/clock.mjs', import.meta.url), join(root, 'clock.mjs'));
   const config = await loadConfig(path);
   const extensions = await loadExtensionModules(config.extensionModules, config.dataDir);
   expect(extensions.map(ext => ext.name)).toEqual(['example.clock']);
-  const profile = { id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: ['example.clock'] };
-  const runtime = await createRuntime({ ...config, profiles: [profile], extensions, mockResponse: ctx =>
+  const agent = { model: 'faux/faux-1', instructions: '' };
+  const runtime = await createRuntime({ ...config, agent, extensions, mockResponse: ctx =>
     ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Finished.')
       : fauxAssistantMessage(fauxToolCall('current_time', {}), { stopReason: 'toolUse' }) });
   try {

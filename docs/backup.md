@@ -11,7 +11,7 @@ backup_dir=$(mktemp -d "$HOME/pipal-backups/store.XXXXXX")
 tar -czf "$backup_dir/data.tar.gz" -C ./data .
 ```
 
-The archive contains conversations, original uploads, any access token and passkey store, any saved ChatGPT refresh credential and any data that host extensions keep under `extensions/`. Keep it private. Save the matching config, profile directory, workspace files and any Docker project volume separately as needed, and provision any provider credentials through your usual secret store. Record the Pipal commit (`git rev-parse HEAD`) with the backup.
+The archive contains conversations, original uploads, any access token and passkey store, any saved ChatGPT refresh credential and any data that host extensions keep under `extensions/`. Keep it private. Save the matching config, agent instruction file, workspace files and any Docker project volume separately as needed, and provision any provider credentials through your usual secret store. Record the Pipal commit (`git rev-parse HEAD`) with the backup.
 
 The archive also includes the saved workspace settings and local projects under `projects/`. Stop any applications writing into those folders before taking a consistent snapshot. Back up local Docker volumes and databases from the service account’s Docker engine separately.
 
@@ -24,6 +24,6 @@ restore_dir=$(mktemp -d "$HOME/pipal-restore.XXXXXX")
 tar -xzf "$backup_dir/data.tar.gz" -C "$restore_dir"
 ```
 
-Point `storage.data_dir` in a copy of your configuration to the restored directory, keeping paths to the original profiles and extension configuration valid. Start the host with `PIPAL_CONFIG=/absolute/path/to/restored-config.toml pnpm start`, sign in and open a known conversation to check its history and settings. Use the restored token in token mode or a passkey enrolled at the configured hostname in passkey mode. In-memory browser sessions expire on restart. [Passkey recovery and hostname changes](server.md#sign-in-with-a-passkey)
+Point `storage.data_dir` in a copy of your configuration to the restored directory, keeping paths to the agent instruction file and extension configuration valid. Start the host with `PIPAL_CONFIG=/absolute/path/to/restored-config.toml pnpm start`, sign in and open a known conversation to check its history and settings. Use the restored token in token mode or a passkey enrolled at the configured hostname in passkey mode. In-memory browser sessions expire on restart. [Passkey recovery and hostname changes](server.md#sign-in-with-a-passkey)
 
 An unfinished run in a backup resumes when Pipal opens that copy, unless its deadline has passed. A run’s deadline is its admission time plus `runtime.run_timeout_ms`, 120 seconds by default, extended by any time it spent waiting for workspace approvals. Pipal stops an expired run at startup, and its chat reports that the time limit was reached, but a run that is waiting for an approval keeps waiting. Stop the original before activating a restored server, and account for outstanding external actions before enabling their extensions. Keep the original directory until you have verified the restore.

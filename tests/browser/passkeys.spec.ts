@@ -34,7 +34,7 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
   await mkdir(data, { mode: 0o700 });
   await writeFile(join(data, 'access-token'), token, { mode: 0o600 });
   await writeFile(config, '[server]\nauth = "passkey"\nport = ' + port + '\norigin = "' + origin
-    + '"\n[profiles]\ndir = ' + JSON.stringify(resolve('agents')) + '\n[extensions]\nenabled = []');
+    + '"\n[agent]\ninstructions = ' + JSON.stringify(resolve('agents/chat.md')) + '\n[extensions]\nenabled = []');
   let child: ChildProcess | undefined;
   let closed: Promise<unknown[]> | undefined;
   async function start(recovery = false) {

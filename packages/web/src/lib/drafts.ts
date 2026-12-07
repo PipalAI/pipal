@@ -1,7 +1,7 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { Draft, DraftAttachment } from './attachments';
 
-const prefix = 'pipal.draft:' + import.meta.env.BASE_URL + ':';
+const prefix = 'pipal.draft:v2:' + import.meta.env.BASE_URL + ':';
 
 // Keep file contents out of tab storage. An acknowledged upload already has an immutable server reference.
 function savedFile(file: DraftAttachment): DraftAttachment {

@@ -2,7 +2,7 @@
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { MediaQuery, SvelteSet } from 'svelte/reactivity';
   import { conversationHeartbeatMs, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit } from '@pipal/core/contracts';
-  import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, ProfileInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
+  import type { Delegation, ConversationPatch, ConversationSearchResult, ConversationSnapshot, ConversationSummary, ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
   import type { ProviderStatus } from './lib/ChatGPTLogin.svelte';
   import ContextMeter from './lib/ContextMeter.svelte';
   import type CommandSwitcher from './lib/CommandSwitcher.svelte';
@@ -13,7 +13,6 @@
   import AppearancePicker from './lib/AppearancePicker.svelte';
   import type { AccessMode } from './lib/passkey';
   import Mark from './lib/Mark.svelte';
-  import ProfileChoices from './lib/ProfileChoices.svelte';
   import ExtensionSlot from './lib/ExtensionSlot.svelte';
   import { installedModules, loadUiExtensions, type UiRegistry } from './lib/load-ui-extensions';
   import { readDisabledExtensions } from './lib/extension-preferences';
@@ -56,18 +55,22 @@
     showLogin = true;
   }
   const expandedDelegates = new SvelteSet<string>();
+  const cancellingDelegates = new SvelteSet<string>();
   let catalogRequest = 0;
+  let agentRequest = 0;
   async function refreshCatalog(next?:ProviderStatus) {
     const requestId = ++catalogRequest;
+    const metadataRequest = ++agentRequest;
     const currentRequest = () => requestId === catalogRequest && stage === 'ready';
     const result = await Promise.all([
-      api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles'), next ?? api<ProviderStatus>('providers/openai/status')
+      api<ModelInfo[]>('models'), api<AgentInfo>('agent'), next ?? api<ProviderStatus>('providers/openai/status')
     ]).catch(error => { if (currentRequest()) throw error; });
     if (!result || !currentRequest()) return;
-    const wasDefault = model === (activeProfile?.model ?? '');
-    [catalog, profiles, provider] = result;
+    const wasDefault = model === (agent?.model ?? '');
+    [catalog, , provider] = result;
+    if (metadataRequest === agentRequest) agent = result[1];
     if (!selected) {
-      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? (activeProfile?.model ?? '') : model;
+      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? (agent?.model ?? '') : model;
       const level = compatibleLevel(nextModel, thinkingLevel);
       if (nextModel !== model || level !== thinkingLevel) {
         draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: level };
@@ -76,31 +79,30 @@
     }
   }
   let catalog = $state.raw<ModelInfo[]>([]);
-  let profiles = $state.raw<ProfileInfo[]>([]);
-  let managedWorkspaces = $derived(profiles.some(item => item.locations));
+  let agent = $state.raw<AgentInfo>();
+  let managedWorkspaces = $derived(!!agent?.locations);
   let rows = $state<ConversationSummary[]>([]);
   let chat = $state.raw(new Transcript());
   let current = $derived(chat.snapshot);
   let selected = $state('');
   let draftSettings = $state<DraftSettings>({
-    profile: '', model: '', thinkingLevel: null
+    model: '', thinkingLevel: null
   });
   let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
-  let { profile, model, thinkingLevel, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
-  let activeProfile = $derived(profiles.find(item => item.id === profile));
-  let activeProjects = $derived(projectAccess(activeProfile, workspaceChoice));
-  let locations = $derived(selected ? [] : locationOptions(activeProfile?.locations, workspaceChoice));
+  let { model, thinkingLevel, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
+  let activeProjects = $derived(projectAccess(agent, workspaceChoice));
+  let locations = $derived(selected ? [] : locationOptions(agent?.locations, workspaceChoice));
   let unavailableReason = $derived.by(() => {
     if (!workspaceChoice || workspaceChoice === 'none') return '';
-    // The stream verifies the pinned identity even when an open tab has an older profile list.
+    // The stream verifies the pinned identity even when an open tab has older workspace settings.
     if (selected && !rowsById.get(selected)?.workspaceUnavailable) return '';
-    const destination = activeProfile?.locations?.find(item => item.id === workspaceChoice);
-    if (!destination && (!selected || activeProfile?.locations)) return 'disabled';
+    const destination = agent?.locations?.find(item => item.id === workspaceChoice);
+    if (!destination && (!selected || agent?.locations)) return 'disabled';
     if (selected || destination?.unavailable) return 'unavailable';
     return '';
   });
-  let draftYolo = $derived(!unavailableReason && (workspaceChoice ? !!activeProjects : !!activeProfile?.workspace)
-    && (draftSettings.yolo ?? activeProfile?.defaultYolo ?? false));
+  let draftYolo = $derived(!unavailableReason && (workspaceChoice ? !!activeProjects : !!agent?.workspace)
+    && (draftSettings.yolo ?? agent?.defaultYolo ?? false));
   let yolo = $derived(selected ? rowsById.get(selected)?.yolo : draftYolo);
   let activeModel = $derived(catalog.find(item => item.id === model));
   let archived = $state(false);
@@ -209,15 +211,13 @@
   let running = $derived(current?.status === 'running');
   let hasConversation = $derived(!!current);
   let chatArchived = $derived(!!current?.archived);
-  // A delegate call carries the requests that its specialist waits on.
-  const specialistNotice = (child?: Delegation) => {
-    const names = child?.approvals?.map(item => item.name).join(', ');
-    return child && names ? [profileName(child.profile) + ' needs approval for ' + names + '.'] : [];
+  const delegationNotice = (child: Delegation) => {
+    const names = child.approvals?.map(item => item.name).join(', ');
+    return names ? [`${child.title} needs approval for ${names}.`] : [];
   };
-  let approvalNotice = $derived((current?.liveTools ?? []).flatMap(({ name, approval, delegation }) => {
-    if (!delegation) return approval ? [`Approval needed for ${name}.`] : [];
-    return specialistNotice(delegation);
-  }).concat(specialistNotice(current?.worker)).join(' '));
+  let approvalNotice = $derived((current?.liveTools ?? []).flatMap(({ name, approval }) =>
+    approval ? [`Approval needed for ${name}.`] : [])
+    .concat((current?.delegations ?? []).flatMap(delegationNotice)).join(' '));
   let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
     current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
@@ -233,7 +233,7 @@
     const stamp = epoch;
     return {
       uiExtensions: uiRegistry.ids,
-      conversationId: selected || null, profile, model, thinkingLevel, draft: draft.text,
+      conversationId: selected || null, model, thinkingLevel, draft: draft.text,
       canEditDraft: stage === 'ready' && !busy && !chatArchived && (!selected || hasConversation),
       setDraft(text) {
         if (stamp !== epoch || !uiContext.canEditDraft) return;
@@ -284,15 +284,8 @@
     if (!busy) {
       for (const row of rows) {
         items.push({ id: 'chat:' + row.id, group: 'Chats', label: row.title,
-          detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt), profiles.length > 1 ? profileName(row.profile) : ''].filter(Boolean).join(' · '),
+          detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt)].filter(Boolean).join(' · '),
           run: () => choose(row) });
-      }
-    }
-    if (!controlsDisabled && (profiles.length > 1 || (selected && !activeProfile))) {
-      for (const item of profiles) {
-        items.push({ id: 'profile:' + item.id, group: 'Profiles', label: item.name,
-          detail: item.id === profile ? 'Current profile' : 'Switch profile', keywords: 'agent ' + item.id,
-          run: () => { if (item.id !== profile) return change({ profile: item.id }); } });
       }
     }
     for (const action of actions) {
@@ -356,8 +349,8 @@
     error = e instanceof Error ? e.message : 'Could not reach Pipal.';
   }
   function remember(s: ConversationSummary) {
-    const {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable} = s;
-    const summary = {id,title,archived,profile,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable};
+    const {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable} = s;
+    const summary = {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable};
     const row = rowsById.get(id);
     if (row) Object.assign(row, summary);
     else rows = [summary, ...rows].sort((a,b) => b.createdAt - a.createdAt);
@@ -365,11 +358,11 @@
   async function bootstrap() {
     error = '';
     try {
-      const [models, availableProfiles, conversations, providerStatus, access] = await Promise.all([
-        api<ModelInfo[]>('models'), api<ProfileInfo[]>('profiles'), api<ConversationSummary[]>('conversations'),
+      const [models, agentInfo, conversations, providerStatus, access] = await Promise.all([
+        api<ModelInfo[]>('models'), api<AgentInfo>('agent'), api<ConversationSummary[]>('conversations'),
         api<ProviderStatus>('providers/openai/status'), api<AccessMode>('access')
       ]);
-      [catalog, profiles, rows, provider] = [models, availableProfiles, conversations, providerStatus];
+      [catalog, agent, rows, provider] = [models, agentInfo, conversations, providerStatus];
       passkeyMode = access.mode === 'passkey';
       uiRegistry = await extensionsLoading;
       drafts.restore();
@@ -492,7 +485,7 @@
     let row: ConversationSummary | undefined;
     if (home) {
       let saved: string | null = null;
-      try { saved = sessionStorage.getItem('pipal.current'); } catch { /* Storage is optional. */ }
+      try { saved = sessionStorage.getItem('pipal.current:v2'); } catch { /* Storage is optional. */ }
       row = rowsById.get(saved ?? '') ?? rows.find(item => !item.archived);
     } else {
       row = path.startsWith(chatsPath) ? rowsById.get(path.slice(chatsPath.length)) : undefined;
@@ -538,33 +531,25 @@
       composer?.focus({ preventScroll: true });
     }
   }
-  function profileName(id: string) {
-    return profiles.find(item => item.id === id)?.name ?? id;
-  }
   function compatibleLevel(modelId: string, level?: ThinkingLevel | null) {
     return level && catalog.find(item => item.id === modelId)?.thinkingLevels?.includes(level) ? level : null;
   }
-  function draftLocation(available?: ProfileInfo) {
-    // Every managed profile pins a location, including a workspace-free profile on a create retry.
+  function draftLocation(available?: AgentInfo) {
+    // Managed chats pin their workspace choice, including no workspace on a create retry.
     return managedWorkspaces ? available?.defaultLocation ?? 'none' : undefined;
   }
-  function restoredLocation(saved: DraftSettings) {
-    // A named draft or create attempt from before workspace selection always used SSH.
-    return saved.location ?? (managedWorkspaces && saved.project ? 'ssh' : undefined);
-  }
-  function selectDraftProfile(id: string, saved?: DraftSettings) {
-    const available = profiles.find(item => item.id === id) ?? (profiles.length === 1 ? profiles[0] : undefined);
-    const model = available?.model ?? '';
-    const settings: DraftSettings = saved ?? { profile: id, model, thinkingLevel: compatibleLevel(model, available?.thinkingLevel) };
-    const location = restoredLocation(settings) ?? draftLocation(available);
-    draftSettings = { ...settings, profile: available?.id ?? id, location, project: settings.project ?? preferredProject(available, location) };
+  function restoreDraftSettings(saved?: DraftSettings) {
+    const model = agent?.model ?? '';
+    const settings: DraftSettings = saved ?? { model, thinkingLevel: compatibleLevel(model, agent?.thinkingLevel) };
+    const location = settings.location ?? draftLocation(agent);
+    draftSettings = { ...settings, location, project: settings.project ?? preferredProject(agent, location) };
   }
   function changeLocation(location: WorkspaceChoice) {
     if (selected || location === workspaceChoice) return;
     if (workspaceChoice && activeProjects?.canCreateProjects && project && developmentProjectName.test(project)) {
       rememberProject(project, workspaceChoice);
     }
-    draftSettings = { ...draftSettings, location, project: preferredProject(activeProfile, location),
+    draftSettings = { ...draftSettings, location, project: preferredProject(agent, location),
       yolo: draftSettings.yolo === false ? false : undefined };
     updateDraft(draft);
     error = '';
@@ -573,9 +558,9 @@
     reset(); archived = false; error = '';
     chatSearch = '';
     const saved = drafts.get('')?.settings;
-    selectDraftProfile(saved?.profile ?? profiles[0]?.id ?? '', saved);
-    if (refresh && managedWorkspaces) void refreshProfiles(epoch, true);
-    try { sessionStorage.removeItem('pipal.current'); } catch { /* Storage is optional. */ }
+    restoreDraftSettings(saved);
+    if (refresh && managedWorkspaces) void refreshAgent(epoch, true);
+    try { sessionStorage.removeItem('pipal.current:v2'); } catch { /* Storage is optional. */ }
   }
   function newChat() {
     writeLocation('', false);
@@ -596,7 +581,7 @@
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
     selected = id; error = ''; connection = 'Connecting';
-    try { sessionStorage.setItem('pipal.current',id); } catch { /* Storage is optional. */ }
+    try { sessionStorage.setItem('pipal.current:v2',id); } catch { /* Storage is optional. */ }
     const first = shown = Promise.withResolvers();
     function apply(s:ConversationSnapshot) {
       chat.apply(s, !follow); remember(s); first.resolve();
@@ -608,45 +593,43 @@
     if (bound?.project) rememberProject(bound.project, bound.location);
     if (initial) apply(initial);
     stopWatching = watchConversation(id, next => {
-      if (connection === 'Reconnecting') refreshProfiles(stamp);
+      if (connection === 'Reconnecting') refreshAgent(stamp);
       connection = 'Connected';
       apply(next);
     }, () => {
       connection = 'Reconnecting';
-      refreshProfiles(stamp);
+      refreshAgent(stamp);
     }, () => { connection = 'Disconnected'; error = 'Reload to use this server version.'; });
   }
-  let profileRequest = 0;
   // Preserve a composed draft's displayed destination across changes from other browsers.
-  async function refreshProfiles(stamp: number, applyDefault = false) {
-    const requestId = ++profileRequest;
+  async function refreshAgent(stamp: number, applyDefault = false) {
+    const requestId = ++agentRequest;
     try {
-      const list = await api<ProfileInfo[]>('profiles');
-      if (stamp !== epoch || requestId !== profileRequest || stage !== 'ready') return;
+      const list = await api<AgentInfo>('agent');
+      if (stamp !== epoch || requestId !== agentRequest || stage !== 'ready') return;
       const previous = draftSettings.location;
-      const followDefault = !drafts.has('') && (applyDefault || (previous === draftLocation(activeProfile) && !unavailableReason));
-      profiles = list;
+      const followDefault = !drafts.has('') && (applyDefault || (previous === draftLocation(agent) && !unavailableReason));
+      agent = list;
       if (selected) return; // Pinned chats receive workspace changes on their existing stream.
-      const available = list.length === 1 ? list[0] : activeProfile;
-      const profile = available?.id ?? draftSettings.profile;
+      const available = agent;
       const location = followDefault ? draftLocation(available) : previous;
       const sameLocation = location === previous;
       const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(available, location);
-      if (profile !== draftSettings.profile || location !== previous || project !== draftSettings.project) {
-        draftSettings = { ...draftSettings, profile, location, project,
+      if (location !== previous || project !== draftSettings.project) {
+        draftSettings = { ...draftSettings, location, project,
           yolo: sameLocation || draftSettings.yolo === false ? draftSettings.yolo : undefined };
         if (drafts.has('')) updateDraft(draft);
       }
     } catch (e) {
-      if (stamp === epoch && requestId === profileRequest && (applyDefault || (e instanceof ApiError && e.status === 401))) report(e);
+      if (stamp === epoch && requestId === agentRequest && (applyDefault || (e instanceof ApiError && e.status === 401))) report(e);
     }
   }
   async function workspaceChanged() {
     try { localStorage.setItem(workspaceSettingsKey, crypto.randomUUID()); } catch { /* Storage is optional. */ }
-    await refreshProfiles(epoch, true);
+    await refreshAgent(epoch, true);
   }
   function checkWorkspace() {
-    if (stage === 'ready' && managedWorkspaces) void refreshProfiles(epoch);
+    if (stage === 'ready' && managedWorkspaces) void refreshAgent(epoch);
   }
   async function executeCommand(action: Action) {
     if (action.available === false) { error = action.command + ' is unavailable here.'; return; }
@@ -696,7 +679,7 @@
         // Keep the approval mode shown in the composer if another session changes the default.
         const settings = { ...draftSettings, yolo: draftYolo };
         const attempt = pending.creation;
-        const sameBinding = attempt && attempt.project === settings.project && restoredLocation(attempt) === settings.location;
+        const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
         const creation = sameBinding ? { ...attempt, location: settings.location } : { ...settings, title, requestId: crypto.randomUUID() };
         pending = { ...pending, creation };
         drafts.set('', pending);
@@ -704,16 +687,17 @@
         const opened = result.project;
         // Managed locations refresh their project list on opening a draft. Older hosts expose one shared list.
         if (opened && !result.location) {
-          profiles = profiles.map(p => p.canCreateProjects && p.projects && !p.projects.includes(opened)
-            ? { ...p, projects: [...p.projects, opened] } : p);
+          if (agent?.canCreateProjects && agent.projects && !agent.projects.includes(opened)) {
+            agent = { ...agent, projects: [...agent.projects, opened] };
+          }
         }
         if (drafts.get('') !== pending) return;
         id = result.id;
         // A lost create reply still names the original chat if the user changes their selections before retrying.
-        const changed = creation.profile !== settings.profile || creation.model !== settings.model ||
+        const changed = creation.model !== settings.model ||
           creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo;
         if (changed || (result.yolo && !settings.yolo)) {
-          const patch = changed ? { profile: settings.profile, model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo }
+          const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo }
             : { yolo: false };
           result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
           if (drafts.get('') !== pending) return;
@@ -748,17 +732,13 @@
       if (!id && e instanceof ApiError && e.status === 400 && drafts.get('') === pending) {
         drafts.set('', { ...pending, creation: undefined });
       }
-      if (!id && e instanceof ApiError && e.status !== 401 && workspaceChoice) await refreshProfiles(stamp);
+      if (!id && e instanceof ApiError && e.status !== 401 && workspaceChoice) await refreshAgent(stamp);
       report(e);
     } finally { uploading = false; busy = false; await returnToComposer(id, trigger); }
   }
   async function change(patch:ConversationPatch) {
     if (!selected) {
-      if (patch.profile) {
-        const ask = draftSettings.yolo === false;
-        selectDraftProfile(patch.profile);
-        if (ask) draftSettings.yolo = false;
-      } else if (patch.model) {
+      if (patch.model) {
         draftSettings.model = patch.model;
         draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
       } else if (patch.thinkingLevel !== undefined) draftSettings.thinkingLevel = patch.thinkingLevel;
@@ -819,7 +799,7 @@
     panel = 'routines';
   }
   // A routine's run waits for a workspace decision. The request shows at the end of its chat, on the tool that made it
-  // or on the delegate call of the specialist that waits.
+  // or on the delegate call of the child task that waits.
   async function openRoutineApproval(row: Pick<ConversationSummary, 'id' | 'archived'>) {
     panel = null;
     const chosen = choose(row);
@@ -876,6 +856,17 @@
     catch(e) { report(e); }
     finally { await returnToComposer(id, trigger); }
   }
+  async function cancelDelegation(childId: string) {
+    const id = selected;
+    if (!id || cancellingDelegates.has(childId)) return;
+    cancellingDelegates.add(childId);
+    try {
+      await api(`conversations/${id}/delegations/${childId}/cancel`, 'POST', {});
+      const next = await api<ConversationSnapshot>('conversations/' + id);
+      if (selected === id) chat.apply(next);
+    } catch (cause) { report(cause); }
+    finally { cancellingDelegates.delete(childId); }
+  }
   async function resume() {
     const runId = current?.resumableRunId;
     if (!runId || controlsDisabled || chatArchived) return;
@@ -892,14 +883,19 @@
 </script>
 
 {#snippet delegateActivity(child: Delegation, status: string, live: boolean, result: string)}
-  {@const name = profileName(child.profile)}
+  {@const name = child.title}
   {@const expanded = expandedDelegates.has(child.conversationId)}
   {@const waiting = live && !!child.approvals?.length}
   <div class="delegation">
-    <button type="button" aria-expanded={expanded} onclick={() => {
-      if (expanded) expandedDelegates.delete(child.conversationId);
-      else expandedDelegates.add(child.conversationId);
-    }}><span class="disclosure"><Icon name="chevron"/></span>{name} transcript <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
+    <div class="delegation-head">
+      <button type="button" aria-expanded={expanded} onclick={() => {
+        if (expanded) expandedDelegates.delete(child.conversationId);
+        else expandedDelegates.add(child.conversationId);
+      }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
+      {#if live}
+        <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(child.conversationId)} onclick={() => cancelDelegation(child.conversationId)}>Cancel</button>
+      {/if}
+    </div>
     {#if expanded}
       {#key child.conversationId}
         <DelegateTranscript id={child.conversationId} {name} {live} {result} failed={status === 'failed'} unauthorized={report}/>
@@ -1057,20 +1053,16 @@
             event.preventDefault();
             void attachFiles(Array.from(event.dataTransfer.files));
           }}>
-          {#if !selected && profiles.length > 1}
-            <ProfileChoices {profiles} {profile} disabled={controlsDisabled} onselect={profile => change({ profile })}/>
-          {/if}
           <ComposerInput bind:element={composer} value={draft.text} update={text => updateDraft({ ...draft, text })}
             attachments={draft.attachments} {loadingFiles} {uploading} supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles}
             onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
             commands={slashCommands} {send} {busy} archived={!!current?.archived}>
-            <RuntimePicker bind:this={runtimePicker} {profiles} models={catalog} {profile} {model} {thinkingLevel} disabled={controlsDisabled}
+            <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {model} {thinkingLevel} disabled={controlsDisabled}
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
-              location={workspaceChoice === 'none' && !activeProfile?.locations ? undefined : workspaceChoice} {locations} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
+              location={workspaceChoice === 'none' && !agent?.locations ? undefined : workspaceChoice} {locations} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} onproject={project => change({project})}
               {yolo} onyolo={(yolo) => change({yolo})}
               usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
-              onprofile={(profile) => change({profile})}
               onmodel={(model) => change({model})} onthinking={(thinkingLevel) => change({thinkingLevel})}/>
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">

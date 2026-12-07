@@ -153,12 +153,12 @@ it('scopes the API and session cookie to the mount path while checking the HTTPS
 
 it('checks trimmed names, strict patches and unique RFC UUIDs', async () => {
   const title = '🦊'.repeat(80);
-  const created = await request('POST', '/conversations', { title: `  ${title}  `, profile: ' chat ', model: ' faux/faux-1 ' });
+  const created = await request('POST', '/conversations', { title: `  ${title}  `, model: ' faux/faux-1 ' });
   expect(created.status).toBe(201);
   const { id } = await created.json();
   const path = '/conversations/' + id;
   expect((await (await request('GET', path)).json()).title).toBe(title);
-  for (const input of [{}, { title: '  ' }, { title: title + 'x' }, { title: 'valid', extra: true }]) {
+  for (const input of [{}, { title: '  ' }, { title: title + 'x' }, { title: 'valid', extra: true }, { profile: 'chat' }]) {
     const rejected = await request('PATCH', path, input);
     expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
   }
@@ -176,9 +176,11 @@ it('requires authentication and the configured origin, filters fields and bounds
   expect((await request('POST', '/conversations', {}, { Origin: 'https://other.example' })).status).toBe(403);
   expect((await app.request(prefix + '/conversations', { method: 'POST', headers: { Cookie: cookie } })).status).toBe(403);
   expect((await request('POST', '/conversations', { instructions: 'invalid override' })).status).toBe(400);
+  expect((await request('POST', '/conversations', { profile: 'chat' })).status).toBe(400);
+  expect((await request('GET', '/profiles')).status).toBe(404);
   expect((await request('POST', '/conversations', {}, { 'Content-Type': 'text/plain' })).status).toBe(415);
   expect((await request('POST', '/conversations', { title: 'x'.repeat(131073) })).status).toBe(413);
-  expect(await (await request('GET', '/profiles')).json()).toEqual([{ id: 'chat', name: 'Chat', model: 'faux/faux-1' }]);
+  expect(await (await request('GET', '/agent')).json()).toEqual({ model: 'faux/faux-1' });
   expect(Object.keys((await (await request('GET', '/models')).json())[0]).sort()).toEqual(['id', 'name', 'provider', 'reasoning', 'supportsImages', 'thinkingLevels']);
   expect((await request('POST', '/conversations', { model: 'missing' })).status).toBe(400);
   expect((await request('POST', '/conversations', { thinkingLevel: 'unknown' })).status).toBe(400);
@@ -372,7 +374,7 @@ it('frames artifact previews under the sandbox policy and downloads them under t
   await runtime.close();
   runtime = await createRuntime({
     dataDir: dir, extensions: [webArtifactsExtension],
-    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => {
       const title = titles[ctx.messages.filter(message => message.role === 'toolResult').length];
       return title ? fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title, html }), { stopReason: 'toolUse' })
@@ -592,16 +594,15 @@ it('asks for a new time when a paused one-off resumes after its time', async () 
 
 it('lists no routines for a delegated child and refuses to manage them there', async () => {
   await runtime.close();
-  const reviewer = { id: 'reviewer', name: 'Reviewer', model: 'faux/faux-1', instructions: '', extensions: [] };
   runtime = await createRuntime({
-    dataDir: dir, profiles: [{ ...reviewer, id: 'developer', name: 'Developer', delegates: ['reviewer'] }, reviewer], delegationEnabled: true,
+    dataDir: dir, agent: { instructions: '', model: 'faux/faux-1' }, delegationEnabled: true,
     mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult' || (m.role === 'user' && JSON.stringify(m.content).includes('Review this.')))
       ? fauxAssistantMessage('Done.')
-      : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'reviewer', task: 'Review this.' }), { stopReason: 'toolUse' })
+      : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Review this.' }), { stopReason: 'toolUse' })
   });
   app = createApp({ dataDir: dir, runtime, origin, token });
   cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
-  const parent = await runtime.create({ profile: 'developer' });
+  const parent = await runtime.create({});
   await runtime.submit(parent.id, 'Delegate a review.', 'delegate');
   let child: string | undefined;
   await vi.waitFor(async () => {
@@ -614,6 +615,40 @@ it('lists no routines for a delegated child and refuses to manage them there', a
   expect([created.status, (await created.json()).error]).toEqual([409, 'Use the parent conversation to manage this delegated task.']);
 });
 
+it('cancels only a delegated task owned by the addressed parent', async () => {
+  await runtime.close();
+  const started = Promise.withResolvers<void>();
+  runtime = await createRuntime({
+    dataDir: dir, delegationEnabled: true,
+    mockResponse: async (ctx, options) => {
+      const child = ctx.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('Wait for cancellation.'));
+      if (child) {
+        started.resolve();
+        await new Promise<void>(resolve => {
+          if (options?.signal?.aborted) resolve();
+          else options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return fauxAssistantMessage('Stopped.');
+      }
+      return ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Task started.')
+        : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Wait for cancellation.' }), { stopReason: 'toolUse' });
+    }
+  });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
+  const parent = await runtime.create(), unrelated = await runtime.create();
+  await runtime.submit(parent.id, 'Start a task.', 'start-child');
+  await started.promise;
+  const child = (await runtime.get(parent.id)).delegations![0].conversationId;
+  const cancel = (id: string) => `/conversations/${id}/delegations/${child}/cancel`;
+  expect((await request('POST', cancel(unrelated.id))).status).toBe(404);
+  expect((await runtime.get(child)).status).toBe('running');
+  expect((await request('POST', cancel(parent.id), undefined, { Origin: 'https://other.example' })).status).toBe(403);
+  expect((await request('POST', cancel(parent.id))).status).toBe(200);
+  await vi.waitFor(async () => expect((await runtime.get(parent.id)).delegations![0].status).toBe('stopped'));
+  expect((await request('POST', cancel(parent.id))).status).toBe(200);
+});
+
 it('decides a workspace request only for the park its card showed', async () => {
   await runtime.close();
   let calls = 0;
@@ -623,7 +658,7 @@ it('decides a workspace request only for the park its card showed', async () => 
   })] });
   runtime = await createRuntime({
     dataDir: dir, extensions: [extension],
-    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    agent: { instructions: '', model: 'faux/faux-1' },
     workspaceApproval: { scope: 'workspace-a', extensions: [extension.name] },
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Done.')
       : fauxAssistantMessage(fauxToolCall('bash', {}), { stopReason: 'toolUse' })

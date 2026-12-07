@@ -64,10 +64,9 @@ const approval = shape({
 });
 const artifact = shape({ id: string, conversationId: string, title: string, revises: optional(string) });
 const delegation = shape({
-  conversationId: string, profile: string, artifacts: optional(list(artifact)),
+  conversationId: string, title: string, status: oneOf('running', 'waiting', 'failed', 'completed', 'stopped'), artifacts: optional(list(artifact)),
   approvals: optional(list(shape({ name: string, approval })))
 });
-const workerStatus = oneOf('running', 'failed', 'completed', 'stopped');
 const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
   routineName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
@@ -146,13 +145,13 @@ export function conversationReplica(id: string) {
         }
       } else if (type !== 'snapshot') return invalid();
       if (!object(next) || next.id !== id || typeof next.title !== 'string' || typeof next.archived !== 'boolean' ||
-        typeof next.profile !== 'string' || typeof next.model !== 'string' || !Number.isFinite(next.createdAt) ||
+        typeof next.model !== 'string' || !Number.isFinite(next.createdAt) ||
         (next.thinkingLevel !== null && !thinkingLevel(next.thinkingLevel)) ||
         (next.before !== undefined && !index(next.before)) ||
         (next.error !== undefined && typeof next.error !== 'string') ||
         (next.runId !== undefined && typeof next.runId !== 'string') ||
         (next.resumableRunId !== undefined && typeof next.resumableRunId !== 'string') ||
-        (next.worker !== undefined && (!object(next.worker) || !delegation(next.worker) || !workerStatus(next.worker.status))) ||
+        (next.delegations !== undefined && !list(delegation)(next.delegations)) ||
         (next.project !== undefined && typeof next.project !== 'string') || !workspaceChoice(next.location) ||
         (next.workspaceUnavailable !== undefined && next.workspaceUnavailable !== true) ||
         (next.yolo !== undefined && next.yolo !== true) ||

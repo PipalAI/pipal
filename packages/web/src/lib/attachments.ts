@@ -6,7 +6,7 @@ export type DraftAttachment =
   | { kind: 'text'; name: string; text: string }
   | { kind: 'upload'; name: string; mimeType: string; size: number; file?: File; uploadId?: string };
 
-export type DraftSettings = Pick<ConversationSummary, 'profile' | 'model' | 'thinkingLevel' | 'project' | 'location'> & {
+export type DraftSettings = Pick<ConversationSummary, 'model' | 'thinkingLevel' | 'project' | 'location'> & {
   /** Unset follows the workspace default. */
   yolo?: boolean;
 };

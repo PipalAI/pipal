@@ -12,7 +12,7 @@ import { remoteTool, serveMcp } from './mcp-fixture.ts';
 const exec = promisify(execFile);
 const worker = join(import.meta.dirname, 'recovery-worker.ts');
 
-async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'external-write' | 'mcp',
+async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'parallel' | 'external-write' | 'mcp',
   sink?: { url: string; beforeKill?: () => Promise<void> }) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-recovery-'));
   const env = { ...process.env, ...(sink && { PIPAL_TEST_SINK: sink.url }) };
@@ -51,7 +51,9 @@ it('recovers a scheduled prompt after SIGKILL during its reply without dispatchi
 
 it('excludes a competing process and resumes a tool from its persisted checkpoint after SIGKILL', () => recover('tool'), 60_000);
 
-it('resumes a delegated specialist after SIGKILL and delivers its answer to the parent once', () => recover('delegate'), 60_000);
+it('resumes an independent delegated task after SIGKILL and delivers its answer to the parent once', () => recover('delegate'), 60_000);
+
+it('recovers two parallel delegates after SIGKILL when their parent already finished', () => recover('parallel'), 60_000);
 
 it('reports an interrupted external write without repeating the accepted request after SIGKILL', async () => {
   const accepted: string[] = [];

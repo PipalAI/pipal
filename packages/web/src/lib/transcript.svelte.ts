@@ -34,7 +34,7 @@ export class Transcript {
         const call = round.get(message.callId);
         if (call && call.name === message.name && !results.has(call)) {
           results.set(call, message);
-          // The result updates its call, but a specialist also has a transcript of its own.
+          // The result updates its call, but a delegated task also has a transcript of its own.
           if (!message.delegation) continue;
         }
       }

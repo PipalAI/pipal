@@ -191,7 +191,7 @@
                   {@const due = item.nextRunAt <= Date.now()}
                   <p class="status">{due ? 'Due' : 'Next run'} · {formatRoutineTime(item.nextRunAt, item.schedule.timezone)}{due ? ' · waiting to start' : ''}</p>
                 {/if}
-                <!-- A waiting run's workspace request shows in its chat, on the request's tool or a specialist's delegate call. -->
+                <!-- A waiting run's workspace request shows in its chat, on the request's tool or a delegated task. -->
                 {#if item.lastRun}
                   {@const run = item.lastRun}
                   <p class="status">Last run · {formatRoutineTime(run.scheduledAt, item.schedule.timezone)} ·

@@ -68,7 +68,7 @@ const workspacePreferences = compileRequest(obj({
   defaultYolo: opt(bool())
 }));
 const conversationFields = {
-  title: opt(name), profile: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),
+  title: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),
   model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
 const conversation = compileRequest(obj({ ...conversationFields, requestId: opt(uuid) }));
@@ -80,9 +80,8 @@ const message = compileRequest(obj({
   requestId: str({ pattern: '^[a-zA-Z0-9_-]{1,128}$' })
 }));
 
-function trimConversation<T extends { title?: string; profile?: string; model?: string }>(input: T) {
+function trimConversation<T extends { title?: string; model?: string }>(input: T) {
   if (input.title !== undefined) input.title = input.title.trim();
-  if (input.profile !== undefined) input.profile = input.profile.trim();
   if (input.model !== undefined) input.model = input.model.trim();
   return input;
 }
@@ -197,7 +196,7 @@ export function createApp(options: {
     return c.newResponse(response.body, response);
   });
   api.get('/models', c => c.json(runtime.models));
-  api.get('/profiles', c => c.json(runtime.profiles));
+  api.get('/agent', c => c.json(runtime.agent));
   api.get('/settings/workspace', c => {
     const settings = runtime.workspaceSettings;
     if (!settings) throw new RuntimeError(404, 'Project workspace settings are unavailable.');
@@ -268,6 +267,10 @@ export function createApp(options: {
   api.post('/conversations/:id/workspace-approvals/:task', async c => {
     const { allow, park } = await body(c, workspaceDecision);
     await runtime.approveWorkspace(c.req.param('id'), c.req.param('task'), allow, park);
+    return c.json({ ok: true });
+  });
+  api.post('/conversations/:id/delegations/:child/cancel', async c => {
+    await runtime.cancelDelegation(c.req.param('id'), c.req.param('child'));
     return c.json({ ok: true });
   });
   api.post('/conversations/:id/stop', async c => {

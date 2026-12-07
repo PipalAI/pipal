@@ -1,25 +1,28 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createRuntime, RuntimeError, type Profile } from '@pipal/core';
-import { loadProfiles } from '@pipal/core/profiles';
+import { createRuntime, RuntimeError } from '@pipal/core';
+import { loadAgent } from '@pipal/core/agent';
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { modelTool, writeMcpConfig } from './mcp-fixture.ts';
+import { withoutRequestTime } from '../packages/core/src/request-time.ts';
 
 const [phase, scenario, dataDir, conversationId, submissionId, originalChildId] = process.argv.slice(2);
 const writeTool = scenario === 'mcp' ? modelTool : scenario === 'external-write' ? 'send_delivery' : undefined;
 const delegatedTask = 'Review the counter value.';
-const prompt = scenario === 'delegate' ? 'Ask Reviewer to check the counter.'
+const prompt = scenario === 'parallel' ? 'Delegate two counter checks and keep working.'
+  : scenario === 'delegate' ? 'Ask Reviewer to check the counter.'
   : scenario === 'mcp' ? 'Look up the recovery page.'
   : scenario === 'external-write' ? 'Send the test delivery.'
   : scenario === 'tool' ? 'Read the counter.' : 'Write a reply.';
 const requestId = 'retry-after-disconnect';
 const reviewerReply = 'I verified that the counter reached 42.';
-const finalReply = scenario === 'delegate' ? 'Reviewer confirmed 42.'
+const finalReply = scenario === 'parallel' ? 'Both checks launched; parent work finished.'
+  : scenario === 'delegate' ? 'Reviewer confirmed 42.'
   : scenario === 'mcp' ? 'The lookup was interrupted.'
   : scenario === 'external-write' ? 'Delivery is unconfirmed. Check the recipient before sending again.'
   : scenario === 'tool' ? 'The counter reached 42.' : 'Reply from the recovered model request.';
@@ -32,6 +35,8 @@ if (phase === 'contend') {
 // Wake the driver only after Pi has given the tool back its persisted checkpoint.
 // There are no external side effects to reconcile when the safe invocation reruns.
 const checkpoint = Promise.withResolvers<string>();
+const parallelCheckpoint = Promise.withResolvers<string>();
+const checkpointChildren = new Set<string>();
 const schema = obj({});
 const counter = defineTool<typeof schema, never, { count: number }>({
   name: 'counter',
@@ -45,6 +50,8 @@ const counter = defineTool<typeof schema, never, { count: number }>({
     }
     if (phase === 'start') {
       checkpoint.resolve(String(api.conversationId));
+      checkpointChildren.add(String(api.conversationId));
+      if (checkpointChildren.size === 2) parallelCheckpoint.resolve([...checkpointChildren].join(','));
       await new Promise<never>(() => {});
     }
     return { output: [{ type: 'text', text: String(api.checkpoint.count + 1) }] };
@@ -76,24 +83,32 @@ const mockResponse: FauxResponseFactory = (ctx) => {
     assert.match(contentText(result.content), /interrupted.*may have partially run/i);
     return fauxAssistantMessage(finalReply);
   }
-  if (scenario === 'delegate') {
+  if (scenario === 'delegate' || scenario === 'parallel') {
     const user = ctx.messages.findLast(m => m.role === 'user');
     const result = ctx.messages.findLast(m => m.role === 'toolResult');
     const offered = getCurrentTools(ctx.messages).map(tool => tool.name);
     const instructions = getCurrentSystemPrompt(ctx.messages);
-    if (contentText(user?.content ?? '') === delegatedTask) {
-      assert.ok(instructions.includes('Review counter values.'));
-      assert.ok(!instructions.includes('Run the recovery test.'));
+    if (contentText(user ? withoutRequestTime(user) : '').startsWith(delegatedTask)) {
+      assert.ok(instructions.includes('Run the recovery test.'));
       assert.ok(offered.includes('counter') && !offered.includes('delegate'));
-      assert.deepEqual(ctx.messages.filter(m => m.role === 'user').map(m => contentText(m.content)), [delegatedTask]);
+      assert.equal(ctx.messages.filter(m => m.role === 'user').length, 1);
       if (!result) return fauxAssistantMessage(fauxToolCall('counter', {}), { stopReason: 'toolUse' });
       assert.equal(contentText(result.content), '42');
       return fauxAssistantMessage(reviewerReply);
     }
     assert.ok(instructions.includes('Run the recovery test.'));
-    assert.ok(offered.includes('delegate') && !offered.includes('counter'));
-    if (!result) return fauxAssistantMessage(fauxToolCall('delegate', { profile: 'reviewer', task: delegatedTask }), { stopReason: 'toolUse' });
+    assert.ok(offered.includes('delegate') && offered.includes('counter'));
+    if (scenario === 'parallel') {
+      const launched = ctx.messages.filter(m => m.role === 'toolResult').length;
+      if (launched < 2) return fauxAssistantMessage(fauxToolCall('delegate', { task: delegatedTask + ' Check ' + (launched + 1) }), { stopReason: 'toolUse' });
+      return fauxAssistantMessage(finalReply);
+    }
+    if (!result) return fauxAssistantMessage(fauxToolCall('delegate', { task: delegatedTask }), { stopReason: 'toolUse' });
     assert.equal(result.isError, false);
+    if (result.toolName === 'delegate') {
+      const id = String((result.details as { conversationId: number }).conversationId);
+      return fauxAssistantMessage(fauxToolCall('wait_delegate', { id }), { stopReason: 'toolUse' });
+    }
     assert.ok(contentText(result.content).includes(reviewerReply));
     return fauxAssistantMessage(finalReply);
   }
@@ -107,17 +122,6 @@ const mockResponse: FauxResponseFactory = (ctx) => {
   return fauxAssistantMessage(finalReply);
 };
 
-const profiles: Profile[] = [{
-  id: 'probe', name: 'Recovery test', model: 'faux/faux-1',
-  instructions: 'Run the recovery test.', extensions: scenario === 'tool' || scenario === 'external-write' ? ['pipal.test'] : []
-}];
-if (scenario === 'delegate') {
-  profiles[0].delegates = ['reviewer'];
-  profiles.push({
-    id: 'reviewer', name: 'Reviewer', model: 'faux/faux-1',
-    instructions: 'Review counter values.', extensions: ['pipal.test'], delegates: ['probe']
-  });
-}
 async function openRuntime() {
   if (scenario === 'mcp') {
     const { loadConfig } = await import('../packages/server/src/config.ts');
@@ -125,12 +129,12 @@ async function openRuntime() {
     if (phase === 'start') await writeMcpConfig(dataDir, { docs: { url: process.env.PIPAL_TEST_SINK! } });
     const config = await loadConfig(join(dataDir, 'pipal.toml'));
     return createRuntime({ ...config, maxConcurrentRuns: 1, mockResponse }, async () => ({
-      profiles: await loadProfiles(config.profilesDir, config.enabledExtensions),
+      agent: { ...await loadAgent(config.agentInstructions), model: 'faux/faux-1' },
       extensions: await loadMcpExtensions(config.mcpServers)
     }));
   }
   return createRuntime({
-    dataDir, profiles, delegationEnabled: scenario === 'delegate', maxConcurrentRuns: 1,
+    dataDir, agent: { instructions: 'Run the recovery test.', model: 'faux/faux-1' }, delegationEnabled: scenario === 'delegate' || scenario === 'parallel', maxConcurrentRuns: scenario === 'parallel' ? 2 : 1,
     extensions: [defineExtension({ name: 'pipal.test', tools: scenario === 'external-write' ? [sendDelivery] : [counter] })],
     mockResponse
   });
@@ -138,7 +142,7 @@ async function openRuntime() {
 const runtime = await openRuntime();
 try {
   if (phase === 'start') {
-    const { id } = await runtime.create({ profile: 'probe', title: 'Recovery test' });
+    const { id } = await runtime.create({ title: 'Recovery test' });
     let receipt = '';
     if (scenario === 'routine') {
       const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
@@ -161,12 +165,16 @@ try {
       childId = await checkpoint.promise;
       let parked = false;
       for await (const state of runtime.watch(id, AbortSignal.timeout(5_000))) {
-        if (state.liveTools.some(tool => tool.status === 'sleeping' && tool.delegation?.conversationId === childId)) {
+        if (state.liveTools.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')) {
           parked = true;
           break;
         }
       }
       assert.ok(parked, 'Parent must be durably parked on the same child before SIGKILL.');
+    } else if (scenario === 'parallel') {
+      childId = await parallelCheckpoint.promise;
+      while ((await runtime.get(id)).status === 'running') await delay(10);
+      assert.equal((await runtime.get(id)).messages.at(-1)?.text, finalReply);
     } else if (scenario === 'tool') {
       await checkpoint.promise;
     } else if (scenario === 'external-write') {
@@ -188,7 +196,6 @@ try {
   }
   assert.equal(snapshot.status, 'idle', snapshot.error ?? 'The run must settle');
   assert.equal(snapshot.title, 'Recovery test');
-  assert.equal(snapshot.profile, 'probe');
   assert.equal(snapshot.model, 'faux/faux-1');
   if (scenario === 'routine') {
     const [routine] = await runtime.routines.list(conversationId);
@@ -218,13 +225,28 @@ try {
     assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), ['counter']);
     assert.deepEqual(snapshot.messages.filter(m => m.role === 'tool').map(m => [m.name, m.text, m.failed]), [['counter', '42', false]]);
   }
+  if (scenario === 'parallel') {
+    assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), ['delegate', 'delegate']);
+    const children = originalChildId.split(',').sort();
+    assert.deepEqual(snapshot.delegations?.map(task => task.conversationId).sort(), children);
+    for (const id of children) {
+      let child = await runtime.get(id);
+      while (child.status === 'running') { await delay(10); child = await runtime.get(id); }
+      assert.equal(child.status, 'idle', child.error);
+      assert.equal(child.messages.filter(m => m.role === 'user').length, 1);
+      assert.deepEqual(child.messages.filter(m => m.role === 'tool').map(m => [m.name, m.text, m.failed]), [['counter', '42', false]]);
+      assert.equal(child.messages.at(-1)?.text, reviewerReply);
+    }
+    assert.deepEqual((await runtime.list()).map(item => item.id), [conversationId]);
+  }
   if (scenario === 'delegate') {
-    assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), ['delegate']);
+    assert.deepEqual(snapshot.messages.flatMap(m => m.calls ?? []).map(call => call.name), ['delegate', 'wait_delegate']);
     const results = snapshot.messages.filter(m => m.role === 'tool');
-    assert.equal(results.length, 1);
-    assert.deepEqual(results[0].delegation, { conversationId: originalChildId, profile: 'reviewer' });
+    assert.equal(results.length, 2);
+    assert.equal(snapshot.delegations?.length, 1);
+    assert.equal(snapshot.delegations[0].conversationId, originalChildId);
+    assert.equal(snapshot.delegations[0].status, 'completed');
     const child = await runtime.get(originalChildId);
-    assert.equal(child.profile, 'reviewer');
     assert.deepEqual(child.messages.filter(m => m.role === 'user').map(m => m.text), [delegatedTask]);
     assert.deepEqual(child.messages.filter(m => m.role === 'tool').map(m => [m.name, m.text, m.failed]), [['counter', '42', false]]);
     assert.equal(child.messages.at(-1)?.text, reviewerReply);

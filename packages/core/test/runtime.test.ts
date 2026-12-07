@@ -19,14 +19,16 @@ import { createRuntime, type PipalRuntime, type RuntimeOptions, type WorkspaceLo
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
+import { withoutRequestTime } from '../src/request-time.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
 
+const inputText = (message: { role: string } | undefined) => message?.role === 'user' ? contentText(withoutRequestTime(message as UserMessage)) : '';
 const roots: string[] = [];
 const runtimes: PipalRuntime[] = [];
 async function open(options: Partial<RuntimeOptions> = {}) {
   const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), 'pipal-core-'));
   if (!roots.includes(dataDir)) roots.push(dataDir);
-  const runtime = await createRuntime({ dataDir, ...options });
+  const runtime = await createRuntime({ dataDir, delegationEnabled: false, ...options });
   runtimes.push(runtime);
   return runtime;
 }
@@ -91,16 +93,15 @@ function workspaceTool() {
     })],
     hooks: [hook(ToolTask, { afterTool: (call, result) => { if (call.name === 'bash') details.push(result.details); return undefined; } })]
   });
-  const developer = { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
-  return { extension, developer, calls, details, workspaceApproval: { scope: 'a', extensions: [extension.name] } };
+  const agent = { model: 'faux/faux-1', instructions: '' };
+  return { extension, agent, calls, details, workspaceApproval: { scope: 'a', extensions: [extension.name] } };
 }
-// A chat that can delegate hands the user's text to Developer, which runs it as a test command.
+// Run the user's text as a workspace command.
 const runScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
   const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
-  const text = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
+  const text = inputText(ctx.messages.findLast(message => message.role === 'user'));
   if (ctx.messages.at(-1)?.role === 'toolResult' || !tools.length) return fauxAssistantMessage('Done.');
-  return fauxAssistantMessage(tools.includes('delegate') ? fauxToolCall('delegate', { profile: 'developer', task: text })
-    : text.startsWith('read ') ? fauxToolCall('read', { path: text.slice(5) }) : fauxToolCall('bash', { command: text }), { stopReason: 'toolUse' });
+  return fauxAssistantMessage(text.startsWith('read ') ? fauxToolCall('read', { path: text.slice(5) }) : fauxToolCall('bash', { command: text }), { stopReason: 'toolUse' });
 };
 // Stores a chat's agent change as an earlier build did, outside Pipal.
 async function storeAgentChange(dataDir: string, id: string, change: AgentChange) {
@@ -262,7 +263,7 @@ it('keeps the run ID as sequential tools start and changes it between rounds', a
   const call = (step: number, id: string) => fauxToolCall('hold', { step: String(step) }, { id });
   const runtime = await open({
     extensions: [extension],
-    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => {
       const results = ctx.messages.filter(message => message.role === 'toolResult').length;
       if (results === 0) return fauxAssistantMessage([call(0, 'reused'), call(1, 'second')], { stopReason: 'toolUse' });
@@ -307,7 +308,7 @@ it('sends attachment content to the model and retains only display metadata in h
   const prepare = vi.fn(async () => [{ ...picture, parts: [image] }, { ...pdf, parts: [page] }]);
   let received: unknown;
   const runtime = await open({ mockResponse(context) {
-    received = context.messages.findLast(message => message.role === 'user')?.content;
+    received = withoutRequestTime(context.messages.findLast(message => message.role === 'user')!);
     return fauxAssistantMessage('Received both attachments.');
   } });
   const { id } = await runtime.create();
@@ -338,11 +339,9 @@ it('lets saved chats publish and revise artifacts without putting the source in 
   const html = '<!doctype html><button>First</button>';
   const revised = html.replace('First', 'Second');
   let originalId = '';
-  const runtime = await open({ dataDir: roots[0], extensions: [webArtifactsExtension], profiles: [{
-    id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: 'Publish a demo in chat.', extensions: [webArtifactsExtension.name]
-  }], mockResponse(ctx) {
+  const runtime = await open({ dataDir: roots[0], extensions: [webArtifactsExtension], agent: { model: 'faux/faux-1', instructions: 'Publish a demo in chat.' }, mockResponse(ctx) {
     const input = ctx.messages.findLastIndex(message => message.role === 'user');
-    const action = contentText(ctx.messages[input].content);
+    const action = inputText(ctx.messages[input]);
     const result = ctx.messages.slice(input + 1).findLast(message => message.role === 'toolResult');
     expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toContain('publish_web_artifact');
     if (action === 'make' && !result) {
@@ -420,64 +419,13 @@ it('keeps metadata and the selected model across restart, validates changes and 
   expect((await settled(second, id)).status).toBe('idle');
 });
 
-it('continues a saved chat after its profile is retired', async () => {
-  const profile = 'editor';
-  const first = await open({ profiles: [{ id: profile, name: profile, model: 'faux/faux-1', instructions: 'Legacy instructions.', extensions: [] }] });
-  const { id } = await first.create({ profile });
-  await first.submit(id, 'Earlier message', 'earlier');
-  const { messages } = await settled(first, id);
-  await first.close();
-  const reopened = await open({ dataDir: roots[0] });
-
-  await expect(reopened.create({ profile })).rejects.toMatchObject({ status: 400 });
-  expect(await reopened.list()).toMatchObject([{ id, profile }]);
-  expect((await reopened.get(id)).messages).toEqual(messages);
-  await reopened.submit(id, 'Continue', 'continue');
-  expect((await settled(reopened, id)).messages.at(-1)?.text).toBe('Local echo: Continue');
-  expect((await reopened.configure(id, { profile: 'chat' })).profile).toBe('chat');
-});
-
-it('migrates retired bundled chats to the unified agent and keeps history, model and custom profiles', async () => {
-  const ids = ['developer', 'sysadmin', 'reviewer', 'editor', 'planner'];
-  const makeProfile = (id: string) => ({ id, name: id, model: 'faux/faux-1', instructions: `Old ${id}.`, extensions: [] });
-  let runtime = await open({ profiles: [...ids.map(makeProfile), makeProfile('custom')] });
-  const chats = await Promise.all([...ids, 'custom'].map(profile => runtime.create({ profile, title: profile })));
-  await runtime.submit(chats[0].id, 'Remember this.', 'original');
-  const original = await settled(runtime, chats[0].id);
-  await runtime.close();
-
-  const received: string[][] = [];
-  const notes = defineExtension({ name: 'mcp.notes', tools: [defineTool({
-    name: 'create_note', description: 'Create a note.', parameters: obj({}),
-    execute: async () => ({ output: [{ type: 'text', text: 'Created.' }] })
-  })] });
-  runtime = await open({ dataDir: roots[0], delegationEnabled: false, extensions: [notes], profiles: [
-    { id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: ['unavailable'], allEnabledExtensions: true },
-    makeProfile('reviewer'), makeProfile('custom')
-  ], mockResponse: ctx => {
-    received.push(getCurrentTools(ctx.messages).map(tool => tool.name));
-    return fauxAssistantMessage(getCurrentSystemPrompt(ctx.messages));
-  } });
-  expect(runtime.profiles.map(profile => profile.id)).toEqual(['chat', 'reviewer', 'custom']);
-  for (const chat of chats) {
-    expect(await runtime.get(chat.id)).toMatchObject({
-      profile: ['custom', 'reviewer'].includes(chat.profile) ? chat.profile : 'chat', model: chat.model, title: chat.title
-    });
-  }
-  expect((await runtime.get(chats[0].id)).messages).toEqual(original.messages);
-  await runtime.submit(chats[0].id, 'Continue.', 'continue');
-  expect((await settled(runtime, chats[0].id)).messages.at(-1)?.text).toContain('Do the task directly.');
-  expect(received).toEqual([['create_note']]);
-  await expect(runtime.create({ profile: 'developer' })).rejects.toMatchObject({ status: 400 });
-});
-
 it.each([true, false])('chooses the loaded workspace reader over the host reader: %s', async coding => {
   const reader = (name: string, result: string) => defineExtension({ name, tools: [defineTool({
     name: 'read', description: 'Read a project file.', parameters: obj({}),
     execute: async () => ({ output: [{ type: 'text', text: result }] })
   })] });
   const runtime = await open({
-    profiles: [{ id: 'chat', name: 'Pipal', instructions: '', extensions: [], allEnabledExtensions: true }],
+    agent: { instructions: '' },
     extensions: [reader('pipal.project-read', 'host'), ...(coding ? [reader('pipal.coding', 'workspace')] : [])],
     mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult') ? fauxAssistantMessage('Done.')
       : fauxAssistantMessage(fauxToolCall('read', {}), { stopReason: 'toolUse' })
@@ -487,12 +435,9 @@ it.each([true, false])('chooses the loaded workspace reader over the host reader
   expect((await settled(runtime, chat.id)).messages.find(message => message.role === 'tool')?.text).toBe(coding ? 'workspace' : 'host');
 });
 
-it('keeps request times stable across turns and reopen without changing visible history or custom profiles', async () => {
+it('keeps request times stable across turns and reopen without changing visible history', async () => {
   const sent: UserMessage[][] = [];
-  const options: Partial<RuntimeOptions> = { profiles: [
-    { id: 'chat', name: 'Pipal', instructions: '', extensions: [], allEnabledExtensions: true },
-    { id: 'custom', name: 'Custom', instructions: '', extensions: [] }
-  ], mockResponse: ctx => {
+  const options: Partial<RuntimeOptions> = { agent: { instructions: '' }, mockResponse: ctx => {
     sent.push(structuredClone(ctx.messages.filter(message => message.role === 'user')));
     return fauxAssistantMessage('Done.');
   } };
@@ -516,51 +461,7 @@ it('keeps request times stable across turns and reopen without changing visible 
     const parts = sent[2][i].content;
     expect(Array.isArray(parts) && parts[0]).toEqual({ type: 'text', text: expect.stringContaining(new Date(visible[i].timestamp!).toISOString()) });
   }
-  const custom = await runtime.create({ profile: 'custom' });
-  await runtime.submit(custom.id, 'Custom input.', 'custom');
-  await settled(runtime, custom.id);
-  expect(sent.at(-1)?.at(-1)?.content).toBe('Custom input.');
-});
 
-it('keeps a migrated workspace approval pending until the user approves it', async () => {
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
-  let runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
-  const chat = await runtime.create({ profile: 'developer' });
-  await runtime.submit(chat.id, 'pwd', 'before-upgrade');
-  const request = await approval(runtime, chat.id);
-  await runtime.close();
-
-  runtime = await open({ dataDir: roots[0], extensions: [extension], workspaceApproval, delegationEnabled: false,
-    profiles: [{ id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: [], allEnabledExtensions: true }],
-    mockResponse: () => fauxAssistantMessage('Done.') });
-  expect((await runtime.get(chat.id)).profile).toBe('chat');
-  expect(await approval(runtime, chat.id)).toMatchObject({ taskId: request.taskId, park: request.park });
-  expect(calls).toEqual([]);
-  await runtime.approveWorkspace(chat.id, request.taskId, true, request.park);
-  expect((await settled(runtime, chat.id)).status).toBe('idle');
-  expect(calls).toEqual(['pwd']);
-});
-
-it('collects an existing specialist after migration without exposing delegation to the unified agent', async () => {
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
-  let runtime = await open({ extensions: [extension], profiles: [
-    { id: 'chat', name: 'Chat', instructions: '', extensions: [], delegates: ['developer'] }, developer
-  ], workspaceApproval, mockResponse: runScript });
-  const chat = await runtime.create();
-  await runtime.submit(chat.id, 'pwd', 'before-upgrade');
-  const child = await delegated(runtime, chat.id);
-  const request = await approval(runtime, child);
-  await runtime.close();
-
-  const received: string[][] = [];
-  runtime = await open({ dataDir: roots[0], extensions: [extension], workspaceApproval, delegationEnabled: false,
-    profiles: [{ id: 'chat', name: 'Pipal', instructions: 'Do the task directly.', extensions: [], allEnabledExtensions: true }],
-    mockResponse: ctx => { received.push(getCurrentTools(ctx.messages).map(tool => tool.name)); return fauxAssistantMessage('Done.'); } });
-  await runtime.approveWorkspace(child, request.taskId, true, request.park);
-  expect((await settled(runtime, chat.id)).status).toBe('idle');
-  expect(calls).toEqual(['pwd']);
-  expect(received.length).toBeGreaterThan(0);
-  expect(received.every(names => !names.includes('delegate'))).toBe(true);
 });
 
 it('delivers the latest rename to a paused reader of an idle conversation', async () => {
@@ -605,138 +506,15 @@ it('caps concurrent runs, aborts explicitly, and releases the slot for a later s
   expect((await settled(runtime, b.id)).status).toBe('idle');
 });
 
-const reviewer = { id: 'reviewer', name: 'Reviewer', model: 'faux/faux-1', instructions: 'Review tasks.', extensions: [] };
-const developer = { ...reviewer, id: 'developer', name: 'Developer', delegates: ['reviewer'] };
 
-it('allows another top-level chat while a specialist runs and stops the specialist with its parent', async () => {
-  const runtime = await open({
-    profiles: [developer, reviewer], delegationEnabled: true, maxConcurrentRuns: 2,
-    mockResponse: ctx => {
-      const user = ctx.messages.findLast(m => m.role === 'user');
-      switch (contentText(user?.content ?? '')) {
-        case 'Delegate a review':
-          return fauxAssistantMessage(fauxToolCall('delegate', { profile: 'reviewer', task: 'Long review' }), { stopReason: 'toolUse' });
-        case 'Long review':
-          return fauxAssistantMessage('Reviewing the material. '.repeat(700));
-        default:
-          return fauxAssistantMessage('Independent reply');
-      }
-    }
-  });
-  const parent = await runtime.create({ profile: 'developer' });
-  const sibling = await runtime.create({ profile: 'reviewer' });
-  await runtime.submit(parent.id, 'Delegate a review', 'delegate');
-  let childId: string | undefined;
-  for await (const state of runtime.watch(parent.id, AbortSignal.timeout(5_000))) {
-    childId = state.liveTools.find(tool => tool.delegation)?.delegation?.conversationId;
-    if (childId) break;
-  }
-  if (!childId) throw new Error('Parent never exposed the running review.');
-  let reviewStarted = false;
-  for await (const state of runtime.watch(childId, AbortSignal.timeout(5_000))) {
-    if (state.partial) { reviewStarted = true; break; }
-  }
-  expect(reviewStarted).toBe(true);
-  await runtime.submit(sibling.id, 'Independent chat', 'sibling');
-  expect((await settled(runtime, sibling.id)).messages.at(-1)?.text).toBe('Independent reply');
-  const { runId } = await runtime.get(parent.id);
-  expect(runId).toBeDefined();
-  await runtime.stop(parent.id, runId);
-  expect((await runtime.get(parent.id)).status).toBe('stopped');
-  expect((await runtime.get(childId)).status).toBe('stopped');
-});
-
-it('declines a requested specialist outside the parent profile’s delegate list', async () => {
-  const planner = { ...reviewer, id: 'planner', name: 'Planner' };
-  const runtime = await open({
-    profiles: [developer, reviewer, planner], delegationEnabled: true,
-    mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Could not delegate.')
-      : fauxAssistantMessage(fauxToolCall('delegate', { profile: 'planner', task: 'Plan this.' }), { stopReason: 'toolUse' })
-  });
-  const { id } = await runtime.create({ profile: 'developer' });
-  await runtime.submit(id, 'Use Planner.', 'denied');
-  const state = await settled(runtime, id);
-  expect(state.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'delegate', failed: true });
-  expect(state.messages.at(-1)?.text).toBe('Could not delegate.');
-});
-
-it('omits the delegate tool when the host disables delegation for a configured parent', async () => {
-  let offered: string[] | undefined;
-  const runtime = await open({
-    profiles: [developer, reviewer], delegationEnabled: false,
-    mockResponse: ctx => {
-      offered = getCurrentTools(ctx.messages).map(tool => tool.name);
-      return fauxAssistantMessage('Working alone.');
-    }
-  });
-  const { id } = await runtime.create({ profile: 'developer' });
-  await runtime.submit(id, 'Do the review.', 'solo');
-  expect((await settled(runtime, id)).messages.at(-1)?.text).toBe('Working alone.');
-  expect(offered).not.toContain('delegate');
-});
-
-it('keeps delegation one level deep and reports an unanswered specialist to the parent', async () => {
-  const runtime = await open({
-    profiles: [developer, { ...reviewer, delegates: ['developer'], maxTurns: 1 }], delegationEnabled: true,
-    mockResponse: ctx => {
-      if (ctx.messages.some(m => m.role === 'toolResult')) return fauxAssistantMessage('Review ended.');
-      const user = ctx.messages.findLast(m => m.role === 'user');
-      const target = contentText(user?.content ?? '') === 'Review this.' ? 'developer' : 'reviewer';
-      return fauxAssistantMessage(fauxToolCall('delegate', { profile: target, task: 'Review this.' }), { stopReason: 'toolUse' });
-    }
-  });
-  const { id } = await runtime.create({ profile: 'developer' });
-  await runtime.submit(id, 'Get a second opinion.', 'nested');
-  const parent = await settled(runtime, id);
-  const result = parent.messages.find(m => m.role === 'tool');
-  expect(result).toMatchObject({ name: 'delegate', failed: true, delegation: { profile: 'reviewer' } });
-  const child = await runtime.get(result!.delegation!.conversationId);
-  expect(child.status).toBe('failed');
-  expect(child.messages.find(m => m.role === 'tool')).toMatchObject({ name: 'delegate', failed: true });
-  // The task "Review this." occurs only in the delegate's transcript and tool arguments.
-  expect(await runtime.search('this')).toEqual([]);
-});
-
-it('inherits profile effort at creation and allows an explicit provider default', async () => {
-  const profile = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [], thinkingLevel: 'off' as const };
-  const runtime = await open({ profiles: [profile] });
-  expect(runtime.profiles[0].thinkingLevel).toBe('off');
+it('inherits agent effort at creation and allows an explicit provider default', async () => {
+  const agent = { model: 'faux/faux-1', instructions: '', thinkingLevel: 'off' as const };
+  const runtime = await open({ agent: agent });
+  expect(runtime.agent.thinkingLevel).toBe('off');
   expect((await runtime.create()).thinkingLevel).toBe('off');
   const chosen = await runtime.create({ thinkingLevel: null });
   expect(chosen.thinkingLevel).toBeNull();
-  expect((await runtime.configure(chosen.id, { profile: 'plain' })).thinkingLevel).toBe('off');
-});
 
-it.each([false, true])('gives capable profiles a larger turn budget and respects explicit caps, unified: %s', async unified => {
-  const { extension, workspaceApproval } = workspaceTool();
-  const capable = unified ? { ...developer, id: 'unified', allEnabledExtensions: true } : developer;
-  const profiles = [capable, reviewer, { ...capable, id: 'limited', maxTurns: 3 }];
-  const options = { profiles, extensions: [extension], workspaceApproval };
-  let runtime = await open(options);
-  const original = await runtime.create({ profile: capable.id });
-  const ordinary = await runtime.create({ profile: 'reviewer' });
-  const limited = await runtime.create({ profile: 'limited' });
-  const reapplied = await runtime.create({ profile: capable.id });
-  await runtime.close();
-  const dataDir = roots[0];
-  runtime = await open({ ...options, dataDir, maxTurns: 7 });
-  await runtime.configure(reapplied.id, { profile: capable.id });
-  await runtime.submit(original.id, 'Hello', 'existing');
-  await settled(runtime, original.id);
-  await runtime.close();
-
-  const providers = modelRegistry({ dataDir });
-  const harness = await Harness.open(await openNodeSqliteStorage(join(dataDir, 'durable.sqlite')), {
-    models: providers.models, registry: createRegistry()
-  }, BACKGROUND_CONTEXT);
-  try {
-    const budgets = await Promise.all([original, ordinary, limited, reapplied].map(async chat =>
-      (await harness.snapshot(AgentDoc, Number(chat.id) as ConversationId, BACKGROUND_CONTEXT))?.maxTurns));
-    expect(budgets).toEqual([50, 20, 3, 7]);
-  } finally {
-    await harness.close(BACKGROUND_CONTEXT);
-    await providers.close();
-  }
 });
 
 it('reports a run that its wall-clock deadline ended as a failure, in the chat and in its routine', async () => {
@@ -762,10 +540,10 @@ it('reports a run that its wall-clock deadline ended as a failure, in the chat a
 
 it('gives a streaming reply one finishing window and resumes from its saved text and completed tools after a restart', async () => {
   const clock = manualClock();
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
   let resumedPrompt = '';
   const options: Partial<RuntimeOptions> = {
-    extensions: [extension], profiles: [developer], workspaceApproval, clock, runTimeoutMs: 120_000,
+    extensions: [extension], agent: agent, workspaceApproval, clock, runTimeoutMs: 120_000,
     mockResponse: ctx => {
       if (!ctx.messages.some(message => message.role === 'toolResult')) {
         return fauxAssistantMessage(fauxToolCall('bash', { command: 'create patch' }), { stopReason: 'toolUse' });
@@ -810,9 +588,9 @@ it('gives a streaming reply one finishing window and resumes from its saved text
 });
 
 it('warns with time to publish and reserves a resumable final answer after completed tool rounds', async () => {
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
   const options: Partial<RuntimeOptions> = {
-    extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 3,
+    extensions: [extension], agent: agent, workspaceApproval, maxTurns: 3,
     mockResponse: ctx => {
       const tools = getCurrentTools(ctx.messages);
       const prompt = getCurrentSystemPrompt(ctx.messages);
@@ -846,12 +624,12 @@ it('warns with time to publish and reserves a resumable final answer after compl
 });
 
 it('blocks tools requested in a forced final answer and invalidates the resume button after another input', async () => {
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
   const runtime = await open({
-    extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 2,
+    extensions: [extension], agent: agent, workspaceApproval, maxTurns: 2,
     mockResponse: ctx => {
       const user = ctx.messages.findLast(message => message.role === 'user');
-      if (contentText(user?.content ?? '') === 'Done') return fauxAssistantMessage('Done.');
+      if (inputText(user) === 'Done') return fauxAssistantMessage('Done.');
       return fauxAssistantMessage(fauxToolCall('bash', { command: 'work' }), { stopReason: 'toolUse' });
     }
   });
@@ -866,8 +644,8 @@ it('blocks tools requested in a forced final answer and invalidates the resume b
 });
 
 it('resumes an exhausted one-round tool budget from its saved tool result', async () => {
-  const { extension, developer, workspaceApproval, calls } = workspaceTool();
-  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, maxTurns: 1,
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, maxTurns: 1,
     mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? fauxAssistantMessage('Resumed.')
       : fauxAssistantMessage(fauxToolCall('bash', { command: 'prepare' }), { stopReason: 'toolUse' }) });
   const { id } = await runtime.create({ yolo: true });
@@ -879,18 +657,18 @@ it('resumes an exhausted one-round tool budget from its saved tool result', asyn
   expect(calls).toEqual(['prepare']);
 });
 
-it('checks the current profile policy when a formerly permitted tool executes after restart', async () => {
+it('rejects a disabled host tool after restart', async () => {
   let calls = 0;
   const extension = defineExtension({ name: 'pipal.test', tools: [defineTool({
     name: 'count', description: 'Return the count.', parameters: obj({}),
     execute: async () => { calls++; return { output: [{ type: 'text', text: '42' }] }; }
   })] });
-  const profile = { id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
-  const first = await open({ profiles: [profile], extensions: [extension] });
+  const agent = { model: 'faux/faux-1', instructions: '' };
+  const first = await open({ agent: agent, extensions: [extension] });
   const { id } = await first.create();
   await first.close();
   const second = await open({
-    dataDir: roots[0], profiles: [{ ...profile, extensions: [] }], extensions: [extension],
+    dataDir: roots[0], agent: { ...agent }, extensions: [],
     mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult')
       ? fauxAssistantMessage('Finished.')
       : fauxAssistantMessage(fauxToolCall('count', {}), { stopReason: 'toolUse' })
@@ -911,9 +689,9 @@ it('checks tool permission again when Pi wakes an invocation parked before resta
       return { kind: 'sleep', checkpoint: { ready: true }, until: api.now() + 350 };
     }
   })] });
-  const profile = { id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] };
+  const agent = { model: 'faux/faux-1', instructions: '' };
   const options: Partial<RuntimeOptions> = {
-    extensions: [extension], profiles: [profile], mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult')
+    extensions: [extension], agent: agent, mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult')
       ? fauxAssistantMessage('Finished.') : fauxAssistantMessage(fauxToolCall('park', {}), { stopReason: 'toolUse' })
   };
   const first = await open(options);
@@ -925,7 +703,7 @@ it('checks tool permission again when Pi wakes an invocation parked before resta
   }
   expect(sleeping).toBe(true);
   await first.close();
-  const second = await open({ ...options, dataDir: roots[0], profiles: [{ ...profile, extensions: [] }] });
+  const second = await open({ ...options, dataDir: roots[0], extensions: [], agent: { ...agent } });
   const state = await settled(second, id);
   expect(woke).toBe(false);
   expect(state.messages.find(m => m.role === 'tool')).toMatchObject({ failed: true });
@@ -968,7 +746,7 @@ it('reports session info for a saved conversation including cached tokens and to
     })
   })] });
   const runtime = await open({
-    extensions: [extension], profiles: [{ id: 'test', name: 'Test', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    extensions: [extension], agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult') ? { ...fauxAssistantMessage('ok'), durationMs: 17 }
       : { ...fauxAssistantMessage(fauxToolCall('meter', {}), { stopReason: 'toolUse' }), durationMs: 31 }
   });
@@ -1143,7 +921,7 @@ it('indexes visible text files and caps excerpts, keeping model-only attachment 
 });
 
 it('offers delegation and gated project actions only to direct model calls', async () => {
-  const { extension, developer, workspaceApproval } = workspaceTool();
+  const { extension, agent, workspaceApproval } = workspaceTool();
   const inspect = defineExtension({ name: 'test.inspect', tools: [defineTool({
     name: 'inspect_tools', description: 'List the tools a script can call.', parameters: obj({}),
     async execute(_args, api, ctx) {
@@ -1152,8 +930,8 @@ it('offers delegation and gated project actions only to direct model calls', asy
     }
   })] });
   const runtime = await open({
-    extensions: [extension, inspect], workspaceApproval,
-    profiles: [{ ...developer, extensions: [extension.name, inspect.name], delegates: ['reviewer'] }, reviewer],
+    extensions: [extension, inspect], workspaceApproval, delegationEnabled: true,
+    agent: { ...agent },
     mockResponse: ctx => {
       if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
       expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'delegate']));
@@ -1177,7 +955,7 @@ it('requires a decision per workspace command and skips it only for the authoriz
   })] });
   const options: Partial<RuntimeOptions> = {
     extensions: [extension],
-    profiles: [{ id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: [extension.name] }],
+    agent: { model: 'faux/faux-1', instructions: '' },
     workspaceApproval: { scope: 'workspace-a', extensions: [extension.name] },
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Done.')
       : fauxAssistantMessage(fauxToolCall('bash', {}), { stopReason: 'toolUse' })
@@ -1224,51 +1002,11 @@ it('requires a decision per workspace command and skips it only for the authoriz
   expect(calls).toBe(2);
 }, 15_000);
 
-it('upgrades a saved chat at its next message, keeping its selection, adding grants and dropping ungranted workspace tools', async () => {
-  const keep = defineExtension({ name: 'test.keep', tools: [defineTool({ name: 'keep', description: 'Keep.', parameters: obj({}), execute: async () => ({}) })] });
-  const { extension: shell, workspaceApproval } = workspaceTool();
-  const profile = (id: string, instructions: string, extensions: string[], delegates?: string[]) =>
-    ({ id, name: id, model: 'faux/faux-1', instructions, extensions, ...(delegates && { delegates }) });
-  const old = await open({ extensions: [keep, shell], profiles: [
-    profile('chat', 'Old chat.', [keep.name], ['reviewer']), profile('reviewer', 'Review.', []), profile('sysadmin', 'Old admin.', [keep.name, shell.name])
-  ] });
-  const chat = (await old.create({ profile: 'chat' })).id;
-  const admin = (await old.create({ profile: 'sysadmin' })).id;
-  const edited = (await old.create({ profile: 'chat' })).id;
-  await old.close();
-  // An earlier build replaced a saved list with an edit of the empty host default.
-  await storeAgentChange(roots[0], edited, { extensions: { add: [webArtifactsExtension] } });
-  const offered = new Map<string, string[]>();
-  const prompts = new Map<string, string>();
-  const runtime = await open({
-    dataDir: roots[0], extensions: [keep, webArtifactsExtension, shell], workspaceApproval, profiles: [
-      profile('chat', 'New chat.', [keep.name, webArtifactsExtension.name], ['reviewer']), profile('reviewer', 'Review.', []),
-      profile('sysadmin', 'New admin.', [keep.name])
-    ],
-    mockResponse: ctx => {
-      const text = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
-      offered.set(text, getCurrentTools(ctx.messages).map(tool => tool.name).toSorted());
-      prompts.set(text, getCurrentSystemPrompt(ctx.messages));
-      return fauxAssistantMessage('ok');
-    }
-  });
-  for (const [id, text] of [[chat, 'first'], [chat, 'second'], [admin, 'admin'], [edited, 'edited']]) {
-    await runtime.submit(id, text, text);
-    await settled(runtime, id);
-  }
-  const chatTools = ['delegate', 'keep', 'publish_web_artifact', 'read_web_artifact'];
-  expect([offered.get('first'), offered.get('second'), offered.get('edited')]).toEqual([chatTools, chatTools, chatTools]);
-  expect(offered.get('admin')).toEqual(['keep']);
-  expect(prompts.get('first')).toContain('New chat.\n\nYou can delegate a self-contained task to these specialist profiles: reviewer.');
-  expect(prompts.get('admin')).toContain('New admin.');
-  expect(prompts.get('admin')).not.toContain('Old admin.');
-});
-
 it('pauses the run deadline while a workspace action waits for the user, also across a restart', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const clock = manualClock();
   const options: Partial<RuntimeOptions> = {
-    extensions: [extension], profiles: [developer], workspaceApproval, clock, runTimeoutMs: 60_000, mockResponse: runScript
+    extensions: [extension], agent: agent, workspaceApproval, clock, runTimeoutMs: 60_000, mockResponse: runScript
   };
   let runtime = await open(options);
   const { id } = await runtime.create();
@@ -1315,9 +1053,9 @@ it('pauses the run deadline while a workspace action waits for the user, also ac
 }, 15_000);
 
 it('leaves a run that waits for a workspace decision out of the concurrent run limit', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const runtime = await open({
-    maxConcurrentRuns: 1, clock: manualClock(), extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript
+    maxConcurrentRuns: 1, clock: manualClock(), extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript
   });
   const waiting = (await runtime.create()).id;
   // The YOLO chat's command runs until it is stopped, so that chat holds the only run slot.
@@ -1335,8 +1073,8 @@ it('leaves a run that waits for a workspace decision out of the concurrent run l
 }, 15_000);
 
 it('shows hidden and direction-changing characters as escapes and keeps reviewed arguments out of the result', async () => {
-  const { extension, developer, details, workspaceApproval } = workspaceTool();
-  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
+  const { extension, agent, details, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript });
   const { id } = await runtime.create();
   const hidden = [0x202e, 0x2066, 0x2069, 0x200b, 0xa0, 0x2028, 0x3000, 0xfeff, 0x85, 0x7f];
   const command = `npm test ${String.fromCharCode(...hidden)}# cleanup`;
@@ -1357,7 +1095,7 @@ it('shows hidden and direction-changing characters as escapes and keeps reviewed
 }, 15_000);
 
 it('updates an idle chat stream when its SSH binding disappears and releases the binding subscription', async () => {
-  const { extension, developer, workspaceApproval } = workspaceTool();
+  const { extension, agent, workspaceApproval } = workspaceTool();
   const observers = new Set<() => void>();
   const binding = { ...workspaceApproval, projects: [{ id: 'app', directory: '/app', scope: 'ssh-app' }] };
   let online = true;
@@ -1367,7 +1105,7 @@ it('updates an idle chat stream when its SSH binding disappears and releases the
     save: async () => { throw new Error('Unexpected settings write.'); },
     subscribe(notify) { observers.add(notify); return () => { observers.delete(notify); }; }
   };
-  const options = { extensions: [extension], profiles: [developer], workspaceApproval: { ...workspaceApproval, locations } };
+  const options = { extensions: [extension], agent: agent, workspaceApproval: { ...workspaceApproval, locations } };
   const runtime = await open(options);
   const { id } = await runtime.create({ location: 'ssh', project: 'app' });
   const stream = follow(runtime, id);
@@ -1390,9 +1128,9 @@ it('updates an idle chat stream when its SSH binding disappears and releases the
 });
 
 it('cancels a saved approval on restart when its disabled location is no longer configured', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
   let configured = true;
-  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], mockResponse: runScript,
+  const options: Partial<RuntimeOptions> = { extensions: [extension], agent: agent, mockResponse: runScript,
     workspaceApproval: { ...workspaceApproval, locations: {
       settings: () => ({ revision: 1, enabled: configured ? ['docker'] : [], defaultLocation: configured ? 'docker' : null,
         locations: configured ? [{ id: 'docker' }] : [{ id: 'local' }, { id: 'ssh' }] }),
@@ -1414,8 +1152,8 @@ it('cancels a saved approval on restart when its disabled location is no longer 
 });
 
 it('keeps a stale workspace approval decidable and asks again before it runs under a new workspace', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], workspaceApproval, clock: manualClock(), mockResponse: runScript };
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const options: Partial<RuntimeOptions> = { extensions: [extension], agent: agent, workspaceApproval, clock: manualClock(), mockResponse: runScript };
   let runtime = await open(options);
   const ids: string[] = [];
   for (const name of ['denied', 'approved', 'ungranted', 'offline']) {
@@ -1444,15 +1182,15 @@ it('keeps a stale workspace approval decidable and asks again before it runs und
   expect((await settled(runtime, approved)).status).toBe('idle');
   expect(calls).toEqual(['pwd']);
   await runtime.close();
-  // A profile that lost the tool fails the call when it is approved.
-  runtime = await open({ ...moved, profiles: [{ ...developer, extensions: [] }] });
+  // A host that disabled the tool fails the call when it is approved.
+  runtime = await open({ ...moved, extensions: [], agent: agent });
   const lost = await approval(runtime, ungranted);
   expect(lost.stale).toBe(true);
   await runtime.approveWorkspace(ungranted, lost.taskId, true, lost.park);
-  expect(await tool(ungranted)).toMatchObject({ failed: true, text: expect.stringContaining('does not permit') });
+  expect(await tool(ungranted)).toMatchObject({ failed: true });
   await runtime.close();
   // Without an isolated project, the call can still be decided.
-  runtime = await open({ dataDir: roots[0], profiles: [{ ...developer, extensions: [] }], clock: options.clock, mockResponse: runScript });
+  runtime = await open({ dataDir: roots[0], agent: { ...agent }, clock: options.clock, mockResponse: runScript });
   const orphan = await approval(runtime, offline);
   expect(orphan.stale).toBe(true);
   await runtime.approveWorkspace(offline, orphan.taskId, false, orphan.park);
@@ -1461,8 +1199,8 @@ it('keeps a stale workspace approval decidable and asks again before it runs und
 }, 15_000);
 
 it('asks again on a key of its own when the workspace changes back to one it already asked under', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const options: Partial<RuntimeOptions> = { extensions: [extension], profiles: [developer], workspaceApproval, clock: manualClock(), mockResponse: runScript };
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const options: Partial<RuntimeOptions> = { extensions: [extension], agent: agent, workspaceApproval, clock: manualClock(), mockResponse: runScript };
   let runtime = await open(options);
   const approved = (await runtime.create()).id;
   const denied = (await runtime.create()).id;
@@ -1490,151 +1228,12 @@ it('asks again on a key of its own when the workspace changes back to one it alr
   expect(calls).toEqual(['pwd']);
 }, 15_000);
 
-it('waits for a specialist workspace decision in the specialist chat, passes YOLO to new specialists and clears it on a profile switch', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] };
-  const plain = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [] };
-  const clock = manualClock();
-  // The specialist answers only when the test lets it, once its parent waits.
-  const answer = Promise.withResolvers<void>();
-  const runtime = await open({
-    maxConcurrentRuns: 1, clock, runTimeoutMs: 60_000, extensions: [extension], profiles: [chat, developer, plain], workspaceApproval,
-    mockResponse: async (ctx, ...rest) => {
-      if (getCurrentTools(ctx.messages).some(tool => tool.name === 'bash')) await answer.promise;
-      return runScript(ctx, ...rest);
-    }
-  });
-  const parent = (await runtime.create({ profile: 'chat' })).id;
-  // The parent chat's own stream shows the specialist's request, and the specialist's other progress does not resend it.
-  const stream = follow(runtime, parent);
-  await runtime.submit(parent, 'slow', 'ask');
-  const child = await stream.until('waiting delegation', state => state.liveTools.find(tool => tool.status === 'sleeping')?.delegation?.conversationId);
-  let sent = 0;
-  const shown = stream.until('specialist request', state => {
-    sent++;
-    return state.liveTools.find(tool => tool.delegation?.approvals)?.delegation;
-  });
-  answer.resolve();
-  const request = await approval(runtime, child);
-  expect(await shown).toEqual({ conversationId: child, profile: 'developer', approvals: [{ name: 'bash', approval: request }] });
-  expect(sent).toBe(1);
-  expect((await runtime.get(parent)).liveTools.some(tool => tool.approval)).toBe(false);
-  await expect(runtime.approveWorkspace(parent, request.taskId, true, request.park)).rejects.toMatchObject({ status: 409 });
-  // The waiting chat holds no run slot, and neither deadline counts the wait.
-  const other = (await runtime.create({ profile: 'plain' })).id;
-  await runtime.submit(other, 'hello', 'other');
-  await settled(runtime, other);
-  const statuses = async () => [(await runtime.get(parent)).status, (await runtime.get(child)).status];
-  await clock.advance(120_000);
-  expect(await statuses()).toEqual(['running', 'running']);
-  // The decision gives both runs the time they had left, and then their shared deadline stops both.
-  await runtime.approveWorkspace(child, request.taskId, true, request.park);
-  await running(runtime, child);
-  expect(await stream.until('decided request', state => state.liveTools.find(tool => tool.delegation && !tool.delegation.approvals)))
-    .toMatchObject({ status: 'sleeping' });
-  await stream.close();
-  await clock.advance(59_000);
-  expect(await statuses()).toEqual(['running', 'running']);
-  await clock.advance(1_000);
-  // The time limit ends the specialist's run with the parent's, and both report it.
-  for (const chat of [parent, child]) expect(await runtime.get(chat)).toMatchObject({ status: 'failed', error: 'time limit reached' });
-  // An approved specialist call completes the delegation.
-  await runtime.submit(parent, 'pwd', 'approve');
-  const second = await delegated(runtime, parent);
-  await decide(runtime, second, true);
-  expect((await settled(runtime, parent)).messages.at(-1)?.text).toBe('Done.');
-  expect((await runtime.get(second)).status).toBe('idle');
-  const [parentInfo, firstChild, secondChild] = await Promise.all([parent, child, second].map(id => runtime.sessionInfo(id)));
-  expect(firstChild.tokens.total).toBeGreaterThan(0);
-  expect(secondChild.cost).toBe(0.25);
-  expect(parentInfo.cost).toBe(0);
-  expect(parentInfo.specialists).toEqual({ count: 2, cost: firstChild.cost + secondChild.cost,
-    tokens: firstChild.tokens.total + secondChild.tokens.total });
-  expect(secondChild.specialists).toBeUndefined();
-  expect(calls).toEqual(['slow', 'pwd']);
-  await runtime.configure(parent, { yolo: true });
-  await runtime.submit(parent, 'ls', 'yolo');
-  expect((await settled(runtime, parent)).status).toBe('idle');
-  expect(calls).toEqual(['slow', 'pwd', 'ls']);
-  expect((await runtime.configure(parent, { profile: 'developer' })).yolo).toBeUndefined();
-  expect((await runtime.configure(parent, { profile: 'chat' })).yolo).toBeUndefined();
-}, 15_000);
-
-it('shows a waiting specialist request in the parent chat after a restart without the isolated project', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [], delegates: ['developer'] };
-  const options: Partial<RuntimeOptions> = { clock: manualClock(), extensions: [extension], profiles: [chat, developer], workspaceApproval, mockResponse: runScript };
-  let runtime = await open(options);
-  const parent = (await runtime.create({ profile: 'chat' })).id;
-  await runtime.submit(parent, 'pwd', 'ask');
-  const child = await delegated(runtime, parent);
-  const request = await approval(runtime, child);
-  await runtime.close();
-  // Docker was unavailable at this start, so no profile has project access.
-  runtime = await open({ ...options, dataDir: roots[0], extensions: [], workspaceApproval: undefined, profiles: [chat, { ...developer, extensions: [] }] });
-  expect(runtime.profiles.some(profile => profile.workspace)).toBe(false);
-  expect((await runtime.waitingForApproval()).map(row => row.id)).toEqual([parent]);
-  expect(await until(runtime, parent, 'specialist request', state => state.liveTools.find(tool => tool.delegation)?.delegation?.approvals))
-    .toEqual([{ name: 'bash', approval: { ...request, stale: true } }]);
-  await runtime.approveWorkspace(child, request.taskId, false, request.park);
-  expect((await settled(runtime, parent)).messages.at(-1)?.text).toBe('Done.');
-  expect(await runtime.waitingForApproval()).toEqual([]);
-  expect(calls).toEqual([]);
-}, 15_000);
-
-it('shows artifacts a specialist published with its delegate result and shares them within the delegation', async () => {
-  expect(webArtifactsExtension.tools?.[0].description).toContain('The preview runs in a sandboxed frame that blocks fetches and external subresources, with no storage '
-    + '(localStorage, sessionStorage, IndexedDB, cookies), and no navigation or popups. Inline scripts and styles, eval, WebAssembly, '
-    + 'forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work.');
-  const grant = [webArtifactsExtension.name];
-  const chat = { id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: grant, delegates: ['developer'] };
-  const developer = { id: 'developer', name: 'Developer', model: 'faux/faux-1', instructions: '', extensions: grant };
-  let artifact = '';
-  const results = new Map<string, { name: string; failed: boolean; text: string }>();
-  const runtime = await open({ extensions: [webArtifactsExtension], profiles: [chat, developer], mockResponse: ctx => {
-    const input = ctx.messages.findLastIndex(message => message.role === 'user');
-    const text = contentText(ctx.messages[input].content);
-    const result = ctx.messages.slice(input + 1).findLast(message => message.role === 'toolResult');
-    if (result) results.set(text, { name: result.toolName, failed: result.isError, text: contentText(result.content) });
-    const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
-    if (text === 'Build a demo.') return result ? fauxAssistantMessage('Published.') : call('publish_web_artifact', { title: 'Child demo', html: '<p>CHILD</p>' });
-    if (text === 'Read the demo.' || text === 'peek') return result ? fauxAssistantMessage('Read.') : call('read_web_artifact', { id: artifact });
-    if (text !== 'revise') {
-      return result ? fauxAssistantMessage('Published.') : call('delegate', { profile: 'developer', task: text === 'make' ? 'Build a demo.' : 'Read the demo.' });
-    }
-    if (!result) return call('read_web_artifact', { id: artifact });
-    return result.toolName === 'read_web_artifact'
-      ? call('publish_web_artifact', { title: 'Parent revision', html: '<p>PARENT</p>', revises: artifact }) : fauxAssistantMessage('Revised.');
-  } });
-  const parent = (await runtime.create({ profile: 'chat' })).id;
-  await runtime.submit(parent, 'make', 'make');
-  const made = await settled(runtime, parent);
-  const delegation = made.messages.find(message => message.name === 'delegate')?.delegation;
-  artifact = delegation?.artifacts?.[0]?.id ?? '';
-  expect(delegation?.artifacts).toEqual([{ id: artifact, conversationId: delegation?.conversationId, title: 'Child demo' }]);
-  expect(results.get('make')?.text).toBe(`Published.\n\nArtifacts the specialist published, shown in this chat: ${artifact} (Child demo).`);
-  expect((await runtime.history(parent, Number.MAX_SAFE_INTEGER)).messages).toEqual(made.messages);
-  for (const id of [delegation!.conversationId, parent]) expect(await runtime.webArtifact(id, artifact)).toEqual({ title: 'Child demo', html: '<p>CHILD</p>' });
-  await runtime.submit(parent, 'revise', 'revise');
-  const revised = await settled(runtime, parent);
-  expect(revised.messages.find(message => message.artifact)?.artifact).toMatchObject({ conversationId: parent, title: 'Parent revision', revises: artifact });
-  // A later specialist of the same chat reads it too. Another chat does not.
-  await runtime.submit(parent, 'again', 'again');
-  await settled(runtime, parent);
-  expect(results.get('Read the demo.')).toEqual({ name: 'read_web_artifact', failed: false, text: '<p>CHILD</p>' });
-  const other = (await runtime.create({ profile: 'chat' })).id;
-  await runtime.submit(other, 'peek', 'peek');
-  await settled(runtime, other);
-  expect(results.get('peek')).toMatchObject({ name: 'read_web_artifact', failed: true });
-  await expect(runtime.webArtifact(other, artifact)).rejects.toMatchObject({ status: 404 });
-});
-
 it('keeps the document of a rejected publish call out of snapshots and history', async () => {
   const marker = 'REJECTED_DOCUMENT_MARKER';
   let seen = '';
   const runtime = await open({
     extensions: [webArtifactsExtension],
-    profiles: [{ id: 'chat', name: 'Chat', model: 'faux/faux-1', instructions: '', extensions: [webArtifactsExtension.name] }],
+    agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => {
       const result = ctx.messages.at(-1);
       if (result?.role !== 'toolResult') {
@@ -1653,17 +1252,15 @@ it('keeps the document of a rejected publish call out of snapshots and history',
   expect(JSON.stringify(await runtime.history(id, Number.MAX_SAFE_INTEGER))).not.toContain(marker);
 });
 
-it('runs a workspace read without approval and accepts YOLO only where a profile reaches the project', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const plain = { id: 'plain', name: 'Plain', model: 'faux/faux-1', instructions: '', extensions: [] };
-  const runtime = await open({ extensions: [extension], profiles: [developer, plain], workspaceApproval, mockResponse: runScript });
+it('runs a workspace read without approval and accepts YOLO only with an available workspace', async () => {
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript });
   const { id } = await runtime.create();
   await runtime.submit(id, 'read notes.txt', 'read');
   expect((await settled(runtime, id)).messages.find(message => message.name === 'read')).toMatchObject({ failed: false, text: 'contents' });
   expect(calls).toEqual(['read notes.txt']);
-  await expect(runtime.create({ profile: 'plain', yolo: true })).rejects.toMatchObject({ status: 400 });
-  const other = (await runtime.create({ profile: 'plain' })).id;
-  await expect(runtime.configure(other, { yolo: true })).rejects.toMatchObject({ status: 400 });
+  const noWorkspace = await open();
+  await expect(noWorkspace.create({ yolo: true })).rejects.toMatchObject({ status: 400 });
   expect((await runtime.configure(id, { yolo: true })).yolo).toBe(true);
 }, 15_000);
 
@@ -1694,8 +1291,8 @@ it('resumes an overdue routine once, keeps its receipt and pauses the next alarm
 });
 
 it('defers scheduled work at the global run limit and uses the chat’s workspace approval gate on dispatch', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript, maxConcurrentRuns: 1 });
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript, maxConcurrentRuns: 1 });
   const first = await runtime.create({ yolo: true });
   const target = await runtime.create();
   await runtime.submit(first.id, 'slow', 'occupy-slot');
@@ -1770,8 +1367,8 @@ it('keeps a chat’s other routines when the calendar cannot place an occurrence
 }, 15_000);
 
 it('runs a routine that comes due during its chat’s run as soon as the run ends', async () => {
-  const { extension, developer, calls, workspaceApproval } = workspaceTool();
-  const runtime = await open({ extensions: [extension], profiles: [developer], workspaceApproval, mockResponse: runScript });
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript });
   const chat = await runtime.create({ yolo: true });
   // Only the scheduler submits under a routine request ID.
   await expect(runtime.submit(chat.id, 'slow', 'routine:claimed')).rejects.toMatchObject({ status: 400 });
@@ -1814,14 +1411,14 @@ it('lists, archives and restores a chat without routines without writing a routi
 it('pins the project to its directory identity and refuses stale tools after a restart', async () => {
   const { extension, calls } = workspaceTool();
   const options = {
-    profiles: [{ id: 'developer', name: 'Developer', instructions: 'Develop.', extensions: [extension.name] }],
+    agent: { instructions: 'Develop.' }, delegationEnabled: true,
     extensions: [extension], mockResponse: runScript,
     workspaceApproval: { scope: 'development', extensions: [extension.name], projects: [
       { id: 'first', directory: '/src/first', scope: 'first-v1' }, { id: 'second', directory: '/src/second', scope: 'second-v1' }
     ] }
   };
   let runtime = await open(options);
-  expect(runtime.profiles[0].projects).toEqual(['first', 'second']);
+  expect(runtime.agent.projects).toEqual(['first', 'second']);
   expect((await runtime.create()).project).toBe('first');
   const chat = await runtime.create({ project: 'second', yolo: true });
   await expect(runtime.configure(chat.id, { project: 'first' })).rejects.toMatchObject({ status: 409 });
@@ -1843,19 +1440,15 @@ it('opens a user-named project on first use and replays a creation receipt witho
   const projects = [{ id: 'source', directory: '/src', scope: 'legacy' }];
   const openProject = vi.fn(async (id: string) => { projects.push({ id, directory: '/projects/' + id, scope: id }); });
   const runtime = await open({
-    profiles: [
-      { id: 'developer', name: 'Developer', instructions: '', extensions: [extension.name] },
-      { id: 'reader', name: 'Reader', instructions: '', extensions: [] }
-    ],
+    agent: { instructions: '' },
     extensions: [extension], workspaceApproval: { scope: 'dev', extensions: [extension.name], projects, openProject }
   });
-  expect(runtime.profiles[0]).toMatchObject({ canCreateProjects: true, projects: ['source'] });
-  expect(runtime.profiles[1].canCreateProjects).toBeUndefined();
+  expect(runtime.agent).toMatchObject({ canCreateProjects: true, projects: ['source'] });
+
   for (const project of ['', '../other', '/home/dev', 'folder/child', 'a'.repeat(65)]) {
     await expect(runtime.create({ project })).rejects.toMatchObject({ status: 400 });
   }
   await expect(runtime.create({ project: 'other', model: 'invalid' })).rejects.toMatchObject({ status: 400 });
-  await expect(runtime.create({ project: 'other', profile: 'reader' })).rejects.toMatchObject({ status: 400 });
   expect(openProject).not.toHaveBeenCalled();
   expect((await runtime.create()).project).toBe('pipal-scratch');
   const id = crypto.randomUUID();
@@ -1863,7 +1456,7 @@ it('opens a user-named project on first use and replays a creation receipt witho
   const chat = await runtime.create(input, id);
   expect(chat.project).toBe(input.project);
   expect((await runtime.create(input)).project).toBe(input.project);
-  expect(runtime.profiles[0].projects).toContain(input.project);
+  expect(runtime.agent.projects).toContain(input.project);
   projects.pop(); // Simulate a later configuration in which the project is unavailable.
   expect((await runtime.create(input, id)).id).toBe(chat.id);
   await expect(runtime.create({ project: 'different' }, id)).rejects.toMatchObject({ status: 409 });
@@ -1884,73 +1477,34 @@ it('opens a user-named project on first use and replays a creation receipt witho
   expect(openProject).not.toHaveBeenCalledWith('Second');
 });
 
-it('recovers pre-location SSH creation receipts only for the same request and destination', async () => {
-  const { developer, extension, workspaceApproval } = workspaceTool();
-  const projects = [{ id: 'Existing', directory: '/remote/Existing', scope: 'ssh-existing' }];
-  const openProject = vi.fn(async (id: string) => {
-    if (!projects.some(p => p.id === id)) projects.push({ id, directory: '/remote/' + id, scope: 'ssh-' + id });
-  });
-  const ssh = { ...workspaceApproval, projects, openProject };
-  const options = { profiles: [developer], extensions: [extension], workspaceApproval: ssh };
-  let runtime = await open(options);
-  const complete = crypto.randomUUID(), pending = crypto.randomUUID();
-  const { id } = await runtime.create({ project: 'Existing' }, complete);
-  openProject.mockRejectedValueOnce(new Error('Interrupted before opening'));
-  await expect(runtime.create({ project: 'New' }, pending)).rejects.toThrow('Interrupted before opening');
-  await runtime.close();
-  const local = { scope: 'local', projects: [{ id: 'Existing', directory: '/local/Existing', scope: 'local-existing' }] };
-  const locations: WorkspaceLocations = {
-    settings: () => ({ revision: 1, enabled: ['ssh', 'local'], defaultLocation: 'local', defaultYolo: true,
-      locations: [{ id: 'ssh' }, { id: 'local' }] }),
-    binding: where => where === 'local' ? local : where === 'ssh' ? ssh : undefined,
-    save: async () => { throw new Error('Unexpected settings write.'); }
-  };
-  runtime = await open({ ...options, dataDir: roots[0], workspaceApproval: { ...workspaceApproval, locations } });
-  for (const [key, project] of [[complete, 'Existing'], [pending, 'New']]) {
-    await expect(runtime.create({ project, location: 'local' }, key)).rejects.toMatchObject({ status: 409 });
-    await expect(runtime.create({ project, location: 'ssh', title: 'Changed' }, key)).rejects.toMatchObject({ status: 409 });
-  }
-  const finishedBeforeUpgrade = await runtime.create({ project: 'Existing', location: 'ssh' }, complete);
-  expect(finishedBeforeUpgrade).toMatchObject({ id, location: 'ssh' });
-  expect(finishedBeforeUpgrade.yolo).toBeUndefined();
-  const finished = await runtime.create({ project: 'New', location: 'ssh' }, pending);
-  expect(finished).toMatchObject({ project: 'New', location: 'ssh' });
-  expect(finished.yolo).toBeUndefined();
-  expect((await runtime.create({ project: 'New' }, pending)).id).toBe(finished.id);
-  expect(await runtime.list()).toHaveLength(2);
-  const current = crypto.randomUUID();
-  expect(await runtime.create({ project: 'Existing' }, current)).toMatchObject({ location: 'local', yolo: true });
-  await expect(runtime.create({ project: 'Existing', location: 'ssh' }, current)).rejects.toMatchObject({ status: 409 });
-});
-
 it('keeps a worker and its approvals across short waits and restarts, then continues its transcript', async () => {
   const { extension, calls } = workspaceTool();
   const clock = manualClock();
   let handle = '';
   const options: RuntimeOptions = {
     dataDir: await mkdtemp(join(tmpdir(), 'pipal-worker-')), maxConcurrentRuns: 1, clock, workerTimeoutMs: 60_000,
-    profiles: [{ id: 'developer', name: 'Developer', instructions: 'Develop.', extensions: [extension.name] }],
+    agent: { instructions: 'Develop.' }, delegationEnabled: true,
     extensions: [extension], workspaceApproval: { scope: 'development', extensions: [extension.name],
       projects: [{ id: 'source', directory: '/src', scope: 'source-1' }] },
     mockResponse: ctx => {
-      const text = contentText(ctx.messages.findLast(m => m.role === 'user')?.content ?? '');
+      const text = inputText(ctx.messages.findLast(m => m.role === 'user'));
       const last = ctx.messages.at(-1);
       const call = (name: string, args: Record<string, string | number>) =>
         fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
       if (last?.role === 'toolResult') {
         const result = contentText(last.content);
-        if (last.toolName === 'start_worker' && text === 'launch' && !last.isError) {
-          handle = result.match(/Worker (\d+)/)![1];
-          return call('wait_worker', { id: handle, seconds: 1 });
+        if (last.toolName === 'delegate' && text === 'launch' && !last.isError) {
+          handle = result.match(/Task (\d+)/)![1];
+          return call('wait_delegate', { id: handle, seconds: 1 });
         }
         return fauxAssistantMessage(result);
       }
-      if (text === 'launch') return call('start_worker', { profile: 'developer', task: 'compile' });
-      if (text === 'collect') return call('wait_worker', { id: handle, seconds: 60 });
-      if (text === 'follow up') return call('continue_worker', { id: handle, task: 'health check' });
-      if (text === 'expire worker') return call('continue_worker', { id: handle, task: 'slow' });
-      if (text === 'inspect') return call('worker_status', { id: handle });
-      if (text === 'cancel worker') return call('stop_worker', { id: handle });
+      if (text === 'launch') return call('delegate', {  task: 'compile' });
+      if (text === 'collect') return call('wait_delegate', { id: handle, seconds: 60 });
+      if (text === 'follow up') return call('continue_delegate', { id: handle, task: 'health check' });
+      if (text === 'expire worker') return call('continue_delegate', { id: handle, task: 'slow' });
+      if (text === 'inspect') return call('delegation_status', { id: handle });
+      if (text === 'cancel worker') return call('cancel_delegate', { id: handle });
       return call('bash', { command: text });
     }
   };
@@ -1958,8 +1512,8 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   const parent = await runtime.create();
   await runtime.submit(parent.id, 'launch', 'launch');
   const timedWait = await settled(runtime, parent.id);
-  expect(timedWait.messages.at(-1)?.text).toContain('running');
-  expect(timedWait.worker?.approvals).toHaveLength(1);
+  expect(timedWait.messages.at(-1)?.text).toContain('waiting');
+  expect(timedWait.delegations?.[0]?.approvals).toHaveLength(1);
   expect((await runtime.get(handle)).project).toBe('source');
   const stranger = await runtime.create();
   await runtime.submit(stranger.id, 'inspect', 'inspect');
@@ -1968,21 +1522,21 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
 
   runtime = await open(options);
   await runtime.submit(parent.id, 'collect', 'collect');
-  await until(runtime, parent.id, 'waiting parent', s => s.liveTools.find(t => t.name === 'wait_worker' && t.status === 'sleeping'));
+  await until(runtime, parent.id, 'waiting parent', s => s.liveTools.find(t => t.name === 'wait_delegate' && t.status === 'sleeping'));
   // Both the worker and its waiting parent are parked for human input.
   await runtime.submit(stranger.id, 'inspect', 'while-parent-waits');
   await settled(runtime, stranger.id);
   await decide(runtime, handle, true);
   const done = await settled(runtime, parent.id);
-  expect(done.worker?.status).toBe('completed');
+  expect(done.delegations?.[0]?.status).toBe('completed');
   expect(done.messages.at(-1)?.text).toContain('completed');
   expect(calls).toEqual(['compile']);
 
   await runtime.submit(parent.id, 'follow up', 'continue');
   const next = await settled(runtime, parent.id);
-  expect(next.worker?.conversationId).toBe(handle);
+  expect(next.delegations?.[0]?.conversationId).toBe(handle);
   await decide(runtime, handle, true);
-  await until(runtime, parent.id, 'worker completion', s => s.worker?.status === 'completed' ? true : undefined);
+  await until(runtime, parent.id, 'worker completion', s => s.delegations?.[0]?.status === 'completed' ? true : undefined);
   expect(calls).toEqual(['compile', 'health check']);
   expect((await runtime.get(handle)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['compile', 'health check']);
 
@@ -1991,11 +1545,11 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   await approval(runtime, handle);
   await runtime.submit(parent.id, 'collect', 'last-wait');
   const run = await until(runtime, parent.id, 'waiting parent', s =>
-    s.liveTools.some(t => t.name === 'wait_worker' && t.status === 'sleeping') ? s.runId : undefined);
+    s.liveTools.some(t => t.name === 'wait_delegate' && t.status === 'sleeping') ? s.runId : undefined);
   await runtime.stop(parent.id, run);
-  expect((await settled(runtime, parent.id)).worker?.status).toBe('running');
+  expect((await settled(runtime, parent.id)).delegations?.[0]?.status).toBe('waiting');
   await runtime.submit(parent.id, 'cancel worker', 'stop');
-  await until(runtime, parent.id, 'worker stopped', s => s.worker?.status === 'stopped' ? true : undefined);
+  await until(runtime, parent.id, 'worker stopped', s => s.delegations?.[0]?.status === 'stopped' ? true : undefined);
   expect((await runtime.get(handle)).liveTools).toEqual([]);
   expect(calls).toEqual(['compile', 'health check']);
 
@@ -2005,7 +1559,7 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   await decide(runtime, handle, true);
   await running(runtime, handle);
   await clock.advance(60_000);
-  await until(runtime, parent.id, 'worker failed', s => s.worker?.status === 'failed' ? s.worker : undefined);
+  await until(runtime, parent.id, 'worker failed', s => s.delegations?.[0]?.status === 'failed' ? s.delegations?.[0] : undefined);
   await runtime.submit(parent.id, 'inspect', 'after-timeout');
   expect((await settled(runtime, parent.id)).messages.at(-1)?.text).toContain('failed.\ntime limit reached');
 }, 15_000);

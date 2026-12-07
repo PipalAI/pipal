@@ -36,7 +36,6 @@ it('opts into named SSH projects once and rejects ambiguous backend or directory
 const configFile = process.env.PIPAL_TEST_DEVELOPMENT_CONFIG;
 it.skipIf(!configFile)('reads and writes the same checkout and reaches a detached Docker service after reopening Pipal', async () => {
   const cfg = await loadConfig(configFile);
-  const profile = { id: 'developer', name: 'Developer', instructions: 'Run the requested check.', extensions: ['pipal.bash', 'pipal.coding'] };
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-development-live-'));
   const token = 'pipal-check-' + randomUUID();
   const file = token + '/index.html';
@@ -44,7 +43,7 @@ it.skipIf(!configFile)('reads and writes the same checkout and reaches a detache
   let runtime: PipalRuntime | undefined;
   let chat = '';
   async function connect(reopening = false) {
-    const project = await loadWorkspaceLocations({ ...cfg, dataDir }, [profile]);
+    const project = await loadWorkspaceLocations({ ...cfg, dataDir });
     runtime = await createRuntime({ dataDir, ...project, mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Finished.') : fauxAssistantMessage(next, { stopReason: 'toolUse' }) });
     if (!reopening) {
@@ -53,13 +52,13 @@ it.skipIf(!configFile)('reads and writes the same checkout and reaches a detache
     }
     const binding = project.workspaceApproval.locations.binding('ssh');
     if (!binding?.openProject) throw new Error('Configure a working development workspace for this test.');
-    expect(runtime.profiles[0].projects?.includes(token)).toBe(reopening);
-    const input = { profile: 'developer', project: token, yolo: true };
+    expect(runtime.agent.projects?.includes(token)).toBe(reopening);
+    const input = { project: token, yolo: true };
     const key = randomUUID();
     const [first, retry] = await Promise.all([runtime.create(input, key), runtime.create(input, key)]);
     expect(retry.id).toBe(first.id);
     expect(first.project).toBe(token);
-    expect(runtime.profiles[0].projects?.filter(name => name === token)).toEqual([token]);
+    expect(runtime.agent.projects?.filter(name => name === token)).toEqual([token]);
     chat = first.id;
     return binding.projects!.find(item => item.id === token)!.directory;
   }
