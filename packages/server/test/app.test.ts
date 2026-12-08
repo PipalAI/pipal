@@ -499,7 +499,58 @@ it.each([new Error('private extension details'), 'private extension details', { 
   }
 );
 
-it('manages routines in their owning chat with authenticated, same-origin writes', async () => {
+it.each(['', '/ai'])('preserves routine request validation and guard ordering at base path %j', async basePath => {
+  const host = createApp({ runtime, dataDir: dir, token, origin, basePath });
+  const api = origin + basePath + '/api/v1';
+  const login = await host.request(api + '/session', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
+  });
+  const auth = login.headers.get('set-cookie')!.split(';')[0];
+  const { id } = await runtime.create();
+  const routes = '/conversations/' + id + '/routines';
+  const schedule = { kind: 'cron' as const, expression: '0 9 * * *', timezone: 'UTC' };
+  const definition = { name: 'Report', prompt: 'Report.', schedule };
+  const routine = await runtime.routines.create(id, definition);
+  const route = routes + '/' + routine.id;
+  const mutations = [
+    ['POST', '/routines/preview'], ['POST', routes], ['PUT', route], ['PATCH', route]
+  ] as const;
+  for (const [method, path] of mutations) {
+    const raw = (value: string, contentType: string | undefined, authenticated = true, from = origin) => host.request(api + path, {
+      method, body: new TextEncoder().encode(value),
+      headers: { Origin: from, ...(authenticated ? { Cookie: auth } : {}),
+        ...(contentType === undefined ? {} : { 'Content-Type': contentType }) }
+    });
+    for (const contentType of [undefined, 'text/plain', 'application/problem+json']) {
+      const response = await raw('{}', contentType);
+      expect([method, path, response.status, await response.json()])
+        .toEqual([method, path, 415, { error: 'Use application/json.' }]);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    }
+    const malformed = await raw('{', 'application/json');
+    expect([method, path, malformed.status, await malformed.json()])
+      .toEqual([method, path, 400, { error: 'Invalid JSON.' }]);
+    const invalid = await raw('{}', 'application/json');
+    expect([method, path, invalid.status, await invalid.json()])
+      .toEqual([method, path, 400, { error: 'Invalid request fields.' }]);
+    const anonymous = await raw('{', 'text/plain', false);
+    expect([anonymous.status, await anonymous.json()]).toEqual([401, { error: 'Sign in to Pipal.' }]);
+    const crossOrigin = await raw('{', 'text/plain', false, 'https://other.example');
+    expect([crossOrigin.status, await crossOrigin.json()]).toEqual([403, { error: 'A matching Origin is required.' }]);
+  }
+  // Failed requests must not create, replace or pause a routine.
+  expect(await runtime.routines.list(id)).toEqual([routine]);
+});
+
+it.each(['', '/ai'])('manages routines in their owning chat with authenticated, same-origin writes at base path %j', async basePath => {
+  const host = createApp({ runtime, dataDir: dir, token, origin, basePath });
+  let auth = '';
+  const request = (method: string, path: string, payload?: unknown, headers?: Record<string, string>) => host.request(origin + basePath + '/api/v1' + path, {
+    method, body: payload === undefined ? undefined : JSON.stringify(payload),
+    headers: { Origin: origin, Cookie: auth, 'Content-Type': 'application/json', ...headers }
+  });
+  const login = await request('POST', '/session', { token });
+  auth = login.headers.get('set-cookie')!.split(';')[0];
   const { id } = await runtime.create();
   const other = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
@@ -509,20 +560,24 @@ it('manages routines in their owning chat with authenticated, same-origin writes
   expect(await (await request('GET', '/routines')).json()).toEqual([]);
   expect((await request('GET', routes, undefined, { Cookie: '' })).status).toBe(401);
   expect((await request('POST', routes, definition, { Origin: 'https://other.example' })).status).toBe(403);
-  const preview = await request('POST', '/routines/preview', definition.schedule);
+  const preview = await request('POST', '/routines/preview', definition.schedule, { 'Content-Type': 'Application/JSON; charset=utf-8' });
   expect(preview.status).toBe(200);
   expect((await preview.json()).nextRunAt).toBeGreaterThan(Date.now());
   expect((await request('POST', routes, { ...definition, schedule: { ...definition.schedule, timezone: 'unknown' } })).status).toBe(400);
   expect((await request('POST', routes, { ...definition, prompt: '   ' })).status).toBe(400);
-  const input = { ...definition, id: crypto.randomUUID() };
+  const input = { ...definition, id: crypto.randomUUID(), name: '  Weekday report  ',
+    schedule: { ...definition.schedule, expression: '  0 9 * * 1-5  ', timezone: '  Asia/Kolkata  ' } };
   const [first, duplicate] = await Promise.all([request('POST', routes, input), request('POST', routes, input)]);
   expect(first.status).toBe(201);
-  expect(await duplicate.json()).toEqual(await first.json());
+  const created = await first.json();
+  expect(created).toMatchObject({ name: definition.name, schedule: definition.schedule });
+  expect(await duplicate.json()).toEqual(created);
   const route = routes + '/' + input.id;
   expect((await request('POST', routes, { ...input, prompt: 'changed' })).status).toBe(409);
   expect(await (await request('GET', routes)).json()).toHaveLength(1);
   expect((await request('PATCH', '/conversations/' + other.id + '/routines/' + input.id, { paused: true })).status).toBe(404);
-  expect(await (await request('PUT', route, { ...definition, prompt: 'New prompt' })).json()).toMatchObject({ prompt: 'New prompt' });
+  expect(await (await request('PUT', route, { name: input.name, prompt: 'New prompt', schedule: input.schedule })).json())
+    .toMatchObject({ name: definition.name, prompt: 'New prompt', schedule: definition.schedule });
   expect(await (await request('PATCH', route, { paused: true })).json()).toMatchObject({ state: 'paused', nextRunAt: null });
   expect(await (await request('PATCH', route, { paused: false })).json()).toMatchObject({ state: 'active' });
   await request('PATCH', '/conversations/' + id, { archived: true });

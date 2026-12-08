@@ -1,20 +1,20 @@
-import { isDeepStrictEqual } from 'node:util';
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { nextOccurrence, type PipalRuntime, type ConversationSnapshot, RuntimeError } from '@pipal/core';
-import { attachmentCount, conversationHeartbeatMs, messageLimit, thinkingLevels, uploadLimit, workspaceLocations, type RoutineSchedule } from '@pipal/core/contracts';
-import { arr, bool, int, lit, nullable, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
+import { type PipalRuntime, RuntimeError } from '@pipal/core';
+import { attachmentCount, thinkingLevels, workspaceLocations } from '@pipal/core/contracts';
+import { arr, bool, int, nullable, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { createUploads } from './uploads.ts';
 import { providerLogin } from './provider-login.ts';
 import { cookieName, sessions, sessionSeconds } from './auth.ts';
 import type { PasskeyStore } from './passkey-store.ts';
-import { isPublicPasskeyPost, mountPasskeys } from './passkeys.ts';
+import { mountPasskeys } from './passkeys.ts';
 import type { ExtensionFetch } from './extensions.ts';
-import { body, boundedText, compileRequest } from './request.ts';
+import { body, boundedText, compileRequest, uuid } from './request.ts';
+import { mountRoutines } from './routine-routes.ts';
+import { hostGuard, apiGuard } from './request-guards.ts';
+import { conversationEvents } from './conversation-events.ts';
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
 const emptyBody = compileRequest(obj({}));
@@ -44,21 +44,6 @@ function webArtifactDisposition(title: string) {
 const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
 const timezone = boundedText(1, 128, true);
-// The shared UUID format checks the shape. Keep the RFC variants and special values accepted by the API.
-const uuid = str({
-  format: 'uuid',
-  pattern: '^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
-});
-const scheduleFields = union([
-  obj({ kind: lit('once'), localTime: boundedText(0, 32), timezone }),
-  obj({ kind: lit('cron'), expression: boundedText(0, 128, true), timezone })
-]);
-const schedule = compileRequest(scheduleFields);
-const routine = { name, prompt: boundedText(1, messageLimit), schedule: scheduleFields };
-const createRoutine = compileRequest(obj({ ...routine, id: opt(uuid) }));
-// The revision the editor loaded. Core refuses the change with 409 when the routine has changed since.
-const replaceRoutine = compileRequest(obj({ ...routine, revision: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })) }));
-const pause = compileRequest(obj({ paused: bool() }));
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
 const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }));
 const workspacePreferences = compileRequest(obj({
@@ -87,11 +72,6 @@ function trimConversation<T extends { title?: string; model?: string }>(input: T
   return input;
 }
 
-function trimSchedule(input: RoutineSchedule): RoutineSchedule {
-  const timezone = input.timezone.trim();
-  return input.kind === 'cron' ? { ...input, timezone, expression: input.expression.trim() } : { ...input, timezone };
-}
-
 export function createApp(options: {
   enabledExtensions?: readonly string[];
   extensionRoutes?: ReadonlyMap<string, ExtensionFetch>;
@@ -108,33 +88,11 @@ export function createApp(options: {
     if (!owner) throw new HTTPException(401, { message: 'Sign in to Pipal.' });
     return owner;
   }
-  const allowedHosts = new Set([new URL(origin).host, new URL(options.localOrigin ?? origin).host]);
   const cookieOptions = { httpOnly: true, secure: origin.startsWith('https://'), sameSite: 'Strict' as const, path: basePath + '/api/v1' };
 
-  app.use('*', async (c, next) => {
-    c.header('X-Content-Type-Options', 'nosniff');
-    c.header('X-Frame-Options', 'DENY');
-    c.header('Referrer-Policy', 'no-referrer');
-    if (!allowedHosts.has(new URL(c.req.url).host)) return c.json({ error: 'Unrecognized host.' }, 403);
-    await next();
-  });
+  app.use('*', hostGuard(origin, options.localOrigin));
   routes.get('/healthz', c => c.json({ ok: true }));
-  const limitJson = bodyLimit({ maxSize: 128 * 1024, onError: c => c.json({ error: 'Request body exceeds 128 KiB.' }, 413) });
-  const limitExtension = bodyLimit({ maxSize: 8 * 1024 * 1024, onError: c => c.json({ error: 'Extension request exceeds 8 MiB.' }, 413) });
-  const limitUpload = bodyLimit({ maxSize: uploadLimit, onError: c => c.json({ error: 'Attachments must be 10 MiB or smaller.' }, 413) });
-  routes.use('/api/*', async (c, next) => {
-    c.header('Cache-Control', 'no-store');
-    if (!['GET', 'HEAD'].includes(c.req.method) && c.req.header('Origin') !== origin) {
-      return c.json({ error: 'A matching Origin is required.' }, 403);
-    }
-    const path = c.req.path.slice(basePath.length);
-    const publicAccess = ['GET', 'HEAD'].includes(c.req.method) && path === '/api/v1/access';
-    const publicLogin = c.req.method === 'POST'
-      && (passkeys ? isPublicPasskeyPost(path) : path === '/api/v1/session');
-    if (!publicAccess && !publicLogin) session(c);
-    if (path.startsWith('/api/v1/extensions/')) return limitExtension(c, next);
-    return c.req.method === 'POST' && path === '/api/v1/uploads' ? limitUpload(c, next) : limitJson(c, next);
-  });
+  routes.use('/api/*', apiGuard({ origin, basePath, passkeyAuth: !!passkeys, session }));
   const api = routes.basePath('/api/v1');
   if (passkeys) mountPasskeys(api, passkeys, auth, session, cookieOptions);
   else {
@@ -217,26 +175,7 @@ export function createApp(options: {
     return c.json({ results: await runtime.search(query, archived === 'true') });
   });
   api.get('/conversations/:id', async c => c.json(await runtime.get(c.req.param('id'))));
-  api.get('/routines', async c => c.json(await runtime.routines.listAll()));
-  api.post('/routines/preview', async c => c.json({ nextRunAt: nextOccurrence(trimSchedule(await body(c, schedule)), Date.now()) }));
-  const routines = api.basePath('/conversations/:id/routines');
-  routines.get('/', async c => c.json(await runtime.routines.list(c.req.param('id'))));
-  routines.post('/', async c => {
-    const { id, name, prompt, schedule } = await body(c, createRoutine);
-    return c.json(await runtime.routines.create(c.req.param('id'), { name: name.trim(), prompt, schedule: trimSchedule(schedule) }, id), 201);
-  });
-  routines.put('/:routine', async c => {
-    const { revision, name, prompt, schedule } = await body(c, replaceRoutine);
-    return c.json(await runtime.routines.edit(c.req.param('id'), c.req.param('routine'), { name: name.trim(), prompt, schedule: trimSchedule(schedule) }, revision));
-  });
-  routines.patch('/:routine', async c => {
-    const { paused } = await body(c, pause);
-    return c.json(await runtime.routines.setPaused(c.req.param('id'), c.req.param('routine'), paused));
-  });
-  routines.delete('/:routine', async c => {
-    await runtime.routines.remove(c.req.param('id'), c.req.param('routine'));
-    return c.json({ ok: true });
-  });
+  mountRoutines(api, runtime);
   api.get('/conversations/:id/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'))));
   api.patch('/conversations/:id', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
   api.get('/conversations/:id/history', async c => c.json(await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
@@ -282,126 +221,7 @@ export function createApp(options: {
     const { runId } = await body(c, resumeRun);
     return c.json(await runtime.resume(c.req.param('id'), runId), 202);
   });
-  api.get('/conversations/:id/events', async c => {
-    const id = c.req.param('id');
-    // Hono dispatches HEAD to GET and discards the body. Avoid leaving a watch without a reader.
-    if (c.req.method === 'HEAD') {
-      await runtime.get(id);
-      return c.body(null, 200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
-    }
-    const owner = session(c);
-    const disconnect = new AbortController();
-    const signals = [disconnect.signal, c.req.raw.signal, owner];
-    if (shutdown) signals.push(shutdown);
-    const signal = AbortSignal.any(signals);
-    const snapshots = runtime.watch(id, signal);
-    // Open the watch before sending headers so a missing conversation still returns 404.
-    const delta = c.req.query('delta') === '1';
-    const compact = c.req.query('compact') === '1';
-    let update = await snapshots.next();
-
-    type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-    type Path = (string | number)[];
-    type Edit = ['set', Path, Json] | ['delete', Path] | ['slice', Path, number, number, string | Json[]];
-    function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
-      if (before === after) return;
-      if (typeof before === 'string' && typeof after === 'string' && before.length >= 32) {
-        // Try one suffix for a rolling output tail. Compare the entire overlap before reusing it.
-        const start = after.startsWith(before) ? 0
-          : before.indexOf(after.slice(0, 32), Math.max(0, before.length - after.length));
-        if (start >= 0 && before.length - start >= 32 && after.startsWith(before.slice(start))) {
-          edits.push(['slice', path, start, before.length, after.slice(before.length - start)]);
-          return;
-        }
-      }
-      if (Array.isArray(before) && Array.isArray(after)) {
-        if (!before.length && !after.length) return;
-        if (path.length === 1 && path[0] === 'messages') {
-          // Committed windows generally append entries, or drop a prefix and append.
-          const start = after.length ? before.findIndex(message => isDeepStrictEqual(message, after[0])) : -1;
-          if (start >= 0) {
-            let kept = 1;
-            while (start + kept < before.length && kept < after.length &&
-              isDeepStrictEqual(before[start + kept], after[kept])) kept++;
-            if (start !== 0 || kept !== before.length || kept !== after.length) {
-              edits.push(['slice', path, start, start + kept, after.slice(kept)]);
-            }
-            return;
-          }
-        } else if (before.length === after.length) {
-          before.forEach((value, index) => diff(value, after[index], edits, [...path, index]));
-          return;
-        }
-      } else if (before && after && typeof before === 'object' && typeof after === 'object' &&
-        !Array.isArray(before) && !Array.isArray(after)) {
-        for (const key of Object.keys(before)) {
-          if (!Object.hasOwn(after, key)) edits.push(['delete', [...path, key]]);
-        }
-        for (const [key, value] of Object.entries(after)) {
-          if (Object.hasOwn(before, key)) diff(before[key], value, edits, [...path, key]);
-          else edits.push(['set', [...path, key], value]);
-        }
-        return;
-      }
-      edits.push(['set', path, after]);
-    }
-
-    c.header('X-Accel-Buffering', 'no');
-    const response = streamSSE(c, async stream => {
-      stream.onAbort(() => disconnect.abort());
-      const abortStream = () => stream.abort();
-      // Release any blocked writes immediately on logout, session expiry or host shutdown.
-      signal.addEventListener('abort', abortStream, { once: true });
-      const heartbeat = setTimeout(async () => {
-        await stream.write(delta ? 'event: ping\ndata: {}\n\n' : ': heartbeat\n\n');
-        if (!signal.aborted) heartbeat.refresh();
-      }, conversationHeartbeatMs);
-      try {
-        if (signal.aborted) return abortStream();
-        let previousMessages: ConversationSnapshot['messages'] | undefined;
-        let previous: { [key: string]: Json } | undefined;
-        let revision = 0;
-        while (!update.done && !signal.aborted) {
-          const reused = previousMessages === update.value.messages;
-          let event = 'snapshot';
-          let data: string | undefined;
-          if (delta) {
-            // The watch yields the public projection, including approvals and artifact redaction.
-            // Diff its JSON representation. A reused committed window is already serialized.
-            const snapshot: NonNullable<typeof previous> = JSON.parse(JSON.stringify(
-              reused ? { ...update.value, messages: undefined } : update.value));
-            if (previous && reused) snapshot.messages = previous.messages;
-            if (previous) {
-              const edits: Edit[] = [];
-              diff(previous, snapshot, edits);
-              if (edits.length) {
-                event = 'delta';
-                data = JSON.stringify({ version: 1, revision: ++revision, edits });
-              }
-            } else data = JSON.stringify({ version: 1, snapshot });
-            previous = snapshot;
-          } else {
-            if (compact && reused) event = 'update';
-            const snapshot = event === 'update' ? { ...update.value, messages: undefined } : update.value;
-            data = JSON.stringify({ version: 1, snapshot });
-          }
-          // JSON escapes CR and LF, so the frame fits on one SSE data line.
-          if (data !== undefined) await stream.write('event: ' + event + '\ndata: ' + data + '\n\n');
-          previousMessages = update.value.messages;
-          update = await snapshots.next();
-        }
-      } catch {
-        if (!signal.aborted) await stream.writeSSE({ event: 'resync', data: '{"version":1}' });
-      } finally {
-        clearTimeout(heartbeat);
-        signal.removeEventListener('abort', abortStream);
-        disconnect.abort();
-        await snapshots.return(undefined);
-      }
-    });
-    response.headers.set('Cache-Control', 'no-store');
-    return response;
-  });
+  api.get('/conversations/:id/events', conversationEvents(runtime, session, shutdown));
   routes.all('/api/*', c => c.json({ error: 'Unknown endpoint.' }, 404));
   if (options.webRoot) {
     if (basePath) app.get(basePath, c => c.redirect(basePath + '/' + new URL(c.req.url).search, 308));
