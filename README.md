@@ -132,6 +132,8 @@ Use an operator-controlled workspace. Keep credentials outside it and prevent un
 
 Open **Settings → Extensions** to turn an installed UI extension on or off, including the bundled prompt starters. Choose **Reload to apply** when you’re ready. Pipal remembers the choice for this workspace in this browser.
 
+[Shade](https://github.com/PipalAI/shade) is an optional Pipal extension with a terminal-style welcome screen, light and dark palettes, and a Markdown notebook. See its README for screenshots and installation instructions.
+
 Clone a UI extension beside your Pipal checkout and review the Git commit you want to run. From the Pipal root, use `pnpm ui-extension enable <id> <checkout> <full-commit>`, then rebuild and reload the workspace. The build uses the approved revision even if the checkout changes. A repository can also supply model-callable tools, which the operator enables separately. [Package, install and update an extension](docs/customization.md#install-from-git)
 
 You can build your entire Pipal UI in Svelte 5, from a single composer button to a replacement workspace. The bundled workspace accepts Svelte components in its extension slots. A replacement client can use Svelte or any other framework with Pipal’s HTTP and streaming APIs. [Customization guide](docs/customization.md#choose-what-to-extend)
