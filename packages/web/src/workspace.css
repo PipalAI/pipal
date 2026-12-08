@@ -95,7 +95,7 @@ h1,h2,p { margin:0; }
 .sidebar-foot button:hover { color:var(--pipal-foreground); }
 .sidebar-switcher { margin-inline-start:auto; }
 .sidebar-switcher kbd { font:inherit; }
-.work { --header-height:64px; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto; min-width:0; }
+.work { --header-height:48px; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto; min-width:0; }
 :where(.work) > header {
   height:var(--header-height); border-bottom:1px solid var(--line); display:flex; gap:.45rem; align-items:center;
   padding-inline:clamp(1rem,3vw,3rem) 16px;
@@ -195,7 +195,7 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 @media (max-width:760px) {
   .workspace-dialog { width:100%; max-width:100%; max-height:calc(100dvh - 2.5rem); inset:auto 0 0; margin:0; --dialog-bottom:env(safe-area-inset-bottom); }
   .workspace-dialog::before { content:""; position:absolute; inset:6px 0 auto; width:38px; height:3px; margin:auto; background:var(--control-border); pointer-events:none; }
-  .shell { display:block; } .work { --header-height:54px; height:100%; }
+  .shell { display:block; } .work { height:100%; }
   .shell > aside { position:fixed; inset:0 auto 0 0; width:min(85vw,285px); z-index:3; display:none;
     padding-inline:12px; padding-bottom:max(16px,env(safe-area-inset-bottom)); }
   .shell > aside.open { display:flex; }
