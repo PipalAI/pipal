@@ -10,15 +10,15 @@
 
 ## Code review follow-ups
 
-These findings from the 2026-12-03 code review remain open because the changes add code, affect appearance or UI extension styling, or need a decision.
+These findings come from the 2026-12-03 code review. The remaining items affect appearance or UI extension styling, change implementation details, or need a decision.
 
 ### Defects
 
-- [ ] **Apply expired deadlines before restarting recovered runs.** In `packages/core/src/index.ts`, startup calls `arm()` for each pending submission, and Pi’s submission wait starts the scheduler before `expire()` checks the deadline. An overdue chat can restart a model call while recovery is still checking other submissions. On the admission queue, check every budget owner first, record the usual timeout markers and use `harness.abortTask()` on each expired run before registering waits or arming timers, preserving approval pauses and independent worker deadlines. This replaces about 9 lines with 19 and changes startup order.
+- [x] **Apply expired deadlines before restarting recovered runs.** Recovery now checks all budget owners on the admission queue, records timeout markers, and aborts expired tasks before registering waits or arming timers. Regression tests cover multiple recovered chats, scheduled runs, approval pauses, and independent parent/worker deadlines.
 
-- [ ] **Pin the approved working directory for local and SSH tools.** In `packages/server/src/development-runner.mjs`, `run()` checks the project’s identity before resolving the working directory and spawning Bash or the file worker by path, leaving time for the directory to be replaced. Both local and SSH tools use this runner through `persistentTools()` in `packages/server/src/development-workspace.ts`. Keep the containment check, pin the working directory in the runner, verify the project root’s identity from there, and let the child inherit the directory. This adds about eight lines net and changes how both backends launch approved tools.
+- [x] **Pin the approved working directory for local and SSH tools.** The shared runner pins its working directory, verifies the project root’s identity from there, and lets Bash and file workers inherit the directory. Regression tests cover containment and directory replacement before pinning and before spawning.
 
-- [ ] **Mark Docker unavailable when its pinned volume or image is gone.** In `packages/server/src/project-shell.ts`, `createProjectTools()` fails a call when the volume disappears or changes or the pinned image is missing, while `probe()` and `save()` in `packages/server/src/workspace-locations.ts` keep the open binding and skip a fresh probe on an unchanged save. Pass the existing `lifecycle.unavailable()` callback to Docker and call it when Docker confirms identity loss so Settings can show the failure and retry. This adds about five lines net, and the changed-volume and missing-image errors already tell the user to restart.
+- [x] **Mark Docker unavailable when its pinned volume or image is gone.** Confirmed identity loss now clears the open binding and exposes the failure in Settings, allowing an unchanged save to probe again. Regression tests cover missing and replaced resources, retry with a new identity, and ordinary failures that preserve the binding.
 
 ### Simplifications
 

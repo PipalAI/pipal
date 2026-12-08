@@ -92,7 +92,7 @@ export async function loadWorkspaceLocations(config: Config) {
     };
     try {
       const backend = id === 'local' ? await createLocalTools(directory, lifecycle)
-        : id === 'ssh' ? await createDevelopmentTools(ssh!, lifecycle) : await createProjectTools(docker!);
+        : id === 'ssh' ? await createDevelopmentTools(ssh!, lifecycle) : await createProjectTools(docker!, lifecycle);
       const { coding, shell, ...binding } = backend;
       const tools = new Map<string, ToolRegistration>();
       for (const ext of [shell, coding]) {

@@ -43,8 +43,8 @@ const attach = (implementation: (...args: Parameters<Exec>) => ReturnType<Exec>)
 
 type Call = ReturnType<typeof fauxToolCall>;
 // Each conversation runs the calls listed under a word in its first message.
-async function open(scripts: Record<string, Call[]>) {
-  const { shell } = await createProjectTools(config);
+async function open(scripts: Record<string, Call[]>, lifecycle: Parameters<typeof createProjectTools>[1] = {}) {
+  const { shell } = await createProjectTools(config, lifecycle);
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-project-shell-'));
   const runtime = await createRuntime({
     dataDir, extensions: [shell],
@@ -288,6 +288,18 @@ it('reports why Docker could not create the container', async () => {
   expect(await run(fauxToolCall('bash', { command: 'true' }))).toMatchObject([{ failed: true, text: expect.stringContaining(
     'The project image changed or was removed. Restart Pipal to use the current image.'
   ) }]);
+});
+
+it.each(['volume', 'create', 'command'])('keeps the Docker binding after an ordinary %s failure', async failing => {
+  const unavailable = vi.fn();
+  attach(async (_command, options, ctx) => {
+    options?.onOutput?.('No such image; no such volume\n', ctx, { stream: 'stderr' });
+    return { ok: true, value: { exitCode: 1 } };
+  });
+  const session = await open({ check: [fauxToolCall('bash', { command: 'false' })] }, { unavailable });
+  engine({ [failing]: failure('Error response from daemon: request timed out') });
+  expect(await session.results(await session.send('check'))).toMatchObject([{ failed: true }]);
+  expect(unavailable).not.toHaveBeenCalled();
 });
 
 it('refuses a command longer than Docker can pass before it waits for the project', async () => {

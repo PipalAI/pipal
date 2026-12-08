@@ -10,9 +10,9 @@ async function run(request) {
   if (process.getuid() === 0 || process.geteuid() === 0 || userInfo().username !== user) throw new Error('Unexpected development account.');
   const machine = request.localMachineId ?? (await readFile('/etc/machine-id', 'utf8')).trim();
   if (!machine) throw new Error('The development machine has no machine ID.');
-  async function identify(path) {
-    const root = await realpath(path);
-    const info = await stat(root, { bigint: true });
+  async function identify(path, from = path) {
+    const root = await realpath(from);
+    const info = await stat(from, { bigint: true });
     if (path !== root || !info.isDirectory()) throw new Error('Use a canonical development directory.');
     return [machine, process.getuid(), root, String(info.dev), String(info.ino), String(info.birthtimeNs)].join(':');
   }
@@ -75,11 +75,18 @@ async function run(request) {
   const cwd = await realpath(resolve(directory, request.cwd ?? '.'));
   const rel = relative(directory, cwd);
   if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) throw new Error('Choose a working directory inside the selected project.');
+  process.chdir(cwd);
+  // Verify from the pinned directory; spawning by path could reopen a replacement.
+  if (identity !== await identify(directory, relative(cwd, directory) || '.').catch(() => undefined)) {
+    console.error('The development account or directory changed. Select the new project in a new chat.');
+    process.exitCode = 254;
+    return;
+  }
   if (process.stdin.readableEnded || process.stdin.destroyed) return;
   const file = operation === 'file';
   const child = file
-    ? spawn(process.execPath, ['--input-type=module', '-e', request.worker], { cwd, detached: true, stdio: ['pipe', 'inherit', 'inherit'] })
-    : spawn('/bin/bash', ['--noprofile', '--norc', '-c', request.command], { cwd, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+    ? spawn(process.execPath, ['--input-type=module', '-e', request.worker], { detached: true, stdio: ['pipe', 'inherit', 'inherit'] })
+    : spawn('/bin/bash', ['--noprofile', '--norc', '-c', request.command], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
   if (file) {
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify(request.file));

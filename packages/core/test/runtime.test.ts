@@ -616,6 +616,73 @@ it('reports a run that its wall-clock deadline ended as a failure, in the chat a
   expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
 });
 
+it('expires every overdue recovered run before restarting any model calls', async () => {
+  const clock = manualClock();
+  const mockResponse = vi.fn(() => fauxAssistantMessage('streaming '.repeat(1200)));
+  const options = { clock, runTimeoutMs: 60_000, maxConcurrentRuns: 4, mockResponse };
+  let runtime = await open(options);
+  const overdue: string[] = [];
+  for (let index = 0; index < 2; index++) {
+    const { id } = await runtime.create();
+    overdue.push(id);
+    await runtime.submit(id, 'Long reply', 'reply');
+    await until(runtime, id, 'partial reply', state => state.partial || undefined);
+  }
+  const scheduled = await runtime.create();
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(scheduled.id, {
+    name: 'Long reply', prompt: 'Scheduled reply', schedule: { kind: 'once', timezone: 'UTC', localTime }
+  });
+  await until(runtime, scheduled.id, 'scheduled partial reply', state => state.partial || undefined);
+  overdue.push(scheduled.id);
+  await clock.advance(45_000);
+  const active = await runtime.create();
+  await runtime.submit(active.id, 'Fresh reply', 'reply');
+  await until(runtime, active.id, 'partial reply', state => state.partial || undefined);
+  await runtime.close();
+  await clock.advance(20_000);
+  mockResponse.mockClear();
+  mockResponse.mockImplementation(() => fauxAssistantMessage('Recovered reply.'));
+  runtime = await open({ ...options, dataDir: roots[0] });
+  for (const id of overdue) {
+    expect(await settled(runtime, id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  }
+  expect(await runtime.routines.list(scheduled.id)).toMatchObject([
+    { state: 'finished', lastRun: { status: 'failed', reason: 'time limit reached' } }
+  ]);
+  expect(await settled(runtime, active.id)).toMatchObject({ status: 'idle' });
+  expect(mockResponse).toHaveBeenCalledTimes(1);
+});
+
+it.each(['parent', 'worker'] as const)('expires a recovered %s without ending the other conversation’s budget', async expired => {
+  const clock = manualClock();
+  const mockResponse = vi.fn<NonNullable<RuntimeOptions['mockResponse']>>(ctx => {
+    if (inputText(ctx.messages.findLast(message => message.role === 'user')) === 'Parent'
+        && !ctx.messages.some(message => message.role === 'toolResult')) {
+      return fauxAssistantMessage(fauxToolCall('delegate', { task: 'Worker' }), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('streaming '.repeat(1200));
+  });
+  const options = {
+    clock, delegationEnabled: true, runTimeoutMs: expired === 'parent' ? 60_000 : 120_000,
+    workerTimeoutMs: expired === 'worker' ? 60_000 : 120_000, mockResponse
+  };
+  let runtime = await open(options);
+  const parent = await runtime.create();
+  await runtime.submit(parent.id, 'Parent', 'parent');
+  const worker = await until(runtime, parent.id, 'worker', state => state.delegations?.[0]?.conversationId);
+  for (const id of [parent.id, worker]) await until(runtime, id, 'partial reply', state => state.partial || undefined);
+  await runtime.close();
+  await clock.advance(65_000);
+  mockResponse.mockClear();
+  mockResponse.mockImplementation(() => fauxAssistantMessage('Recovered reply.'));
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await settled(runtime, expired === 'parent' ? parent.id : worker))
+    .toMatchObject({ status: 'failed', error: 'time limit reached' });
+  expect(await settled(runtime, expired === 'parent' ? worker : parent.id)).toMatchObject({ status: 'idle' });
+  expect(mockResponse).toHaveBeenCalledTimes(1);
+});
+
 it('gives a streaming reply one finishing window and resumes from its saved text and completed tools after a restart', async () => {
   const clock = manualClock();
   const { extension, agent, workspaceApproval, calls } = workspaceTool();

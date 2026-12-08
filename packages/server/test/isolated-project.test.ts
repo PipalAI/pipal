@@ -204,6 +204,58 @@ it.each([
   } finally { await runtime.close(); }
 });
 
+it.each([
+  ['volume removed', 'volume', 'Error response from daemon: get test-volume: no such volume', /no such volume/],
+  ['volume replaced', 'volume', { CreatedAt: '2026-12-01T00:00:00Z' }, /project volume changed/],
+  ['volume replaced with a host bind', 'volume', { Options: { type: 'none', o: 'bind', device: '/tmp/example' } }, /without driver options/],
+  ['pinned image removed', 'create', 'Error response from daemon: No such image: sha256:' + 'a'.repeat(64), /project image changed or was removed/]
+] as const)('marks Docker unavailable after %s and probes again on an unchanged save', async (_case, failing, response, cause) => {
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell });
+  const locations = project.workspaceApproval.locations;
+  await locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
+  const original = locations.binding('docker');
+  const changed = vi.fn();
+  const unsubscribe = locations.subscribe!(changed);
+  const shell = vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockResolvedValue({ ok: true, value: { exitCode: 0 } });
+  const runtime = await createRuntime({
+    dataDir: join(root, '.data'), ...project,
+    mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult') ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('bash', { command: 'true' }), { stopReason: 'toolUse' })
+  });
+  try {
+    const { id } = await runtime.create({ yolo: true });
+    const observer = await runtime.create({});
+    docker.mockImplementation(async (program, args) => {
+      const reply = await engine(program, args);
+      if (args[0] !== failing) return reply;
+      if (typeof response === 'string') throw Object.assign(new Error('Command failed'), { code: 1, stderr: response });
+      return { stdout: JSON.stringify({ ...JSON.parse(reply.stdout), ...response }) };
+    });
+    await runtime.submit(id, 'Run the command.', 'lost-identity');
+    for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) if (view.status !== 'running') break;
+    expect(shell).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(locations.binding('docker')).toBeUndefined();
+    expect(locations.settings()).toMatchObject({ enabled: ['docker'], defaultLocation: 'docker',
+      locations: expect.arrayContaining([{ id: 'docker', directory: '/workspace', error: expect.stringMatching(cause) }]) });
+    expect(await runtime.get(observer.id)).toMatchObject({ workspaceUnavailable: true });
+
+    // The operator restores Docker with a new volume. Retry must probe it and preserve the old chats' pinned identity.
+    docker.mockImplementation(async (program, args) => {
+      const reply = await engine(program, args);
+      return args[0] === 'volume' ? { stdout: JSON.stringify({ ...JSON.parse(reply.stdout), CreatedAt: '2026-12-02T00:00:00Z' }) } : reply;
+    });
+    docker.mockClear();
+    await locations.save({ ...locations.settings() });
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(['info', 'volume', 'image']);
+    expect(locations.binding('docker')?.scope).toBeDefined();
+    expect(locations.binding('docker')?.scope).not.toBe(original?.scope);
+    expect(locations.settings().locations.find(location => location.id === 'docker')).not.toHaveProperty('error');
+    expect(await runtime.create({})).toMatchObject({ location: 'docker' });
+    expect(await runtime.get(observer.id)).toMatchObject({ workspaceUnavailable: true });
+  } finally { unsubscribe(); await runtime.close(); }
+});
+
 it('keeps a request from before a restart without Docker visible and decidable', async () => {
   const options = {
     dataDir: join(root, '.data'),

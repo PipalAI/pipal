@@ -70,7 +70,12 @@ function send(name: string, input: string, timeoutMs: number, signal?: AbortSign
   });
 }
 
-export async function createProjectTools({ image, volume, allow_git_clone: allowClone = false }: ProjectShellConfig) {
+export async function createProjectTools({ image, volume, allow_git_clone: allowClone = false }: ProjectShellConfig,
+  lifecycle: { unavailable?(error: Error): void } = {}) {
+  function unavailable(error: Error): never {
+    lifecycle.unavailable?.(error);
+    throw error;
+  }
   async function removeLeftovers(signal?: AbortSignal) {
     const list = () => docker(['ps', '--all', '--quiet', '--filter', `label=${label}=${volume}`], 'list project containers', signal);
     const ids = (await list()).split(/\s+/).filter(Boolean);
@@ -80,11 +85,15 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
     });
   }
   async function checkVolume(signal?: AbortSignal) {
-    const info = JSON.parse(await docker(['volume', 'inspect', '--format', '{{json .}}', volume], `inspect the Docker project volume ${volume}`, signal));
+    const info = JSON.parse(await docker(['volume', 'inspect', '--format', '{{json .}}', volume], `inspect the Docker project volume ${volume}`, signal)
+      .catch((error: Error) => {
+        if (/no such volume/i.test(error.message)) unavailable(error);
+        throw error;
+      }));
     if (info.Name !== volume || info.Driver !== 'local' || info.Scope !== 'local' || Object.keys(info.Options ?? {}).length) {
-      throw new Error(`The Docker project volume ${volume} must be a plain local volume without driver options or host binds.`);
+      unavailable(new Error(`The Docker project volume ${volume} must be a plain local volume without driver options or host binds.`));
     }
-    if (typeof info.CreatedAt !== 'string' || !info.CreatedAt) throw new Error(`The Docker project volume ${volume} has no creation timestamp.`);
+    if (typeof info.CreatedAt !== 'string' || !info.CreatedAt) unavailable(new Error(`The Docker project volume ${volume} has no creation timestamp.`));
     return info.CreatedAt;
   }
   const [engine, projectVolume, projectImage] = await Promise.allSettled([
@@ -133,14 +142,15 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
     attach: (name: string) => Promise<T>, cloneStage?: string) {
     const name = 'pipal-project-' + randomUUID();
     try {
-      if (await checkVolume(signal) !== createdAt) throw new Error('The project volume changed. Restart Pipal to use it.');
+      if (await checkVolume(signal) !== createdAt) unavailable(new Error('The project volume changed. Restart Pipal to use it.'));
       if (stale) {
         await removeLeftovers(signal);
         stale = false;
       }
       await docker(createArgs(name, timeout, command, interactive, cloneStage), 'create the isolated project container', signal).catch((error: Error) => {
         // The image ID is pinned at startup, so a rebuilt and pruned tag no longer resolves.
-        throw /No such image/i.test(error.message) ? new Error('The project image changed or was removed. Restart Pipal to use the current image.') : error;
+        if (/No such image/i.test(error.message)) unavailable(new Error('The project image changed or was removed. Restart Pipal to use the current image.'));
+        throw error;
       });
       if (cloneStage) {
         // An older Engine can ignore an unfamiliar API field. Verify the mount before starting networked Git.

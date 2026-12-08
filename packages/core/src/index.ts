@@ -800,6 +800,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (scheduled) await routines.timeLimit(tx, conv.id, [submissionId, ...(await tx.doc(LiveDoc, conv.id)).run?.inputs ?? []]);
       return 'expired';
     }, context);
+    if (recovering) {
+      if (state === 'expired') {
+        const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
+        if (run) await harness.abortTask(run.taskId, context);
+      }
+      return state === 'expired';
+    }
     if (state === 'expired') await conv.abort(context);
     else if (state !== undefined && !closed) {
       disarm(submissionId);
@@ -809,11 +816,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }, Math.max(1, state - clock.now())));
     }
   }
-  async function arm(conv: Conversation, submissionId: SubmissionId, recovering = false) {
+  async function arm(conv: Conversation, submissionId: SubmissionId) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
     void submission.wait(context).then(() => disarm(submissionId), () => disarm(submissionId));
-    await expire(conv, submissionId, recovering);
+    await expire(conv, submissionId);
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
@@ -1013,18 +1020,25 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // A restart may have interrupted a save after persistence but before cancelling parked calls.
       await interruptLocations(workspaceLocations.filter(id => !preferences.enabled.includes(id)));
     }
-    const { submissions } = await harness.inspect(context);
-    // Project commands are replay-unsafe. Return unused tool time before arming any submission can resume the scheduler.
-    if (submissions.length) await harness.commit(async tx => {
-      for (const { conversationId } of submissions) finishToolTime(await tx.doc(Chat, conversationId), clock.now());
-    }, context);
-    for (const pending of submissions) {
-      const conv = await harness.conversation(pending.conversationId, context);
-      if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
-      // Each conversation restores its own deadline.
-      if (await conv.commit(async tx => await budgetOwner(tx, conv.id) === conv.id, context)) await arm(conv, pending.id, true);
-    }
-    harness.resume();
+    await exclusive(async () => {
+      const { submissions } = await harness.inspect(context);
+      // Project commands are replay-unsafe. Return unused tool time before checking recovered deadlines.
+      if (submissions.length) await harness.commit(async tx => {
+        for (const { conversationId } of submissions) finishToolTime(await tx.doc(Chat, conversationId), clock.now());
+      }, context);
+      const recovered: { conv: Conversation; id: SubmissionId }[] = [];
+      for (const pending of submissions) {
+        const conv = await harness.conversation(pending.conversationId, context);
+        if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
+        // Each conversation restores its own deadline, including independent workers.
+        if (await conv.commit(async tx => await budgetOwner(tx, conv.id) === conv.id, context)) {
+          if (!await expire(conv, pending.id, true)) recovered.push({ conv, id: pending.id });
+        }
+      }
+      // Both submission waits and conversation aborts resume Pi's scheduler. Mark every expired run first.
+      for (const { conv, id } of recovered) await arm(conv, id);
+      harness.resume();
+    });
   } catch (error) {
     await close(); throw error;
   }
