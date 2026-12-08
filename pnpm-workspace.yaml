@@ -12,7 +12,7 @@ catalog:
   '@earendil-works/pi-durable': 1.8.0
   '@earendil-works/pi-mcp': 1.8.0
   '@earendil-works/pi-schema': 1.8.0
-# The default 24-hour release age is met after 2026-12-04 12:34 UTC.
+# Explicit upgrades allowed before the default 24-hour release age.
 minimumReleaseAgeExclude:
   - '@earendil-works/chord@1.8.0'
   - '@earendil-works/pi-ai@1.8.0'
@@ -21,3 +21,4 @@ minimumReleaseAgeExclude:
   - '@earendil-works/pi-mcp@1.8.0'
   - '@earendil-works/pi-schema@1.8.0'
   - '@earendil-works/pi-telemetry@1.8.0'
+  - hono@5.0.0

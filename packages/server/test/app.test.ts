@@ -450,7 +450,7 @@ it('frames artifact previews under the sandbox policy and downloads them under t
   ]);
 });
 
-it('dispatches extension requests behind the workspace session and origin checks at a custom base', async () => {
+it.each(['', '/', '/notes/123'])('dispatches extension subpath %j behind the workspace session and origin checks at a custom base', async subpath => {
   const handle = vi.fn(async (req: Request, path: string) =>
     Response.json({ path, body: await req.json(), query: new URL(req.url).search }));
   const enabledExtensions = ['pipal.delegate', 'example.clock', 'example'];
@@ -460,7 +460,7 @@ it('dispatches extension requests behind the workspace session and origin checks
   const post = (path: string, cookie = '', from = origin, payload = '{}') => host.request(api + path, {
     method: 'POST', body: payload, headers: { Cookie: cookie, Origin: from, 'Content-Type': 'application/json' }
   });
-  const path = '/extensions/example/notes/123?q=abc';
+  const path = '/extensions/example' + subpath + '?q=abc';
   expect((await host.request(api + '/extensions')).status).toBe(401);
   expect((await post(path)).status).toBe(401);
   const login = await post('/session', '', origin, JSON.stringify({ token }));
@@ -472,11 +472,32 @@ it('dispatches extension requests behind the workspace session and origin checks
   expect((await post('/extensions/unknown/notes', auth)).status).toBe(404);
   expect(handle).not.toHaveBeenCalled();
   const result = await post(path, auth);
-  expect(await result.json()).toEqual({ path: '/notes/123', body: {}, query: '?q=abc' });
+  expect(await result.json()).toEqual({ path: subpath, body: {}, query: '?q=abc' });
   expect(handle.mock.calls[0][0].headers.has('Cookie')).toBe(false);
   expect(result.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'");
   expect(result.headers.get('Cache-Control')).toBe('no-store');
 });
+
+it.each([new Error('private extension details'), 'private extension details', { secret: 'private extension details' }])(
+  'contains extension failures in the API error response (%j)', async failure => {
+    using log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const handle = vi.fn(async () => { throw failure; });
+    const host = createApp({ runtime, dataDir: dir, token, origin,
+      extensionRoutes: new Map([['example', handle]]) });
+    const login = await host.request(prefix + '/session', {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
+    });
+    const auth = login.headers.get('set-cookie')!.split(';')[0];
+    const response = await host.request(prefix + '/extensions/example/check', { headers: { Cookie: auth } });
+    expect(handle).toHaveBeenCalledOnce();
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(await response.json()).toEqual({ error: 'Internal server error.' });
+    expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ event: 'request_failed', method: 'GET' }));
+  }
+);
 
 it('manages routines in their owning chat with authenticated, same-origin writes', async () => {
   const { id } = await runtime.create();
