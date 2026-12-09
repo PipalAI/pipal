@@ -15,7 +15,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequest } from '../src/contracts.ts';
-import { createRuntime, type PipalRuntime, type RoutineNotifier, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
+import { createRuntime, type DirectMessenger, type PipalRuntime, type RoutineNotifier, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
@@ -131,6 +131,78 @@ it('reuses a conversation creation receipt concurrently and after reopening the 
   expect((await create()).id).toBe(first.id);
   await expect(runtime.create({ title: 'Different' }, key)).rejects.toMatchObject({ status: 409 });
   expect(await runtime.list()).toHaveLength(1);
+});
+
+it('keeps private Telegram questions in one regular chat and replies once to each DM across restarts', async () => {
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  const directMessenger = { destination: 'telegram:dm:123:321', send };
+  let runtime = await open({ directMessenger });
+  await Promise.all([runtime.receiveDirectMessage(7, 'First question'), runtime.receiveDirectMessage(7, 'First question')]);
+  await vi.waitFor(() => expect(send.mock.calls.map(([reply]) => reply)).toEqual([{ messageId: 7, text: 'Local echo: First question' }]));
+  const [chat] = await runtime.list();
+  expect(chat.title).toBe('Telegram');
+  await runtime.configure(chat.id, { title: 'My bot' });
+  await runtime.submit(chat.id, 'Web question', 'web');
+  await settled(runtime, chat.id);
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0], directMessenger });
+  await runtime.receiveDirectMessage(7, 'First question');
+  await runtime.receiveDirectMessage(2, 'Second question');
+  await runtime.receiveDirectMessage(7, 'First question');
+  await runtime.receiveDirectMessage(2, 'Second question');
+  await vi.waitFor(() => expect(send.mock.calls.map(([reply]) => reply)).toEqual([
+    { messageId: 7, text: 'Local echo: First question' }, { messageId: 2, text: 'Local echo: Second question' }
+  ]));
+  expect(await runtime.list()).toMatchObject([{ id: chat.id, title: 'My bot' }]);
+  expect((await runtime.get(chat.id)).messages.map(m => m.text)).toEqual([
+    'First question', 'Local echo: First question', 'Web question', 'Local echo: Web question', 'Second question', 'Local echo: Second question'
+  ]);
+});
+
+it('uses web approvals for DMs and reports a busy or archived chat to the original sender', async () => {
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  const options = { extensions: [extension], agent, workspaceApproval, mockResponse: runScript, directMessenger: { destination: 'telegram:dm:123:321', send } };
+  let runtime = await open(options);
+  await runtime.receiveDirectMessage(10, '/start');
+  await vi.waitFor(() => expect(send.mock.calls[0]?.[0]).toMatchObject({ messageId: 10, text: expect.stringContaining('Send a text question') }));
+  const [{ id }] = await runtime.list();
+  expect((await runtime.get(id)).messages).toEqual([]);
+  await runtime.receiveDirectMessage(11, 'check');
+  await approval(runtime, id);
+  await runtime.receiveDirectMessage(12, 'Another question');
+  await vi.waitFor(() => expect(send.mock.calls[1]?.[0]).toEqual({ messageId: 12, text: 'This conversation is already running. Send your message again when a response finishes.' }));
+  expect(calls).toEqual([]);
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.receiveDirectMessage(11, 'check');
+  await decide(runtime, id, true);
+  await vi.waitFor(() => expect(send.mock.calls[2]?.[0]).toEqual({ messageId: 11, text: 'Done.' }));
+  expect(calls).toEqual(['check']);
+  await runtime.configure(id, { archived: true });
+  await runtime.receiveDirectMessage(13, 'Are you there?');
+  await vi.waitFor(() => expect(send.mock.calls[3]?.[0]).toEqual({ messageId: 13, text: 'Restore this conversation before sending.' }));
+  expect((await runtime.get(id)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['check']);
+});
+
+it('opens a fresh conversation after the Telegram owner changes and never sends the former owner’s pending answer there', async () => {
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const options = { extensions: [extension], agent, workspaceApproval, mockResponse: runScript };
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  let runtime = await open({ ...options, directMessenger: { destination: 'telegram:dm:123:321', send } });
+  await runtime.receiveDirectMessage(7, 'First owner');
+  const [{ id }] = await runtime.list();
+  await approval(runtime, id);
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0], directMessenger: { destination: 'telegram:dm:123:987', send } });
+  await decide(runtime, id, true);
+  await settled(runtime, id);
+  await runtime.receiveDirectMessage(7, 'read file');
+  await vi.waitFor(() => expect(send.mock.calls.map(([reply]) => reply)).toEqual([{ messageId: 7, text: 'Done.' }]));
+  const chats = await runtime.list();
+  expect(chats).toHaveLength(2);
+  const current = chats.find(chat => chat.id !== id)!;
+  expect((await runtime.get(current.id)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['read file']);
 });
 
 it('rejects NUL and lone surrogates in request IDs and keeps valid Unicode receipts usable', async () => {
@@ -1587,6 +1659,24 @@ it('does not repeat an unacknowledged post after the host restarts', async () =>
   await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('delivery_unconfirmed')));
   expect(routineNotifier.send).toHaveBeenCalledTimes(1);
   expect(await runtime.routines.list(id)).toMatchObject([{ lastRun: { status: 'completed' } }]);
+});
+
+it('delivers the final routine answer after a tool hands the input to another generation', async () => {
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ extensions: [extension], agent, workspaceApproval, mockResponse: runScript, routineNotifier });
+  const { id } = await runtime.create();
+  const localTime = new Date(Date.now() + 200).toISOString().slice(0, -1);
+  await runtime.routines.create(id, { name: 'Check files', prompt: 'check', schedule: { kind: 'once', timezone: 'UTC', localTime } });
+  const request = await approval(runtime, id);
+  const approvedAt = Date.now();
+  expect(routineNotifier.send).not.toHaveBeenCalled();
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  const [result] = routineNotifier.send.mock.calls[0];
+  expect(result).toMatchObject({ name: 'Check files', status: 'completed', detail: 'Done.' });
+  expect(result.startedAt).toBeLessThanOrEqual(approvedAt);
+  expect(result.finishedAt).toBeGreaterThanOrEqual(approvedAt);
 });
 
 it('defers scheduled work at the global run limit and uses the chat’s workspace approval gate on dispatch', async () => {

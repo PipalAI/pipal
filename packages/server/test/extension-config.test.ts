@@ -25,6 +25,16 @@ it('reads an opt-in Telegram routine destination from the host configuration', a
   }
   await expect(load('[telegram]\nroutine_channel = ""')).rejects.toThrow('telegram.routine_channel');
 });
+
+it('allows private Telegram messages and routine posts to be enabled independently', async () => {
+  expect((await load()).dmUserId).toBeUndefined();
+  expect((await load('[telegram]\nroutine_channel = "@my_channel"')).dmUserId).toBeUndefined();
+  expect(await load('[telegram]\ndm_user_id = 12345678901')).toMatchObject({ dmUserId: 12345678901, routineChannel: undefined });
+  expect(await load('[telegram]\ndm_user_id = 123\nroutine_channel = "@my_channel"')).toMatchObject({ dmUserId: 123, routineChannel: '@my_channel' });
+  for (const value of ['0', '-1001234567890', '"@alice"', '1.5']) {
+    await expect(load('[telegram]\ndm_user_id = ' + value)).rejects.toThrow('telegram.dm_user_id');
+  }
+});
 const docker = '\n[extensions.project_shell]\nimage="node:22-bookworm"\nvolume="pipal-project"';
 
 it('adds a local module and Code Mode without losing any default capabilities', async () => {

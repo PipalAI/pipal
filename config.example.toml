@@ -13,9 +13,10 @@ data_dir = "./data"
 [agent]
 instructions = "./agents/chat.md"
 
-# Post the outcome of every routine run to this channel. Set PIPAL_TELEGRAM_BOT_TOKEN in the server environment.
+# Set PIPAL_TELEGRAM_BOT_TOKEN in the server environment for either Telegram feature.
 # [telegram]
-# routine_channel = "@my_channel"  # Or a quoted numeric channel ID, e.g. "-1001234567890".
+# routine_channel = "@my_channel"  # Post routine outcomes here. A numeric channel ID also works.
+# dm_user_id = 123456789  # Accept text DMs only from this Telegram user. Independent of the channel.
 
 [runtime]
 max_concurrent_runs = 2

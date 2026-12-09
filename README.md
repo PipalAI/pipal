@@ -73,6 +73,8 @@ Pipal’s instructions live in the plain Markdown file `agents/chat.md`, configu
 
 Read-only host diagnostics are enabled by default. Ask “What’s taking the most RAM?” or check a service, local TCP listener, or recent service logs. Use `extensions.add` for extra tools and `extensions.disabled` for opt-outs without replacing the defaults. [Host diagnostics](docs/server.md#configuration)
 
+You can also ask Pipal a question by sending a private text message to your Telegram bot. Pipal replies in the DM and keeps the conversation in a regular web chat named **Telegram**. [Set up Telegram DMs](docs/server.md#telegram-direct-messages)
+
 ### Routines
 
 Ask in chat to create a routine, for example: “Every morning at 7 AM IST, save a new note with the top 15 Hacker News stories from the past 24 hours.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run. Chat uses your browser’s timezone by default, so “every morning at 9 AM” means 9 AM locally; an explicitly requested timezone takes precedence.

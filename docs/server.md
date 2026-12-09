@@ -235,11 +235,26 @@ To publish the outcome of every routine that runs on this host, create a bot thr
 routine_channel = "@my_channel"
 ```
 
-A private channel can use its quoted numeric ID, such as `"-1001234567890"`. Omit the Telegram section to keep delivery off. The server uses outbound HTTPS and Node's built-in `fetch`. Ordinary chat messages stay in Pipal.
+A private channel can use its quoted numeric ID, such as `"-1001234567890"`. Omit `routine_channel` to keep routine posts off. The server uses outbound HTTPS and Node's built-in `fetch`.
 
 When a run completes, fails, or stops, the bot posts its name, scheduled time, actual start (if it ran), and end time in the routine's timezone. A completed run includes its final answer up to Telegram’s message limit. A failed run includes its reason. An approval wait keeps the run open. When Pipal catches up after an outage, the occurrence it actually runs generates the notification.
 
 Pipal saves delivery alongside each dispatch, so a restart or a later edit to the routine preserves the pending outcome. A pending post goes out only if the configured destination still matches at delivery time. A refused connection, a rate limit, or an explicit temporary Telegram rejection gets up to six retries, honoring Telegram's retry delay. If a send may already have reached Telegram, Pipal records an unconfirmed delivery in the server log and skips resending it to avoid a duplicate. Delivery failures leave the routine's result and next run intact. [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage)
+
+### Telegram direct messages
+
+Set `PIPAL_TELEGRAM_BOT_TOKEN` in the server environment and add your personal numeric Telegram user ID to the active Pipal TOML. If you already use the bot for routine posts, add `dm_user_id` to the existing `[telegram]` section. Each feature can be enabled independently.
+
+```toml
+[telegram]
+dm_user_id = 123456789
+```
+
+To find your ID on a bot with no incoming receiver, send the bot a private message and look at `message.from.id` in its `getUpdates` response. For a bot with an existing receiver, read the same field there. Pipal needs sole use of the bot’s incoming updates. Stop the previous poller or remove its webhook before enabling DMs. A conflict stops the DM receiver and logs `telegram_dm_poll_stopped`. [Telegram update delivery](https://core.telegram.org/bots/api#getupdates)
+
+Restart Pipal, open the bot’s private chat, and send a text question. Only the configured account can use the bot this way. The bot replies to the original message. If a response is already running, it asks you to send your question again when the response finishes.
+
+In the web sidebar, open **Telegram** to see your questions and full answers, choose a model, or approve a workspace action. Refresh the page if it was open when you first messaged the bot. The chat keeps its history after a rename or restart. Messages you send from the web receive their answers there.
 
 ## HTTP interface
 

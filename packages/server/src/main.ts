@@ -21,13 +21,14 @@ import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
 import { loadWorkspaceLocations } from './workspace-locations.ts';
 import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
 import { systemDiagnosticsExtension } from './system-diagnostics.ts';
-import { telegramRoutineNotifier } from './telegram.ts';
+import { telegramDirectMessages, telegramRoutineNotifier } from './telegram.ts';
 
 async function start() {
   process.umask(0o077);
-  const { mcpServers, routineChannel, ...config } = await loadConfig();
+  const { mcpServers, routineChannel, dmUserId, ...config } = await loadConfig();
   const routineNotifier = telegramRoutineNotifier(routineChannel);
-  // Keep the credential in the sender closure. Local workspace commands inherit the server environment.
+  const dms = telegramDirectMessages(dmUserId);
+  // Only the Telegram client needs the token. Local workspace commands inherit the server environment.
   delete process.env.PIPAL_TELEGRAM_BOT_TOKEN;
   const recovery = process.env.PIPAL_PASSKEY_RECOVERY === '1';
   if (recovery && config.authMode !== 'passkey') throw new Error('Passkey recovery requires server.auth = "passkey".');
@@ -49,8 +50,9 @@ async function start() {
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let app: ReturnType<typeof createApp> | undefined;
   let passkeys: PasskeyStore | undefined;
+  let dmPolling: Promise<void> | undefined;
   try {
-    runtime = await createRuntime({ ...config, dataDir: data, routineNotifier }, async () => {
+    runtime = await createRuntime({ ...config, dataDir: data, routineNotifier, directMessenger: dms?.sender }, async () => {
       const agent = await loadAgent(config.agentInstructions);
       const modules = await loadExtensionModules(config.extensionModules, data);
       for (const mod of modules) if (mod.fetch) extensionRoutes.set(mod.name, mod.fetch);
@@ -92,6 +94,7 @@ async function start() {
     const listening = once(server, 'listening');
     server.listen(config.port, config.host);
     await listening;
+    dmPolling = dms?.poll(runtime.receiveDirectMessage, shutdown.signal);
     if (config.openaiModel || runtime.chatgpt.status().connected) {
       void import('@earendil-works/pi-ai/api/openai-responses').catch(() => {});
     }
@@ -125,6 +128,7 @@ async function start() {
   } finally {
     shutdown.abort();
     try {
+      await dmPolling;
       await app?.closeProviderLogin();
       passkeys?.close();
       await runtime?.close();

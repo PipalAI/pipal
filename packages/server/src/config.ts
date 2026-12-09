@@ -25,9 +25,12 @@ const settings = compile(obj({
     auth: opt(oneOf(['token', 'passkey']))
   })),
   storage: opt(obj({ data_dir: opt(pathString) })),
-  telegram: opt(obj({ routine_channel: union([
-    str({ pattern: '^(?:@[A-Za-z0-9_]+|-[1-9][0-9]*)$' }), int({ minimum: Number.MIN_SAFE_INTEGER, maximum: -1 })
-  ]) })),
+  telegram: opt(obj({
+    routine_channel: opt(union([
+      str({ pattern: '^(?:@[A-Za-z0-9_]+|-[1-9][0-9]*)$' }), int({ minimum: Number.MIN_SAFE_INTEGER, maximum: -1 })
+    ])),
+    dm_user_id: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
+  })),
   runtime: opt(obj({
     max_concurrent_runs: opt(int({ minimum: 1, maximum: 16 })),
     max_turns: opt(int({ minimum: 1, maximum: 100 })),
@@ -181,7 +184,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   }
   return {
     host, port, origin: origin.origin, localOrigin, authMode,
-    routineChannel: parsed.telegram?.routine_channel.toString(),
+    routineChannel: parsed.telegram?.routine_channel?.toString(), dmUserId: parsed.telegram?.dm_user_id,
     dataDir: resolve(root, parsed.storage?.data_dir?.trim() ?? 'data'),
     agentInstructions: resolve(root, parsed.agent?.instructions?.trim() ?? 'agents/chat.md'),
     enabledExtensions,

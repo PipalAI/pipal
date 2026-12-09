@@ -36,6 +36,7 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
+import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -43,6 +44,7 @@ export { NoEligibleModels } from './models.ts';
 export { nextOccurrence } from './routine-schedule.ts';
 export type * from './contracts.ts';
 export type { RoutineNotification, RoutineNotifier } from './routine-notifications.ts';
+export type { DirectMessenger } from './direct-messages.ts';
 
 export type PreparedAttachment = AttachmentInfo & { parts: (TextContent | ImageContent)[] };
 export type AttachmentBatch = {
@@ -77,6 +79,7 @@ export interface RuntimeOptions extends ModelRegistryOptions {
   delegationEnabled?: boolean;
   routinesEnabled?: boolean;
   routineNotifier?: RoutineNotifier;
+  directMessenger?: DirectMessenger;
   workspaceApproval?: WorkspaceBinding & {
     extensions: readonly string[];
     locations?: WorkspaceLocations;
@@ -251,10 +254,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
   });
   registry.install(routines.extension);
+  const direct = createDirectMessages(options.directMessenger);
+  registry.install(direct.extension);
   // Pi calls execute again on a parked wake or a replay-safe recovery, without
   // rerunning beforeTool. Check the current allowlist at that same execution boundary.
   for (const extension of extensions) {
-    if (extension.name === routines.extension.name || extension.name === workers.extension.name || extension.name === turnBudget.name) throw new Error(extension.name + ' is reserved by the runtime.');
+    if ([routines.extension.name, workers.extension.name, turnBudget.name, direct.extension.name].includes(extension.name)) throw new Error(extension.name + ' is reserved by the runtime.');
     const scope = workspace?.extensions.includes(extension.name) ? workspace.scope : undefined;
     registry.install({
       ...extension,
@@ -553,7 +558,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     } finally { await view.stop(); }
   }
 
-  async function create(input: ConversationInput = {}, requestId?: string) {
+  async function createConversation(input: ConversationInput, requestId?: string) {
     validateRequestId(requestId);
     let location = input.location;
     let checked: WorkspaceBinding | undefined;
@@ -616,7 +621,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       saved = await save();
       if (typeof saved === 'object') throw new RuntimeError(503, 'The development project could not be opened.');
     }
-    return currentSnapshot((await harness.conversation(saved, context))!);
+    return (await harness.conversation(saved, context))!;
   }
   async function list() {
     const items: ConversationSummary[] = [];
@@ -1058,8 +1063,27 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const page = await conv.entries({ maxEntryId: before as EntryId }, transcriptPageSize + 1, undefined, context);
     return { messages: messages(page.items.slice(0, transcriptPageSize).reverse()), before: page.items[transcriptPageSize]?.id };
   }
+  let dmChat: Promise<Conversation> | undefined;
   return {
     get models() { return providers.catalog(); }, chatgpt: providers.chatgpt,
+    async receiveDirectMessage(messageId: number, text: string) {
+      const destination = options.directMessenger?.destination;
+      if (!destination) throw new RuntimeError(400, 'Direct messages are disabled.');
+      if (!Number.isSafeInteger(messageId) || messageId <= 0 || !text.trim() || text.length > messageLimit) {
+        throw new RuntimeError(400, 'Invalid text message.');
+      }
+      // Keep one handle per bot and owner, even when its first messages arrive together.
+      dmChat ??= createConversation({ title: 'Telegram' }, destination).catch(error => { dmChat = undefined; throw error; });
+      const conv = await dmChat;
+      await exclusive(async () => {
+        if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
+        const id = await direct.receive(harness, conv, { destination, messageId, text }, async (tx, submissions) => {
+          const { place } = await admission(tx, conv, submissions);
+          return place({ type: 'input', content: text, whenBusy: 'reject' });
+        });
+        if (id) await arm(conv, id);
+      });
+    },
     get workspaceSettings() { return locations?.settings(); },
     get unavailableWorkspaceExtensions(): readonly string[] {
       return locations && !locations.settings().enabled.some(id => locations.binding(id)) ? workspace!.extensions : [];
@@ -1092,7 +1116,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
-    list, waitingForApproval, search, create, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
+    list, waitingForApproval, search, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
+    async create(input: ConversationInput = {}, requestId?: string) { return currentSnapshot(await createConversation(input, requestId)); },
     async get(id: string) { return currentSnapshot(await find(id)); },
     async webArtifact(id: string, artifactId: string) {
       const data = await artifactData(id, artifactId);
