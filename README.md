@@ -1,4 +1,4 @@
-<p align="center"><img src="packages/web/public/brand/logo.svg" alt="Pipal" width="96" height="96"></p>
+<p align="center"><img src="branding/svg/logo.svg" alt="Pipal" width="96" height="96"></p>
 
 # Pipal
 
@@ -147,6 +147,8 @@ Give Pipal new capabilities by registering and enabling a host tool. [Custom too
 ## Contributing
 
 See the [commit message guidelines](AGENTS.md#commit-messages) for the format and examples.
+
+For artwork, colors, and icon exports, see the [branding guide](branding/README.md).
 
 ### Verification
 
