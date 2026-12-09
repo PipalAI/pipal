@@ -8,6 +8,7 @@ import { bool, int, lit, obj, str, union } from '@earendil-works/pi-schema';
 import { messageLimit, sameSchedule, timeLimitError, type Routine, type RoutineGroup, type RoutineInput, type RoutineRun } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
+import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
 import { Chat, topLevelConversations } from './view.ts';
 import { awaitingApproval } from './workspace-approval.ts';
 
@@ -124,12 +125,14 @@ export async function listWorkspaceRoutines(harness: Harness) {
 type Admit = (tx: Tx, item: RoutineInput & { id: string }, scheduledAt: number) => Promise<SubmissionId>;
 export function createRoutines(options: {
   enabled?: boolean;
+  notifier?: RoutineNotifier;
   conversation: (id: ConversationId) => Promise<Conversation | undefined>;
   writable: (id: string) => Promise<Conversation>;
   exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
   prepare: (conv: Conversation) => Promise<Admit | null>;
   armDeadline: (conv: Conversation, id: SubmissionId) => Promise<void>;
 }) {
+  const Notify = routineNotificationTask(options.notifier);
   // One background alarm per chat. Editing or pausing wakes the superseded alarm, even if the
   // host dies during the change. An already-woken invocation checks its identity in the dispatch commit.
   const Alarm = defineTask<{ at: number }, { phase: 'wait' } | { phase: 'dispatch' }, null>({
@@ -176,6 +179,18 @@ export function createRoutines(options: {
               if (item.schedule.kind === 'cron') try { next = nextOccurrence(item.schedule, now); } catch { /* Paused below. */ }
               item.nextRunAt = next;
               if (next === null) { item.state = item.schedule.kind === 'once' ? 'finished' : 'paused'; revise(item); }
+            }
+            if (options.notifier) {
+              // A fresh admission sets live.run here. Reusing a settled receipt after a clock change starts no run.
+              const run = submissionId && (await tx.doc(LiveDoc, conv.id)).run;
+              const occurrence = run && submissionId && run.inputs.includes(submissionId) ? { run: run.taskId, submission: submissionId }
+                : item.lastRun.error ? { error: item.lastRun.error } : undefined;
+              if (occurrence) {
+                await tx.createTask(Notify, {
+                  destination: options.notifier.destination, name: item.name, timezone: item.schedule.timezone,
+                  scheduledAt: item.lastRun.scheduledAt, dispatchedAt: now, ...occurrence
+                }, { conversationId: conv.id, ownership: { kind: 'conversation' }, background: true });
+              }
             }
           }
           // Admission, its receipt, the next alarm and retiring this task are a single Pi commit.
@@ -295,7 +310,7 @@ export function createRoutines(options: {
       return output(receipt.text);
     }, ctx);
   }
-  const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm], tools: [
+  const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
       description: 'Schedule a prompt to run once or repeatedly in this chat, even with the browser closed. Use when the user asks for a routine, reminder, or scheduled task. It runs with this chat’s current model, tools, and approval settings. Returns the saved routine, including nextRunAt in Unix milliseconds. Only report success after this tool succeeds.',
       parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),

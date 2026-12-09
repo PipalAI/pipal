@@ -18,6 +18,13 @@ async function load(source = '') {
   await writeFile(path, source);
   return loadConfig(path);
 }
+it('reads an opt-in Telegram routine destination from the host configuration', async () => {
+  expect((await load()).routineChannel).toBeUndefined();
+  for (const channel of ['@my_channel', '-1001234567890', -1001234567890]) {
+    expect((await load('[telegram]\nroutine_channel = ' + JSON.stringify(channel))).routineChannel).toBe(String(channel));
+  }
+  await expect(load('[telegram]\nroutine_channel = ""')).rejects.toThrow('telegram.routine_channel');
+});
 const docker = '\n[extensions.project_shell]\nimage="node:22-bookworm"\nvolume="pipal-project"';
 
 it('adds a local module and Code Mode without losing any default capabilities', async () => {

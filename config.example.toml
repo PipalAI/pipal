@@ -13,6 +13,10 @@ data_dir = "./data"
 [agent]
 instructions = "./agents/chat.md"
 
+# Post the outcome of every routine run to this channel. Set PIPAL_TELEGRAM_BOT_TOKEN in the server environment.
+# [telegram]
+# routine_channel = "@my_channel"  # Or a quoted numeric channel ID, e.g. "-1001234567890".
+
 [runtime]
 max_concurrent_runs = 2
 # Chats with project tools default to 50 tool rounds. Other chats default to 20.

@@ -35,12 +35,14 @@ import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines } from './routines.ts';
+import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
 export { NoEligibleModels } from './models.ts';
 export { nextOccurrence } from './routine-schedule.ts';
 export type * from './contracts.ts';
+export type { RoutineNotification, RoutineNotifier } from './routine-notifications.ts';
 
 export type PreparedAttachment = AttachmentInfo & { parts: (TextContent | ImageContent)[] };
 export type AttachmentBatch = {
@@ -74,6 +76,7 @@ export interface RuntimeOptions extends ModelRegistryOptions {
   extensions?: readonly Extension[];
   delegationEnabled?: boolean;
   routinesEnabled?: boolean;
+  routineNotifier?: RoutineNotifier;
   workspaceApproval?: WorkspaceBinding & {
     extensions: readonly string[];
     locations?: WorkspaceLocations;
@@ -244,7 +247,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   });
   registry.install(workers.extension);
   const routines = createRoutines({
-    enabled: routinesEnabled,
+    enabled: routinesEnabled, notifier: options.routineNotifier,
     conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
   });
   registry.install(routines.extension);
@@ -783,7 +786,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     // A chat without routines keeps no routines document. Only the scheduler, on this line, starts a routine's run.
     const scheduled = await hasRoutines(harness, conv.id);
     const state = await conv.commit(async tx => {
-      if ((await tx.submission(submissionId))?.status !== 'placed') return;
+      const receipt = await tx.submission(submissionId);
+      if (receipt?.status !== 'placed') return;
       const meta = await tx.doc(Chat, conv.id);
       const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
       const now = clock.now();
@@ -797,7 +801,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return meta.deadline;
       }
       await markTimeLimit(tx, conv.id);
-      if (scheduled) await routines.timeLimit(tx, conv.id, [submissionId, ...(await tx.doc(LiveDoc, conv.id)).run?.inputs ?? []]);
+      if (scheduled) {
+        const run = (await tx.doc(LiveDoc, conv.id)).run;
+        await routines.timeLimit(tx, conv.id, [submissionId, ...run?.inputs ?? []]);
+        if (run && options.routineNotifier && receipt.requestId?.startsWith('routine:')) {
+          (await tx.doc(RoutineDeadline, conv.id, String(run.taskId), null)).expired = true;
+        }
+      }
       return 'expired';
     }, context);
     if (recovering) {

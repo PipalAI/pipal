@@ -226,6 +226,21 @@ The response gives the routine's `revision`, `state`, `nextRunAt` in Unix millis
 
 `revision` is 1 when the routine is created. It increases when the routine is replaced, paused, or resumed, and when the scheduler finishes it or pauses it after an error, but not when only `nextRunAt` or `lastRun` changes. To replace a routine only if nothing changed it since you read it, send that `revision` with the PUT. If the routine's revision differs, the request gets HTTP 409 with `code: "routine_revision_conflict"` and a human-readable `error` message. A PUT without `revision` replaces the current definition. The bundled editor sends the revision it loaded, and on a revision conflict it keeps your changes and offers to reload the routine.
 
+### Telegram routine notifications
+
+To publish the outcome of every routine that runs on this host, create a bot through BotFather and add it to the destination channel as an administrator with **Post Messages**. Set `PIPAL_TELEGRAM_BOT_TOKEN` in the server environment. With the bundled systemd service, put the variable in `/etc/pipal/environment`. Add the following to the active Pipal TOML and restart the server. [Telegram bot setup](https://core.telegram.org/bots/faq#how-do-i-create-a-bot)
+
+```toml
+[telegram]
+routine_channel = "@my_channel"
+```
+
+A private channel can use its quoted numeric ID, such as `"-1001234567890"`. Omit the Telegram section to keep delivery off. The server uses outbound HTTPS and Node's built-in `fetch`. Ordinary chat messages stay in Pipal.
+
+When a run completes, fails, or stops, the bot posts its name, scheduled time, actual start (if it ran), and end time in the routine's timezone. A completed run includes its final answer up to Telegram’s message limit. A failed run includes its reason. An approval wait keeps the run open. When Pipal catches up after an outage, the occurrence it actually runs generates the notification.
+
+Pipal saves delivery alongside each dispatch, so a restart or a later edit to the routine preserves the pending outcome. A pending post goes out only if the configured destination still matches at delivery time. A refused connection, a rate limit, or an explicit temporary Telegram rejection gets up to six retries, honoring Telegram's retry delay. If a send may already have reached Telegram, Pipal records an unconfirmed delivery in the server log and skips resending it to avoid a duplicate. Delivery failures leave the routine's result and next run intact. [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage)
+
 ## HTTP interface
 
 `GET /healthz` returns `{"ok":true}`. The following routes use the prefix `/api/v1`. When the build uses a base like `/ai/`, prepend `/ai` to both paths. Send the exact configured `Origin` on every mutation. JSON payloads require `Content-Type: application/json`.

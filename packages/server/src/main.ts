@@ -21,10 +21,14 @@ import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
 import { loadWorkspaceLocations } from './workspace-locations.ts';
 import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
 import { systemDiagnosticsExtension } from './system-diagnostics.ts';
+import { telegramRoutineNotifier } from './telegram.ts';
 
 async function start() {
   process.umask(0o077);
-  const { mcpServers, ...config } = await loadConfig();
+  const { mcpServers, routineChannel, ...config } = await loadConfig();
+  const routineNotifier = telegramRoutineNotifier(routineChannel);
+  // Keep the credential in the sender closure. Local workspace commands inherit the server environment.
+  delete process.env.PIPAL_TELEGRAM_BOT_TOKEN;
   const recovery = process.env.PIPAL_PASSKEY_RECOVERY === '1';
   if (recovery && config.authMode !== 'passkey') throw new Error('Passkey recovery requires server.auth = "passkey".');
   const webRoot = fileURLToPath(new URL('../../web/build/', import.meta.url));
@@ -46,7 +50,7 @@ async function start() {
   let app: ReturnType<typeof createApp> | undefined;
   let passkeys: PasskeyStore | undefined;
   try {
-    runtime = await createRuntime({ ...config, dataDir: data }, async () => {
+    runtime = await createRuntime({ ...config, dataDir: data, routineNotifier }, async () => {
       const agent = await loadAgent(config.agentInstructions);
       const modules = await loadExtensionModules(config.extensionModules, data);
       for (const mod of modules) if (mod.fetch) extensionRoutes.set(mod.name, mod.fetch);

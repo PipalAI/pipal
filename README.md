@@ -83,6 +83,8 @@ In an existing chat, open **Chat options → Routines → New routine**, or ente
 
 Pipal runs the prompt on the server while your browser is closed. The prompt and reply appear in the same chat using its current model, tools, and approval settings. Open **Routines** to edit or pause a schedule and view its last result. A run that needs you to approve a workspace action reads **Waiting for approval**, and **Open chat** takes you to the request. A run that hits its time limit reads as failed. If a routine changes while you edit it, for example in another tab or when a one-off runs, Pipal won't save over the change. It keeps your edits and offers **Reload routine**. Archiving a chat pauses its routines. After restoring the chat, resume the ones you want. [Timing and API details](docs/server.md#routines)
 
+To receive routine results in a Telegram channel, configure a bot and channel on the host. Each post includes the routine name, times in its saved timezone, and the final answer or failure reason. [Set up Telegram routine notifications](docs/server.md#telegram-routine-notifications)
+
 ### Web artifacts
 
 Ask Pipal to make an interactive demo, calculator, or widget. **Open preview** runs the artifact in a sandboxed frame and **Download HTML** saves its source. Ask for a revision in the same chat to publish a new version alongside the original. Artifacts are self-contained HTML documents with inline CSS and JavaScript.

@@ -15,7 +15,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequest } from '../src/contracts.ts';
-import { createRuntime, type PipalRuntime, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
+import { createRuntime, type PipalRuntime, type RoutineNotifier, type RuntimeOptions, type WorkspaceLocations } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
@@ -25,6 +25,9 @@ import { webArtifactsExtension } from '../src/web-artifacts.ts';
 const inputText = (message: { role: string } | undefined) => message?.role === 'user' ? contentText(withoutRequestTime(message as UserMessage)) : '';
 const roots: string[] = [];
 const runtimes: PipalRuntime[] = [];
+function recordingNotifier() {
+  return { destination: '@routine_test', send: vi.fn<RoutineNotifier['send']>().mockResolvedValue(undefined) };
+}
 async function open(options: Partial<RuntimeOptions> = {}) {
   const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), 'pipal-core-'));
   if (!roots.includes(dataDir)) roots.push(dataDir);
@@ -597,7 +600,8 @@ it('inherits agent effort at creation and allows an explicit provider default', 
 
 it('reports a run that its wall-clock deadline ended as a failure, in the chat and in its routine', async () => {
   using setTimer = vi.spyOn(routineSchedule, 'wallClockTimer');
-  const runtime = await open({ runTimeoutMs: 120 });
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ runTimeoutMs: 120, routineNotifier });
   const { id } = await runtime.create();
   const timerCalls = setTimer.mock.calls.length;
   await runtime.submit(id, 'a'.repeat(4096), 'long');
@@ -614,6 +618,8 @@ it('reports a run that its wall-clock deadline ended as a failure, in the chat a
   await vi.waitFor(async () => expect(await runtime.routines.list(id))
     .toMatchObject([{ state: 'finished', revision: 2, lastRun: { status: 'failed', reason: 'time limit reached' } }]), { timeout: 5000 });
   expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  expect(routineNotifier.send.mock.calls[0][0]).toMatchObject({ name: 'Long', status: 'failed', detail: 'time limit reached' });
 });
 
 it('expires every overdue recovered run before restarting any model calls', async () => {
@@ -1504,6 +1510,7 @@ it('revokes routine tools in saved chats when disabled while retaining UI schedu
 
 it('resumes an overdue routine once, keeps its receipt and pauses the next alarm when archived', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:30Z'));
+  const routineNotifier = recordingNotifier();
   try {
     let runtime = await open();
     const chat = await runtime.create();
@@ -1512,25 +1519,80 @@ it('resumes an overdue routine once, keeps its receipt and pauses the next alarm
     expect(routine.nextRunAt).toBe(Date.parse('2027-01-01T00:01Z'));
     await runtime.close();
     clock.mockReturnValue(Date.parse('2027-01-05T11:40:15Z'));
-    runtime = await open({ dataDir: roots.at(-1)! });
+    runtime = await open({ dataDir: roots.at(-1)!, routineNotifier });
     const expected = {
       id: routine.id, state: 'active', revision: 1, nextRunAt: Date.parse('2027-01-05T11:41Z'),
       lastRun: { scheduledAt: Date.parse('2027-01-05T11:40Z'), status: 'completed' }
     };
     await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([expected]));
+    await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+    expect(routineNotifier.send.mock.calls[0][0]).toEqual({
+      name: 'Minute report', timezone: 'UTC', status: 'completed', detail: 'Local echo: Report',
+      scheduledAt: expected.lastRun.scheduledAt, startedAt: Date.now(), finishedAt: Date.now()
+    });
     expect((await runtime.get(chat.id)).messages.map(m => [m.role, m.routineName])).toEqual([['user', routine.name], ['assistant', undefined]]);
     await runtime.close();
-    runtime = await open({ dataDir: roots.at(-1)! });
+    runtime = await open({ dataDir: roots.at(-1)!, routineNotifier });
     expect(await runtime.routines.list(chat.id)).toMatchObject([expected]);
     await runtime.configure(chat.id, { archived: true });
     await runtime.configure(chat.id, { archived: false });
     expect(await runtime.routines.list(chat.id)).toMatchObject([{ state: 'paused', revision: 2, nextRunAt: null, lastRun: expected.lastRun }]);
+    expect(routineNotifier.send).toHaveBeenCalledTimes(1);
   } finally { clock.mockRestore(); }
+});
+
+it.each([false, true])('recovers a rate-limited notification after routine deletion (changed destination: %s)', async changed => {
+  const start = Date.parse('2027-01-01T00:00Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  using timers = vi.spyOn(routineSchedule, 'wallClockTimer');
+  const first = recordingNotifier();
+  first.send.mockResolvedValueOnce({ retryAfterMs: 30_000 });
+  let runtime = await open({ routineNotifier: first });
+  const { id } = await runtime.create();
+  const routine = await runtime.routines.create(id, { name: 'First', prompt: 'Original result',
+    schedule: { kind: 'once', localTime: '2027-01-01T00:01', timezone: 'UTC' } });
+  await runtime.close();
+  clock.mockReturnValue(start + 65_000);
+  runtime = await open({ dataDir: roots[0], routineNotifier: first });
+  await vi.waitFor(() => expect(timers.mock.calls.some(([, delayMs]) => delayMs === 30_000)).toBe(true));
+  expect(first.send).toHaveBeenCalledTimes(1);
+  await runtime.routines.remove(id, routine.id);
+  await runtime.routines.create(id, { name: 'Second', prompt: 'New result',
+    schedule: { kind: 'once', localTime: '2027-01-01T00:02', timezone: 'UTC' } });
+  await runtime.close();
+  clock.mockReturnValue(start + 125_000);
+  const next = recordingNotifier();
+  if (changed) next.destination = '@replacement';
+  runtime = await open({ dataDir: roots[0], routineNotifier: next });
+  await vi.waitFor(() => expect(next.send.mock.calls.some(([run]) => run.name === 'Second')).toBe(true));
+  await runtime.close();
+  const sent = next.send.mock.calls.map(([run]) => run);
+  expect(sent.filter(run => run.name === 'First')).toEqual(changed ? [] : [first.send.mock.calls[0][0]]);
+  expect(sent.filter(run => run.name === 'Second').map(run => run.detail)).toEqual(['Local echo: New result']);
+});
+
+it('does not repeat an unacknowledged post after the host restarts', async () => {
+  using log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const routineNotifier = recordingNotifier();
+  routineNotifier.send.mockImplementationOnce((_run, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  let runtime = await open({ routineNotifier });
+  const { id } = await runtime.create();
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(id, { name: 'Morning', prompt: 'Report', schedule: { kind: 'once', localTime, timezone: 'UTC' } });
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0], routineNotifier });
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('delivery_unconfirmed')));
+  expect(routineNotifier.send).toHaveBeenCalledTimes(1);
+  expect(await runtime.routines.list(id)).toMatchObject([{ lastRun: { status: 'completed' } }]);
 });
 
 it('defers scheduled work at the global run limit and uses the chat’s workspace approval gate on dispatch', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
-  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript, maxConcurrentRuns: 1 });
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ extensions: [extension], agent: agent, workspaceApproval, mockResponse: runScript, maxConcurrentRuns: 1, routineNotifier });
   const first = await runtime.create({ yolo: true });
   const target = await runtime.create();
   await runtime.submit(first.id, 'slow', 'occupy-slot');
@@ -1544,8 +1606,11 @@ it('defers scheduled work at the global run limit and uses the chat’s workspac
   expect(calls).toEqual(['slow']);
   expect(await runtime.routines.list(target.id)).toMatchObject([{ lastRun: { status: 'waiting' } }]);
   expect(await runtime.routines.listAll()).toMatchObject([{ conversationId: target.id, routines: [{ lastRun: { status: 'waiting' } }] }]);
+  expect(routineNotifier.send).not.toHaveBeenCalled();
   await runtime.stop(target.id);
   await vi.waitFor(async () => expect(await runtime.routines.list(target.id)).toMatchObject([{ lastRun: { status: 'stopped' } }]));
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  expect(routineNotifier.send.mock.calls[0][0]).toMatchObject({ name: 'Check files', status: 'stopped' });
 }, 15_000);
 
 it('rearms an edited schedule and discards paused and deleted occurrences across a restart', async () => {
@@ -1587,7 +1652,8 @@ it('keeps a chat’s other routines when the calendar cannot place an occurrence
   let offset = 0;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
   try {
-    const runtime = await open();
+    const routineNotifier = recordingNotifier();
+    const runtime = await open({ routineNotifier });
     const chat = await runtime.create();
     offset = Date.parse('2027-04-03T13:59:59Z') - real();
     const hourly = await runtime.routines.create(chat.id, {
@@ -1601,6 +1667,10 @@ it('keeps a chat’s other routines when the calendar cannot place an occurrence
       { state: 'finished', revision: 2, lastRun: { status: 'completed' } }
     ]), { timeout: 8000 });
     expect((await runtime.get(chat.id)).messages.map(m => m.routineName ?? m.text)).toEqual(['Once', 'Local echo: Once prompt']);
+    await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(2));
+    const failed = routineNotifier.send.mock.calls.map(([run]) => run).find(run => run.name === 'Hourly');
+    expect(failed).toMatchObject({ status: 'failed', detail: 'Pipal could not calculate the run times of this schedule.' });
+    expect(failed).not.toHaveProperty('startedAt');
   } finally { clock.mockRestore(); }
 }, 15_000);
 
