@@ -254,7 +254,7 @@ To find your ID on a bot with no incoming receiver, send the bot a private messa
 
 Restart Pipal, open the bot’s private chat, and send a text question. Only the configured account can use the bot this way. The bot replies to the original message. If a response is already running, it asks you to send your question again when the response finishes.
 
-In the web sidebar, open **Telegram** to see your questions and full answers, choose a model, or approve a workspace action. Refresh the page if it was open when you first messaged the bot. The chat keeps its history after a rename or restart. Messages you send from the web receive their answers there.
+In the web sidebar, open **Telegram** to see your questions and full answers, choose a model, or approve a workspace action. The chat keeps its history after a rename or restart. If you archive it, your next new DM (including `/start`) restores it. Refresh the page if the chat is missing from an open sidebar. Messages you send from the web receive their answers there.
 
 ## HTTP interface
 

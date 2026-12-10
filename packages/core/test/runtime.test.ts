@@ -133,7 +133,7 @@ it('reuses a conversation creation receipt concurrently and after reopening the 
   expect(await runtime.list()).toHaveLength(1);
 });
 
-it('keeps private Telegram questions in one regular chat and replies once to each DM across restarts', async () => {
+it('restores the same Telegram chat for a new DM and ignores redeliveries across restarts', async () => {
   const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
   const directMessenger = { destination: 'telegram:dm:123:321', send };
   let runtime = await open({ directMessenger });
@@ -144,22 +144,24 @@ it('keeps private Telegram questions in one regular chat and replies once to eac
   await runtime.configure(chat.id, { title: 'My bot' });
   await runtime.submit(chat.id, 'Web question', 'web');
   await settled(runtime, chat.id);
+  await runtime.configure(chat.id, { archived: true });
   await runtime.close();
   runtime = await open({ dataDir: roots[0], directMessenger });
   await runtime.receiveDirectMessage(7, 'First question');
+  expect((await runtime.get(chat.id)).archived).toBe(true);
   await runtime.receiveDirectMessage(2, 'Second question');
   await runtime.receiveDirectMessage(7, 'First question');
   await runtime.receiveDirectMessage(2, 'Second question');
   await vi.waitFor(() => expect(send.mock.calls.map(([reply]) => reply)).toEqual([
     { messageId: 7, text: 'Local echo: First question' }, { messageId: 2, text: 'Local echo: Second question' }
   ]));
-  expect(await runtime.list()).toMatchObject([{ id: chat.id, title: 'My bot' }]);
+  expect(await runtime.list()).toMatchObject([{ id: chat.id, title: 'My bot', archived: false }]);
   expect((await runtime.get(chat.id)).messages.map(m => m.text)).toEqual([
     'First question', 'Local echo: First question', 'Web question', 'Local echo: Web question', 'Second question', 'Local echo: Second question'
   ]);
 });
 
-it('uses web approvals for DMs and reports a busy or archived chat to the original sender', async () => {
+it('uses web approvals and busy replies for DMs and restores an archived chat on /start', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
   const options = { extensions: [extension], agent, workspaceApproval, mockResponse: runScript, directMessenger: { destination: 'telegram:dm:123:321', send } };
@@ -180,9 +182,11 @@ it('uses web approvals for DMs and reports a busy or archived chat to the origin
   await vi.waitFor(() => expect(send.mock.calls[2]?.[0]).toEqual({ messageId: 11, text: 'Done.' }));
   expect(calls).toEqual(['check']);
   await runtime.configure(id, { archived: true });
-  await runtime.receiveDirectMessage(13, 'Are you there?');
-  await vi.waitFor(() => expect(send.mock.calls[3]?.[0]).toEqual({ messageId: 13, text: 'Restore this conversation before sending.' }));
-  expect((await runtime.get(id)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['check']);
+  await runtime.receiveDirectMessage(13, '/start');
+  await vi.waitFor(() => expect(send.mock.calls[3]?.[0]).toMatchObject({ messageId: 13, text: expect.stringContaining('Send a text question') }));
+  const chat = await runtime.get(id);
+  expect(chat.archived).toBe(false);
+  expect(chat.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['check']);
 });
 
 it('opens a fresh conversation after the Telegram owner changes and never sends the former owner’s pending answer there', async () => {

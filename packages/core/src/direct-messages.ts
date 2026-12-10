@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { defineDocFamily, defineExtension, type Conversation, type Harness, type HarnessInspection, type SubmissionId, type Tx } from '@earendil-works/pi-durable';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { deliveryTask, readAnswer, type DeliveryTarget } from './message-delivery.ts';
+import { Chat } from './view.ts';
 
 export type DirectMessenger = DeliveryTarget<{ messageId: number; text: string }>;
 type Answer = { submission: SubmissionId } | { notice: string };
@@ -36,6 +37,7 @@ export function createDirectMessages(sender?: DirectMessenger) {
       return conv.commit(async tx => {
         const receipt = await tx.doc(Received, conv.id, key, null);
         if (receipt.received) return;
+        (await tx.doc(Chat, conv.id)).archived = false;
         let answer: Answer;
         if (!pending) answer = { notice: 'Send a text question here. Open this conversation in Pipal for workspace approvals and full replies.' };
         else {
