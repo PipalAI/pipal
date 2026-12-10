@@ -255,7 +255,8 @@ it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backof
   try {
     await runtime.submit(id, 'Continue.', 'compact');
     const schedule = await until(runtime, id, 'summary retry', s => s.compactions?.find(task => task.retry));
-    expect(schedule).toMatchObject({ trigger, blocking, attempt: 1, retry: { at: expect.any(Number), reason: 'rate_limit' } });
+    expect(schedule).toMatchObject({ trigger, blocking, attempt: 1, retry: { from: expect.any(Number), at: expect.any(Number), reason: 'rate_limit' } });
+    expect(schedule.retry!.from).toBeLessThanOrEqual(schedule.retry!.at);
     const active = await until(runtime, id, 'next summary attempt', s =>
       s.compactions?.[0].attempt === 2 && s.status === (blocking ? 'running' : 'idle') ? s : undefined);
     expect(active.compactions).toEqual([{ taskId: schedule.taskId, trigger, blocking, attempt: 2 }]);

@@ -161,8 +161,8 @@ function publicFailureReason(detail = ''): ModelFailureReason {
   return 'unknown';
 }
 
-function retrySchedule(retry: { at: number; error: string }): RetrySchedule {
-  return { at: retry.at, reason: publicFailureReason(retry.error) };
+function retrySchedule(retry: { from: number; at: number; error: string }): RetrySchedule {
+  return { from: retry.from, at: retry.at, reason: publicFailureReason(retry.error) };
 }
 
 export function snapshot(

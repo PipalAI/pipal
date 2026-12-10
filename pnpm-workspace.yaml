@@ -1,24 +1,24 @@
 packages:
   - packages/*
 patchedDependencies:
-  '@earendil-works/pi-durable@1.8.0': patches/pi-durable-1.8.0-generation-retry.patch
+  '@earendil-works/pi-durable@1.9.0': patches/pi-durable-1.9.0-generation-retry.patch
 allowBuilds:
   "@google/genai": false
   protobufjs: false
 catalog:
-  '@earendil-works/chord': 1.8.0
-  '@earendil-works/pi-ai': 1.8.0
-  '@earendil-works/pi-codemode': 1.8.0
-  '@earendil-works/pi-durable': 1.8.0
-  '@earendil-works/pi-mcp': 1.8.0
-  '@earendil-works/pi-schema': 1.8.0
+  '@earendil-works/chord': 1.9.0
+  '@earendil-works/pi-ai': 1.9.0
+  '@earendil-works/pi-codemode': 1.9.0
+  '@earendil-works/pi-durable': 1.9.0
+  '@earendil-works/pi-mcp': 1.9.0
+  '@earendil-works/pi-schema': 1.9.0
 # Explicit upgrades allowed before the default 24-hour release age.
 minimumReleaseAgeExclude:
-  - '@earendil-works/chord@1.8.0'
-  - '@earendil-works/pi-ai@1.8.0'
-  - '@earendil-works/pi-codemode@1.8.0'
-  - '@earendil-works/pi-durable@1.8.0'
-  - '@earendil-works/pi-mcp@1.8.0'
-  - '@earendil-works/pi-schema@1.8.0'
-  - '@earendil-works/pi-telemetry@1.8.0'
+  - '@earendil-works/chord@1.9.0'
+  - '@earendil-works/pi-ai@1.9.0'
+  - '@earendil-works/pi-codemode@1.9.0'
+  - '@earendil-works/pi-durable@1.9.0'
+  - '@earendil-works/pi-mcp@1.9.0'
+  - '@earendil-works/pi-schema@1.9.0'
+  - '@earendil-works/pi-telemetry@1.9.0'
   - hono@5.0.0

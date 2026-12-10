@@ -78,7 +78,7 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
     compactions: [background] };
   const next: ConversationSnapshot = {
     ...running, partial: partial + '\ud83d',
-    compactions: [background, { taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { at: 42, reason: 'rate_limit' } }],
+    compactions: [background, { taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { from: 0, at: 42, reason: 'rate_limit' } }],
     liveTools: [{ ...tools[0], output: partial + ' tail', approval: { taskId: '4', park: 1, arguments: '{}' } }],
     liveSearches: [{ id: 'q', status: 'running', query: 'a' }]
   };
@@ -156,7 +156,7 @@ it('restores generation backoff on reconnect after reopening SQLite and deletes 
     await app.runtime.submit(id, 'First request', 'one');
     const pending = await stream.until(s => !!s.retry);
     expect(pending.type).toBe('delta');
-    expect(pending.view.retry).toEqual({ at: now + 250, attempt: 1, reason: 'rate_limit' });
+    expect(pending.view.retry).toEqual({ from: now, at: now + 250, attempt: 1, reason: 'rate_limit' });
     await stream.close();
     await app.runtime.close();
     app = await host(undefined, options);
@@ -261,7 +261,7 @@ it('reconnects the browser after invalid edits or resync and keeps unsupported v
   try {
     const original = Source.opened[0];
     expect(original.url).toMatch(/\/events\?delta=1$/);
-    const previous: ConversationSnapshot = { ...first, status: 'running', retry: { at: 123, attempt: 1, reason: 'rate_limit' },
+    const previous: ConversationSnapshot = { ...first, status: 'running', retry: { from: 0, at: 123, attempt: 1, reason: 'rate_limit' },
       compactions: [{ taskId: '7', trigger: 'threshold', blocking: false, attempt: 1 }] };
     original.send('snapshot', { version: 1, snapshot: previous });
     original.send('delta', { version: 1, revision: 1, edits: [
@@ -355,8 +355,9 @@ it('resyncs on the same invalid status in a delta', () => {
 });
 
 it.each([
-  ['retry', { attempt: 0, at: 1000, reason: 'rate_limit' }],
-  ['retry', { attempt: 1, at: 1000, reason: 'raw provider response' }],
+  ['retry', { attempt: 0, from: 0, at: 1000, reason: 'rate_limit' }],
+  ['retry', { attempt: 1, at: 1000, reason: 'rate_limit' }],
+  ['retry', { attempt: 1, from: 0, at: 1000, reason: 'raw provider response' }],
   ['compactions', [{ taskId: '4', trigger: 'threshold', blocking: 'false', attempt: 1 }]],
   ['compactions', [{ taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { at: 'soon', reason: 'unavailable' } }]],
   ['lastCompactionFailure', { taskId: '4', trigger: 'threshold', reason: 'raw provider response' }],

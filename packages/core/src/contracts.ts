@@ -195,7 +195,7 @@ export const modelFailureReasons = {
   unknown: 'The request failed.'
 } as const;
 export type ModelFailureReason = keyof typeof modelFailureReasons;
-export type RetrySchedule = { at: number; reason: ModelFailureReason };
+export type RetrySchedule = { from: number; at: number; reason: ModelFailureReason };
 export type CompactionTrigger = 'threshold' | 'overflow' | 'manual';
 export type ChatCompaction = {
   taskId: string; trigger: CompactionTrigger; blocking: boolean; attempt: number; retry?: RetrySchedule;
@@ -205,7 +205,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   messages: ChatMessage[];
   status: 'idle' | 'running' | 'failed' | 'stopped';
   runId?: string;
-  /** Present during generation backoff. attempt is the 1-based attempt that failed, at is the next try in Unix ms. */
+  /** Present during generation backoff. attempt is the 1-based attempt that failed. from and at are Unix ms: when the wait was scheduled, and when the next try is due. */
   retry?: RetrySchedule & { attempt: number };
   compactions?: ChatCompaction[];
   /** Historical until a summary succeeds. Pi does not retain whether this failed task blocked a run. */

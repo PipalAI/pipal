@@ -17,9 +17,11 @@ describe('status text', () => {
 
   it('names the next summary attempt and switches back to progress when the wait ends', () => {
     const task = { taskId: '3', trigger: 'threshold' as const, blocking: false, attempt: 1 };
-    const retry = { at: 1_000, reason: 'rate_limit' as const };
-    expect(describeCompaction({ ...task, retry })).toMatch(/^Retrying the background summary at .+ \(attempt 2\)\. The provider received too many requests\.$/);
-    expect(describeCompaction({ ...task, blocking: true, retry })).toMatch(/^Retrying the summary at /);
+    const retry = { from: 0, at: 5_000, reason: 'rate_limit' as const };
+    expect(describeCompaction({ ...task, retry }, 1_000)).toBe('Retrying the background summary in 4 seconds (attempt 2). The provider received too many requests.');
+    expect(describeCompaction({ ...task, blocking: true, retry }, 1_000)).toBe('Retrying the summary in 4 seconds (attempt 2). The provider received too many requests.');
+    expect(describeCompaction({ ...task, retry }, 5_000)).toBe('Retrying the background summary now (attempt 2). The provider received too many requests.');
+    expect(describeCompaction({ ...task, retry }, -10_000)).toBe('Retrying the background summary in 5 seconds (attempt 2). The provider received too many requests.');
     expect(describeCompaction({ ...task, attempt: 2 })).toBe('Summarizing earlier messages in the background (attempt 2)…');
   });
 });

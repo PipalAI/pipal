@@ -50,7 +50,7 @@ const list = (item: Check) => checked(Array.isArray, values => values.every(item
 const failureReason = oneOf(...Object.keys(modelFailureReasons));
 const attempt: Check = value => index(value) && value > 0;
 const retryTime: Check = value => index(value) && Number.isFinite(new Date(value).getTime());
-const schedule = { at: retryTime, reason: failureReason };
+const schedule = { from: retryTime, at: retryTime, reason: failureReason };
 const retry = optional(shape({ attempt, ...schedule }));
 const compactionTask = { taskId: string, trigger: oneOf('threshold', 'overflow', 'manual') };
 const compactions = optional(list(shape({ ...compactionTask, blocking: boolean, attempt, retry: optional(shape(schedule)) })));

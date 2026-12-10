@@ -80,7 +80,7 @@ test('shows the scheduled provider retry and clears it while the next attempt is
     try {
       await startChat(page, url, token);
       await expect(page.getByText('Waiting for response…')).toBeVisible();
-      const retry = page.getByRole('status').filter({ hasText: 'Retrying the model request at' });
+      const retry = page.getByRole('status').filter({ hasText: 'Retrying the model request' });
       const backoff = expect(retry).toContainText('(attempt 2). The provider received too many requests.');
       fail.resolve();
       await backoff;

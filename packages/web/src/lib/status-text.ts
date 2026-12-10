@@ -1,14 +1,19 @@
 import { modelFailureReasons, timeLimitError, type ChatCompaction, type ModelFailureReason, type RetrySchedule, type RoutineRun } from '@pipal/core/contracts';
 
-const retryTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-
-export function describeRetry(retry: RetrySchedule, attempt: number, action = 'Retrying the model request') {
-  return `${action} at ${retryTime.format(retry.at)} (attempt ${attempt + 1}). ${modelFailureReasons[retry.reason]}`;
+function waitLabel(retry: RetrySchedule, now: number) {
+  // A client clock behind the host still shows the scheduled window, not the skew.
+  const seconds = Math.ceil((retry.at - Math.max(now, retry.from)) / 1000);
+  if (seconds <= 0) return 'now';
+  return `in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
 }
 
-export function describeCompaction(task: ChatCompaction) {
+export function describeRetry(retry: RetrySchedule, attempt: number, action = 'Retrying the model request', now = Date.now()) {
+  return `${action} ${waitLabel(retry, now)} (attempt ${attempt + 1}). ${modelFailureReasons[retry.reason]}`;
+}
+
+export function describeCompaction(task: ChatCompaction, now = Date.now()) {
   const background = !task.blocking && task.trigger !== 'manual';
-  if (task.retry) return describeRetry(task.retry, task.attempt, background ? 'Retrying the background summary' : 'Retrying the summary');
+  if (task.retry) return describeRetry(task.retry, task.attempt, background ? 'Retrying the background summary' : 'Retrying the summary', now);
   const activity = background ? 'Summarizing earlier messages in the background' : 'Summarizing earlier messages';
   return activity + (task.attempt > 1 ? ` (attempt ${task.attempt})…` : '…');
 }

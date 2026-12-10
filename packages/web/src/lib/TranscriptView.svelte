@@ -21,6 +21,16 @@
 
   let snapshot = $derived(transcript.snapshot);
   let waitingOnCompaction = $derived(snapshot?.compactions?.some(task => task.blocking));
+  let scheduled = $derived(!!(snapshot?.retry || snapshot?.compactions?.some(task => task.retry)));
+  let now = $state(Date.now());
+
+  // The host sends the backoff once. Count it down locally until the next snapshot.
+  $effect(() => {
+    if (!connected || !scheduled) return;
+    now = Date.now();
+    const timer = window.setInterval(() => { now = Date.now(); }, 1000);
+    return () => window.clearInterval(timer);
+  });
 </script>
 
 {#each transcript.rows as row (row.key)}
@@ -48,10 +58,10 @@
   {/if}
   {#if connected}
     {#if snapshot.retry}
-      <div class="waiting-response" role="status"><Mark size={20} /> {describeRetry(snapshot.retry, snapshot.retry.attempt)}</div>
+      <div class="waiting-response" role="status"><Mark size={20} /> {describeRetry(snapshot.retry, snapshot.retry.attempt, 'Retrying the model request', now)}</div>
     {/if}
     {#each snapshot.compactions ?? [] as task}
-      <div class="waiting-response" role="status"><Mark size={20} /> {describeCompaction(task)}</div>
+      <div class="waiting-response" role="status"><Mark size={20} /> {describeCompaction(task, now)}</div>
     {/each}
   {/if}
   {#each snapshot.liveTools as tool, index (transcript.liveToolKey(index))}
