@@ -6,6 +6,8 @@ describe('status text', () => {
     expect(describeRunError('time limit reached')).toBe('This response reached its time limit.');
     expect(describeRunError('turn limit')).toBe('This response reached its turn limit.');
     expect(describeRunError('model error')).toBe('model error');
+    expect(describeRunError('model error', 'chatgpt_reconnect')).toBe('Reconnect ChatGPT in Settings to restore access.');
+    expect(describeRunError('model error', 'request_rejected')).toBe('The provider rejected this request.');
   });
 
   it('asks for a decision while a routine run waits and gives the reason a run failed', () => {
@@ -13,6 +15,8 @@ describe('status text', () => {
     expect(describeRoutineRun({ status: 'failed', reason: 'time limit reached' })).toBe('failed · time limit reached');
     expect(describeRoutineRun({ status: 'failed', reason: 'restart_limit' })).toBe('failed · restart limit');
     expect(describeRoutineRun({ status: 'completed' })).toBe('completed');
+    expect(describeRoutineRun({ status: 'failed', reason: 'model_error', failureReason: 'chatgpt_reconnect' }))
+      .toBe('failed · Reconnect ChatGPT in Settings to restore access.');
   });
 
   it('names the next summary attempt and switches back to progress when the wait ends', () => {

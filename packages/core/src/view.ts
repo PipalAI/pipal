@@ -4,12 +4,13 @@ import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type {
-  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, ModelFailureReason, RetrySchedule,
+  AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, RetrySchedule,
   TextFile, WebArtifactRef, WorkspaceApprovalRequest, WorkspaceChoice
 } from './contracts.ts';
 import type { Worker } from './workers.ts';
 import type { TaskId } from '@earendil-works/pi-durable';
 import { timeLimitError } from './contracts.ts';
+import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
 
@@ -146,23 +147,8 @@ export function resumableTask(meta: Metadata, live: LiveState) {
   if (live.runFailure.reason === 'aborted' || live.runFailure.reason === 'turn_limit') return live.runFailure.taskId;
 }
 
-// Pi's diagnostic can include the request, headers or provider response body. Only return a fixed category.
-function publicFailureReason(detail = ''): ModelFailureReason {
-  const text = detail.slice(0, 4096).replace(/^Summarization failed: /, '');
-  const status = /^(?:HTTP\s+|[\w -]+ API error \()?(\d{3})\b/i.exec(text)?.[1];
-  if (/^Compaction failed:|^Compaction was aborted$/.test(text)) return 'compaction';
-  if (/^Summarization (?:hit the token limit|attempted to call a tool|produced no text)/.test(text)) return 'incomplete_summary';
-  if (/^The host stopped while |^Compaction was interrupted /.test(text)) return 'interrupted';
-  if (/insufficient_quota|quota exceeded|billing limit/i.test(text)) return 'quota';
-  if (status === '401' || /invalid[_ ]api[_ ]key/i.test(text)) return 'authentication';
-  if (status === '429' || /rate[_ -]?limit|too many requests/i.test(text)) return 'rate_limit';
-  if (/context[_ ]length[_ ]exceeded|exceeds the context window|prompt (?:is )?too long/i.test(text)) return 'context_limit';
-  if (status?.startsWith('5') || /overloaded|service unavailable|connection error|fetch failed/i.test(text)) return 'unavailable';
-  return 'unknown';
-}
-
 function retrySchedule(retry: { from: number; at: number; error: string }): RetrySchedule {
-  return { from: retry.from, at: retry.at, reason: publicFailureReason(retry.error) };
+  return { from: retry.from, at: retry.at, reason: modelFailure(retry.error).reason };
 }
 
 export function snapshot(
@@ -190,7 +176,7 @@ export function snapshot(
       taskId: String(taskId), trigger, blocking, attempt, ...(retry && { retry: retrySchedule(retry) })
     })) }),
     ...(compactionFailure && { lastCompactionFailure: { taskId: String(compactionFailure.taskId),
-      trigger: compactionFailure.trigger, reason: publicFailureReason(compactionFailure.error) } }),
+      trigger: compactionFailure.trigger, reason: modelFailure(compactionFailure.error).reason } }),
     ...(resumable && { resumableRunId: String(resumable) }),
     ...(meta.delegations?.length && { delegations: meta.delegations.map(task => ({
       conversationId: String(task.child), title: task.title, status: task.status === 'running' && requests.get(task.child)?.length ? 'waiting' as const : task.status,
@@ -206,6 +192,6 @@ export function snapshot(
       };
     }),
     ...(error && { error }),
-    ...(failure?.reason === 'model_error' && { failureReason: publicFailureReason(failure.detail) })
+    ...(failure?.reason === 'model_error' && { failureReason: modelFailure(failure.detail).reason })
   };
 }

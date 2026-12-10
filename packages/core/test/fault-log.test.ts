@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { ConversationId, Report, TaskId } from '@earendil-works/pi-durable';
 import { RuntimeError } from '../src/errors.ts';
 import { taskFaultEvent } from '../src/fault-log.ts';
+import { modelFailure } from '../src/model-failure.ts';
 
 const task = { id: 7 as TaskId, kind: 'pipal.routine-alarm', conversationId: 3 as ConversationId };
 
@@ -23,4 +24,16 @@ it('logs a task fault by its task, chat and error type, without the message that
     expect(JSON.stringify(event)).not.toMatch(/PROMPT_TEXT|rm -rf|forged/);
   }
   expect(taskFaultEvent({ kind: 'storage_failed', error } as Report)).toBeUndefined();
+});
+
+it.each([
+  ['OAuth refresh failed for openai: OpenAI OAuth token request failed (429): retry later', 'rate_limit', 429],
+  ['OAuth refresh failed for openai: OpenAI OAuth token request failed (503): retry later', 'unavailable', 503],
+  ['OAuth refresh failed for openai: unknown provider failure', 'chatgpt_refresh', undefined],
+  ['OpenAI API error (400): {"code":"invalid_encrypted_content","message":"private"}', 'conversation_state', 400],
+  ['OpenAI API error (400): {"message":"private"}', 'request_rejected', 400],
+  ['OpenAI API error (401): {"message":"private"}', 'authentication', 401],
+  [{ message: 'private' }, 'unknown', undefined]
+] as const)('extracts safe diagnostics from %j', (detail, reason, status) => {
+  expect(modelFailure(detail)).toEqual(status === undefined ? { reason } : { reason, status });
 });

@@ -1,6 +1,7 @@
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './view.ts';
+import { logModelFailure } from './fault-log.ts';
 import { withRequestTimes } from './request-time.ts';
 
 export function createTurnContext(harness: () => Harness) {
@@ -35,6 +36,9 @@ export function createTurnContext(harness: () => Harness) {
         // Responses can retain earlier additional_tools declarations. Hosted search
         // can also be present independently of the tools in Pi's transcript.
         if (payload && typeof payload === 'object') return { payload: { ...payload, tool_choice: 'none' } };
+      },
+      afterResponse(message, { conversationId, taskId }) {
+        if (message.stopReason === 'error') logModelFailure(conversationId, taskId, message.errorMessage);
       }
     }), hook(ToolTask, {
       async beforeTool(_call, api, ctx) {

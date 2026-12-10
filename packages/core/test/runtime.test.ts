@@ -223,6 +223,30 @@ it('rejects NUL and lone surrogates in request IDs and keeps valid Unicode recei
   expect(state.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Valid input']);
 });
 
+it('keeps the failure category of a scheduled model request after a later message succeeds', async () => {
+  using log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const secret = 'private-provider-response';
+  const runtime = await open({ mockResponse: vi.fn()
+    .mockReturnValueOnce(fauxAssistantMessage('', { stopReason: 'error',
+      errorMessage: 'OAuth refresh failed for openai: OpenAI OAuth token request failed (400): {"error":"invalid_grant","description":"' + secret + '"}' }))
+    .mockReturnValue(fauxAssistantMessage('Recovered.')) });
+  const { id } = await runtime.create();
+  const localTime = new Date(Date.now() + 250).toISOString().slice(0, -1);
+  await runtime.routines.create(id, { name: 'Morning', prompt: 'Run the report.', schedule: { kind: 'once', timezone: 'UTC', localTime } });
+  const failed = await until(runtime, id, 'failed routine', state => state.status === 'failed' ? state : undefined);
+  expect(failed.failureReason).toBe('chatgpt_reconnect');
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+    event: 'model_request_failed', conversation: Number(id), task: expect.any(Number), reason: 'chatgpt_reconnect', status: 400
+  });
+
+  await runtime.submit(id, 'Try again.', 'retry');
+  expect((await settled(runtime, id)).status).toBe('idle');
+  const routines = await runtime.routines.list(id);
+  expect(routines).toMatchObject([{ lastRun: { status: 'failed', reason: 'model_error', failureReason: 'chatgpt_reconnect' } }]);
+  expect(JSON.stringify([failed, routines, log.mock.calls])).not.toContain(secret);
+});
+
 it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backoff and its last failure independently of the run', async mode => {
   const blocking = mode !== 'background';
   const trigger = mode === 'overflow' ? 'overflow' : 'threshold';

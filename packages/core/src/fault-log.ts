@@ -1,5 +1,6 @@
-import type { Report } from '@earendil-works/pi-durable';
+import type { ConversationId, Report, TaskId } from '@earendil-works/pi-durable';
 import { RuntimeError } from './errors.ts';
+import { modelFailure } from './model-failure.ts';
 
 // An identifier such as an error name or code, at most 64 characters of [A-Za-z0-9_.:-]. Anything else is dropped.
 function label(value: unknown) {
@@ -28,4 +29,9 @@ export function taskFaultEvent(report: Report) {
       ...(error instanceof RuntimeError && { status: error.status })
     }
   };
+}
+
+/** One event per failed provider attempt, including attempts that Pi can retry. */
+export function logModelFailure(conversation: ConversationId, task: TaskId, detail?: string) {
+  console.error(JSON.stringify({ event: 'model_request_failed', conversation, task, ...modelFailure(detail) }));
 }
