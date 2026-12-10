@@ -264,6 +264,70 @@ localTest('disabling local execution terminates a running foreground process', a
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })), 5000);
 }, 30_000);
 
+localTest('approves and starts a local job, then inspects and stops it from another chat after restart', async () => {
+  await open();
+  expect((await save(['local'], 'local')).status).toBe(200);
+  const project = 'Background build';
+  const first = await runtime.create({ project });
+  const marker = join(dataDir, 'projects', project, 'started');
+  await start(first.id, 'bash_background', {
+    command: 'printf started > started; printf "building\\n"; exec sleep 45', description: 'Build the project', timeout: 45
+  });
+  const launch = await approval(first.id);
+  expect(existsSync(marker)).toBe(false);
+  await runtime.approveWorkspace(first.id, launch.taskId, true, launch.park);
+  const started = (await settled(first.id)).messages.findLast(msg => msg.role === 'tool');
+  expect(started).toMatchObject({ name: 'bash_background', failed: false });
+  const { id } = JSON.parse(started!.text) as { id: string };
+  await runtime.close();
+
+  await open();
+  const second = await runtime.create({ project });
+  const listed = JSON.parse(await run(second.id, 'background_jobs', {}));
+  expect(listed.jobs).toEqual([expect.objectContaining({ id, description: 'Build the project' })]);
+  await vi.waitFor(async () => {
+    expect(JSON.parse(await run(second.id, 'background_jobs', { id }))).toMatchObject({ state: 'running', outputTail: 'building\n' });
+  }, { timeout: 5000, interval: 200 });
+
+  const other = await runtime.create({ project: 'Another project' });
+  expect(JSON.parse(await run(other.id, 'background_jobs', {}))).toEqual({ jobs: [] });
+  await start(other.id, 'background_jobs', { id });
+  expect((await settled(other.id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({
+    failed: true, text: expect.stringContaining('No such background job in this project')
+  });
+
+  await start(second.id, 'stop_background_job', { id });
+  const stop = await approval(second.id);
+  await runtime.approveWorkspace(second.id, stop.taskId, true, stop.park);
+  expect((await settled(second.id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({
+    failed: false, text: expect.stringContaining('"stopRequested":true')
+  });
+  await vi.waitFor(async () => {
+    expect(JSON.parse(await run(second.id, 'background_jobs', { id }))).toMatchObject({ state: 'stopped', outputTail: 'building\n' });
+  }, { timeout: 5000, interval: 200 });
+}, 30_000);
+
+localTest('preserves the exit code and bounded tail of local jobs and enforces their lifetime', async () => {
+  await open();
+  expect((await save(['local'], 'local')).status).toBe(200);
+  const { id: chat } = await runtime.create({ yolo: true });
+  const finished = JSON.parse(await run(chat, 'bash_background', {
+    command: 'printf "first line\\n%17000s\\nlast line\\n" x; exit 7'
+  }));
+  await vi.waitFor(async () => {
+    const status = JSON.parse(await run(chat, 'background_jobs', { id: finished.id }));
+    expect(status).toMatchObject({ state: 'exited', exitCode: 7 });
+    expect(status.outputTail).toContain('last line\n');
+    expect(status.outputTail).not.toContain('first line');
+    expect(Buffer.byteLength(status.outputTail)).toBe(16 * 1024);
+  }, { timeout: 5000, interval: 200 });
+
+  const expired = JSON.parse(await run(chat, 'bash_background', { command: 'exec sleep 30', timeout: 1 }));
+  await vi.waitFor(async () => {
+    expect(JSON.parse(await run(chat, 'background_jobs', { id: expired.id }))).toMatchObject({ state: 'timed-out' });
+  }, { timeout: 5000, interval: 200 });
+}, 30_000);
+
 // Requires a preloaded node:22-bookworm-slim image. Publish only to a random loopback port.
 const dockerTest = it.skipIf(!localSupported || process.env.PIPAL_TEST_LOCAL_DOCKER !== '1');
 dockerTest(

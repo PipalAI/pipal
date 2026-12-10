@@ -267,7 +267,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         ...tool,
         ...(scope !== undefined && tool.name !== 'read' && { callers: tool.callers?.filter(caller => caller === 'model') ?? ['model'] as const }),
         async execute(args, api, ctx) {
-          // Every workspace action but read waits for the user. A woken call reads the decision sent
+          // Workspace actions that can change state wait for the user. A woken call reads the decision sent
           // under the key it slept on, and its park names the workspace it asked under.
           const wake = api.wake;
           const parked = approvalPark(api.checkpoint);
@@ -306,7 +306,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
               return parent.yoloScope === meta.yoloScope ? meta.yoloScope : undefined;
             }, ctx);
           }
-          const gate = tool.name === 'read' ? undefined : bound;
+          const readOnly = tool.name === 'read' || (extension.name === 'pipal.bash' && tool.name === 'background_jobs');
+          const gate = readOnly ? undefined : bound;
           let toolContext = bound ? withContextValue(developmentProject, bound, ctx) : ctx;
           if (bound && location && location !== 'none') toolContext = withContextValue(executionLocation, location, toolContext);
           // An approval given under a previous workspace never runs here: the call asks again, on a key of its own.

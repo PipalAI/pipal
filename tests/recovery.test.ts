@@ -12,7 +12,7 @@ import { remoteTool, serveMcp } from './mcp-fixture.ts';
 const exec = promisify(execFile);
 const worker = join(import.meta.dirname, 'recovery-worker.ts');
 
-async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'parallel' | 'external-write' | 'mcp',
+async function recover(scenario: 'model' | 'routine' | 'tool' | 'delegate' | 'parallel' | 'external-write' | 'mcp' | 'background',
   sink?: { url: string; beforeKill?: () => Promise<void> }) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pipal-recovery-'));
   const env = { ...process.env, ...(sink && { PIPAL_TEST_SINK: sink.url }) };
@@ -54,6 +54,10 @@ it('excludes a competing process and resumes a tool from its persisted checkpoin
 it('resumes an independent delegated task after SIGKILL and delivers its answer to the parent once', () => recover('delegate'), 60_000);
 
 it('recovers two parallel delegates after SIGKILL when their parent already finished', () => recover('parallel'), 60_000);
+
+it.skipIf(!['linux', 'darwin'].includes(process.platform) || !process.getuid?.() || !process.geteuid?.())(
+  'reconnects to a local background job from another chat after SIGKILL', () => recover('background'), 60_000
+);
 
 it('reports an interrupted external write without repeating the accepted request after SIGKILL', async () => {
   const accepted: string[] = [];

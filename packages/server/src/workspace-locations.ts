@@ -10,7 +10,7 @@ import { createDevelopmentTools, createLocalTools, localWorkspaceAccount, type D
 import { projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
 import { projectFileTools } from './project-coding.ts';
 import { createProjectTools, type ProjectShellConfig } from './project-shell.ts';
-import { bashDefinition, cloneDefinition } from './project-tool-definitions.ts';
+import { backgroundJobsDefinition, bashBackgroundDefinition, bashDefinition, cloneDefinition, stopBackgroundJobDefinition } from './project-tool-definitions.ts';
 
 type Config = { dataDir: string; enabledExtensions: readonly string[]; developmentWorkspace?: DevelopmentConfig; projectShell?: ProjectShellConfig };
 type OpenLocation = { binding: WorkspaceBinding; tools: Map<string, ToolRegistration>; lifetime: AbortController };
@@ -91,7 +91,7 @@ export async function loadWorkspaceLocations(config: Config) {
       projectsChanged() { if (open.get(id)?.lifetime === lifetime) notify(); }
     };
     try {
-      const backend = id === 'local' ? await createLocalTools(directory, lifecycle)
+      const backend = id === 'local' ? await createLocalTools(directory, join(data, 'workspace-jobs'), lifecycle)
         : id === 'ssh' ? await createDevelopmentTools(ssh!, lifecycle) : await createProjectTools(docker!, lifecycle);
       const { coding, shell, ...binding } = backend;
       const tools = new Map<string, ToolRegistration>();
@@ -168,7 +168,8 @@ export async function loadWorkspaceLocations(config: Config) {
     } };
   }
   const extensions: Extension[] = [
-    { name: projectShellName, tools: [route(bashDefinition), ...(docker?.allow_git_clone ? [route(cloneDefinition)] : [])] },
+    { name: projectShellName, tools: [route(bashDefinition), route(bashBackgroundDefinition),
+      route(backgroundJobsDefinition), route(stopBackgroundJobDefinition), ...(docker?.allow_git_clone ? [route(cloneDefinition)] : [])] },
     { name: projectCodingName, tools: projectFileTools.map(route) }
   ].filter(ext => names.includes(ext.name));
   return { extensions, workspaceApproval: { scope: 'workspace-locations', extensions: names, locations } };

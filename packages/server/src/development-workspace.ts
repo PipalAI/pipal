@@ -12,6 +12,7 @@ import { developmentProjectName } from '@pipal/core/contracts';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { projectCoding } from './project-coding.ts';
 import { projectShellName } from './extension-names.ts';
+import { localBackgroundJobTools } from './local-background-jobs.ts';
 
 type Context = Parameters<ExecutionEnv['fileInfo']>[1];
 export type DevelopmentConfig = { host: string; user: string; ssh_config?: string; projects_root?: string; projects?: Record<string, string> };
@@ -20,7 +21,7 @@ type RemoteProject = { id: string; directory: string; identity: string };
 type Lifecycle = { signal?: AbortSignal; unavailable?(error: Error): void; projectsChanged?(): void };
 
 export function createDevelopmentTools(config: DevelopmentConfig, lifecycle: Lifecycle = {}) {
-  return persistentTools(config, false, lifecycle);
+  return persistentTools(config, lifecycle);
 }
 
 export function localWorkspaceAccount() {
@@ -32,7 +33,7 @@ export function localWorkspaceAccount() {
   return { account };
 }
 
-export async function createLocalTools(directory: string, lifecycle: Lifecycle = {}) {
+export async function createLocalTools(directory: string, jobsDirectory: string, lifecycle: Lifecycle = {}) {
   const { account, setup } = localWorkspaceAccount();
   if (setup) throw new Error(setup);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -43,10 +44,10 @@ export async function createLocalTools(directory: string, lifecycle: Lifecycle =
     machine = /"IOPlatformUUID"\s*=\s*"([0-9a-f-]+)"/i.exec(stdout)?.[1];
     if (!machine) throw new Error('Could not identify this Mac for the local workspace.');
   }
-  return persistentTools({ host: 'local', user: account, projects_root: directory }, true, lifecycle, machine);
+  return persistentTools({ host: 'local', user: account, projects_root: directory }, lifecycle, { jobsDirectory, machine });
 }
 
-async function persistentTools(config: DevelopmentConfig, local: boolean, lifecycle: Lifecycle, localMachineId?: string) {
+async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
   const [runner, fileWorker] = await Promise.all(['development-runner.mjs', 'project-files.mjs'].map(name =>
     readFile(new URL(name, import.meta.url), 'utf8')));
   const ssh = ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
@@ -92,7 +93,7 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
           fail(error);
         } else done({ code: code ?? 1, stdout, stderr });
       });
-      child.stdin.write(JSON.stringify({ ...request, user: config.user, localMachineId }) + '\n');
+      child.stdin.write(JSON.stringify({ ...request, user: config.user, localMachineId: local?.machine }) + '\n');
     });
     if (!local && result.code === 255) {
       // OpenSSH and Bash can both exit 255. A read-only probe distinguishes a lost
@@ -179,7 +180,7 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
     if (!bound) throw new Error('Select a development project in a new chat.');
     return bound;
   }
-  const shell = defineExtension({ name: projectShellName, tools: [defineTool({
+  const foreground = defineTool({
     ...bashDefinition,
     async execute({ command, working_dir, timeout = 60 }, api, ctx) {
       if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
@@ -190,7 +191,9 @@ async function persistentTools(config: DevelopmentConfig, local: boolean, lifecy
       return { isError: result.code !== 0, diagnostics: [{ code: 'exit_code', severity: result.code ? 'error' : 'info',
         message: `Project command exited with code ${result.code}.` }] };
     }
-  })] });
+  });
+  const shell = defineExtension({ name: projectShellName, tools: [foreground,
+    ...(local ? localBackgroundJobTools(local.jobsDirectory, binding, invoke) : [])] });
   // Keep Pi read-modify-write edits ordered within each project. A foreground build
   // can run concurrently with a log or health check from another chat.
   const fileLock = randomUUID();

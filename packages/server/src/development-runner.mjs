@@ -1,5 +1,6 @@
 // Run by Node on the selected machine. The open input stream is the foreground command's lease.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { userInfo } from 'node:os';
@@ -83,6 +84,14 @@ async function run(request) {
     return;
   }
   if (process.stdin.readableEnded || process.stdin.destroyed) return;
+  if (operation === 'background') {
+    const { worker, directory, lifetime } = request.job;
+    const supervisor = spawn(process.execPath, [worker, directory, String(lifetime), request.command],
+      { detached: true, stdio: 'ignore' });
+    await once(supervisor, 'spawn');
+    supervisor.unref();
+    return;
+  }
   const file = operation === 'file';
   const child = file
     ? spawn(process.execPath, ['--input-type=module', '-e', request.worker], { detached: true, stdio: ['pipe', 'inherit', 'inherit'] })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRuntime, RuntimeError } from '@pipal/core';
@@ -29,6 +30,58 @@ const finalReply = scenario === 'parallel' ? 'Both checks launched; parent work 
 
 if (phase === 'contend') {
   await assert.rejects(createRuntime({ dataDir }), /another Pipal process owns/i);
+  process.exit(0);
+}
+
+if (scenario === 'background') {
+  const { loadWorkspaceLocations } = await import('../packages/server/src/workspace-locations.ts');
+  const runtime = await createRuntime({ dataDir, mockResponse(ctx) {
+    if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Finished.');
+    const user = ctx.messages.findLast(message => message.role === 'user');
+    const { name, args } = JSON.parse(contentText(user ? withoutRequestTime(user) : ''));
+    return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+  } }, () => loadWorkspaceLocations({ dataDir, enabledExtensions: ['pipal.bash'] }));
+  try {
+    if (phase === 'start') {
+      await runtime.setWorkspaceSettings({ revision: runtime.workspaceSettings!.revision, enabled: ['local'], defaultLocation: 'local' });
+    }
+    const chat = await runtime.create({ location: 'local', project: 'Background recovery', yolo: true });
+    async function call(name: string, args: Record<string, string | number>) {
+      await runtime.submit(chat.id, JSON.stringify({ name, args }), randomUUID());
+      for await (const snapshot of runtime.watch(chat.id, AbortSignal.timeout(5_000))) {
+        if (snapshot.status === 'running') continue;
+        assert.equal(snapshot.status, 'idle', snapshot.error);
+        const result = snapshot.messages.findLast(message => message.role === 'tool');
+        assert.equal(result?.name, name);
+        assert.equal(result.failed, false, result.text);
+        return JSON.parse(result.text);
+      }
+      throw new Error(`Timed out checking ${name}.`);
+    }
+    async function waitForJob(id: string, state: string) {
+      const deadline = Date.now() + 5_000;
+      do {
+        const job = await call('background_jobs', { id });
+        if (job.state === state && job.outputTail === 'still building\n') return;
+        await delay(100);
+      } while (Date.now() < deadline);
+      assert.fail(`Job ${id} never reported ${state} with its output.`);
+    }
+    if (phase === 'start') {
+      const job = await call('bash_background', { command: 'printf "still building\\n"; exec sleep 40', timeout: 40 });
+      await waitForJob(job.id, 'running');
+      process.send!({ conversationId: chat.id, submissionId: job.id });
+      await delay(30_000);
+      assert.fail('Driver did not terminate the child process.');
+    }
+    assert.equal(phase, 'resume');
+    assert.notEqual(chat.id, conversationId);
+    await waitForJob(submissionId, 'running');
+    assert.deepEqual(await call('stop_background_job', { id: submissionId }), { id: submissionId, stopRequested: true });
+    await waitForJob(submissionId, 'stopped');
+  } finally {
+    await runtime.close();
+  }
   process.exit(0);
 }
 

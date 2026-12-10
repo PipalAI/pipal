@@ -1,5 +1,13 @@
 # TODO
 
+## ideas from do.computer
+
+- [x] **Track local background commands by job ID.** Start an approved background command, then inspect its status and output or stop it from another chat bound to the same project. A Pipal process restart preserves the job and its output. If the job supervisor disappears, the job reports its last known output and a lost status. [Pipal project tools](docs/server.md#project-tools-and-shells) · [Do Computer job interface](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/sandbox/src/jobs.ts#L50)
+
+- [ ] **Share workspace behavior tests across backends.** Reuse the existing local, SSH, and Docker fixtures to check project binding, cancellation, and exit status consistently. Extend the job checks to SSH when it supports background commands. [Do Computer sandbox tests](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/sandbox/src/testing.ts#L100)
+
+- [ ] **Check routine conditions before calling a model.** Start with a built-in service health check that saves its last observed status and runs the routine's prompt when that status changes. Keep results in the routine's existing chat. [Do Computer schedule checks](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/agent/src/schedules.ts#L185)
+
 ## Waiting on upstream
 
 - [ ] **Delete chats permanently.** Add a confirmed **Delete chat…** action in both Recent and Archived. Keep **Archive** for chats the user may want to restore. Deletion should remove the conversation, its specialist transcripts, artifacts, and routines while preserving project files and uploads shared with other chats.

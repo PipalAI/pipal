@@ -13,7 +13,10 @@ export function toolPurpose(name: string, args?: string) {
     const field = (key: string): string => typeof values?.[key] === 'string' ? values[key].trim() : '';
     switch (name) {
       case 'bash':
+      case 'bash_background':
       case 'powershell': return excerpt(field('description') || field('command'));
+      case 'background_jobs': return field('id') ? excerpt('Check job ' + field('id')) : 'List background jobs';
+      case 'stop_background_job': return excerpt('Stop job ' + field('id'));
       case 'git_clone': return field('directory') && excerpt('Clone ' + field('directory'));
       case 'delegate': return excerpt(field('task'));
       case 'continue_delegate': return excerpt('Continue task ' + field('id') + ' · ' + field('task'));
