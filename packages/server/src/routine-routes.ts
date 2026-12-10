@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { nextOccurrence, type PipalRuntime } from '@pipal/core';
-import { messageLimit, type RoutineSchedule } from '@pipal/core/contracts';
-import { bool, int, lit, obj, opt, union } from '@earendil-works/pi-schema';
+import { messageLimit, serviceNamePattern, type RoutineSchedule } from '@pipal/core/contracts';
+import { bool, int, lit, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { boundedText, compileRequest, uuid, validatedBody } from './request.ts';
 
 const timezone = boundedText(1, 128, true);
@@ -10,7 +10,10 @@ const scheduleFields = union([
   obj({ kind: lit('cron'), expression: boundedText(0, 128, true), timezone })
 ]);
 const schedule = compileRequest(scheduleFields);
-const routine = { name: boundedText(1, 160, true), prompt: boundedText(1, messageLimit), schedule: scheduleFields };
+const routine = {
+  name: boundedText(1, 160, true), prompt: boundedText(1, messageLimit), schedule: scheduleFields,
+  condition: opt(obj({ kind: lit('service'), name: str({ pattern: serviceNamePattern.source }), scope: opt(oneOf(['system', 'user'])) }))
+};
 const createRoutine = compileRequest(obj({ ...routine, id: opt(uuid) }));
 // The revision the editor loaded. Core refuses the change with 409 when the routine has changed since.
 const replaceRoutine = compileRequest(obj({ ...routine, revision: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })) }));
@@ -28,12 +31,12 @@ export function mountRoutines(api: Hono, runtime: PipalRuntime) {
   const routines = api.basePath('/conversations/:id/routines');
   routines.get('/', async c => c.json(await runtime.routines.list(c.req.param('id'))));
   routines.post('/', validatedBody(createRoutine), async c => {
-    const { id, name, prompt, schedule } = c.var.body;
-    return c.json(await runtime.routines.create(c.req.param('id'), { name: name.trim(), prompt, schedule: trimSchedule(schedule) }, id), 201);
+    const { id, schedule, ...input } = c.var.body;
+    return c.json(await runtime.routines.create(c.req.param('id'), { ...input, schedule: trimSchedule(schedule) }, id), 201);
   });
   routines.put('/:routine', validatedBody(replaceRoutine), async c => {
-    const { revision, name, prompt, schedule } = c.var.body;
-    return c.json(await runtime.routines.edit(c.req.param('id'), c.req.param('routine'), { name: name.trim(), prompt, schedule: trimSchedule(schedule) }, revision));
+    const { revision, schedule, ...input } = c.var.body;
+    return c.json(await runtime.routines.edit(c.req.param('id'), c.req.param('routine'), { ...input, schedule: trimSchedule(schedule) }, revision));
   });
   routines.patch('/:routine', validatedBody(pause), async c => {
     const { paused } = c.var.body;

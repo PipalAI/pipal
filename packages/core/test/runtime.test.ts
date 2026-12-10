@@ -1521,6 +1521,11 @@ const morningRoutine: RoutineInput = {
   name: 'Morning Hacker News', prompt: 'Save a new note with the top 15 Hacker News stories from the preceding 24 hours.',
   schedule: { kind: 'cron', expression: '0 7 * * *', timezone: 'Asia/Kolkata' }
 };
+const serviceRoutine = {
+  name: 'Watch Caddy', prompt: 'Report the service status change.',
+  schedule: { kind: 'cron', expression: '* * * * *', timezone: 'UTC' },
+  condition: { kind: 'service', name: 'caddy', scope: 'system' }
+} satisfies RoutineInput;
 // The faux model requests the tool named by each user message, then reads its result.
 const routineScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
   expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(routineToolNames));
@@ -1608,6 +1613,88 @@ it('revokes routine tools in saved chats when disabled while retaining UI schedu
   expect(await runtime.routines.list(id)).toEqual([]);
   expect(await runtime.routines.create(id, morningRoutine)).toMatchObject({ ...morningRoutine, state: 'active' });
 });
+
+it('checks a service without a model until its state changes and remembers each change across restart', async () => {
+  const start = Date.parse('2027-01-01T00:00:01Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const routineServiceCheck = vi.fn<NonNullable<RuntimeOptions['routineServiceCheck']>>().mockResolvedValue('active');
+  const mockResponse = vi.fn(() => fauxAssistantMessage('Service change reported.'));
+  const routineNotifier = recordingNotifier();
+  const options = { routineServiceCheck, mockResponse, routineNotifier };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  const routine = await runtime.routines.create(id, serviceRoutine);
+  expect(routine).toMatchObject({ condition: serviceRoutine.condition, lastRun: null });
+  const dataDir = roots.at(-1)!;
+  async function check(minute: number, status: 'active' | 'inactive' | 'unavailable', runs: number) {
+    await runtime.close();
+    const checkedAt = start + minute * 60_000;
+    clock.mockReturnValue(checkedAt);
+    if (status === 'unavailable') routineServiceCheck.mockRejectedValueOnce(new Error('Manager unreachable.'));
+    else routineServiceCheck.mockResolvedValueOnce(status);
+    runtime = await open({ ...options, dataDir });
+    await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{
+      lastCheck: { checkedAt, status }, nextRunAt: checkedAt + 59_000,
+      lastRun: runs ? { status: 'completed' } : null
+    }]));
+    expect(mockResponse).toHaveBeenCalledTimes(runs);
+    await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(runs));
+  }
+
+  await check(1, 'active', 0);
+  await check(2, 'active', 0);
+  await check(3, 'unavailable', 0);
+  await check(4, 'inactive', 1);
+  await check(5, 'inactive', 1);
+  await check(6, 'active', 2);
+  await runtime.close();
+  runtime = await open({ ...options, dataDir });
+  expect(routineServiceCheck).toHaveBeenCalledTimes(6);
+  const inputs = (await runtime.get(id)).messages.filter(message => message.routineName === routine.name);
+  expect(inputs.map(message => message.text)).toEqual([
+    expect.stringContaining('caddy on the Pipal host changed from active to inactive'),
+    expect.stringContaining('caddy on the Pipal host changed from inactive to active')
+  ]);
+  const changed = await runtime.routines.edit(id, routine.id, { ...serviceRoutine, condition: { kind: 'service', name: 'other' } });
+  expect(changed.lastCheck).toBeUndefined();
+  await check(7, 'inactive', 2);
+}, 20_000);
+
+it('keeps an observed service change through a restart while its chat waits for workspace approval', async () => {
+  const start = Date.parse('2027-01-01T00:00:01Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const probe = Promise.withResolvers<'inactive'>();
+  const routineServiceCheck = vi.fn<NonNullable<RuntimeOptions['routineServiceCheck']>>()
+    .mockResolvedValue('active').mockResolvedValueOnce('active').mockReturnValueOnce(probe.promise);
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const options = { routineServiceCheck, mockResponse: runScript, extensions: [extension], agent, workspaceApproval };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  const dataDir = roots.at(-1)!;
+  await runtime.routines.create(id, serviceRoutine);
+  await runtime.close();
+  clock.mockReturnValue(start + 60_000);
+  runtime = await open({ ...options, dataDir });
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{ lastCheck: { status: 'active' } }]));
+  await runtime.close();
+
+  clock.mockReturnValue(start + 120_000);
+  runtime = await open({ ...options, dataDir });
+  try {
+    await vi.waitFor(() => expect(routineServiceCheck).toHaveBeenCalledTimes(2));
+    await runtime.submit(id, 'busy', 'busy');
+    await approval(runtime, id);
+  } finally { probe.resolve('inactive'); }
+  // The original check is saved as a task checkpoint when admission waits on the current run.
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{ lastCheck: { status: 'inactive' }, lastRun: null }]));
+  await runtime.close();
+  runtime = await open({ ...options, dataDir, mockResponse: () => fauxAssistantMessage('Service change reported.') });
+  await runtime.stop(id);
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{ lastRun: { status: 'completed' } }]));
+  expect(routineServiceCheck).toHaveBeenCalledTimes(2);
+  const inputs = (await runtime.get(id)).messages.filter(message => message.routineName === serviceRoutine.name);
+  expect(inputs.map(message => message.text)).toEqual([expect.stringContaining('changed from active to inactive')]);
+}, 15_000);
 
 it('resumes an overdue routine once, keeps its receipt and pauses the next alarm when archived', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:30Z'));

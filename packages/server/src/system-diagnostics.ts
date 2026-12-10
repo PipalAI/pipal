@@ -3,6 +3,7 @@ import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } fro
 import { posix, win32 } from 'node:path';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { serviceNamePattern, type RoutineCheck, type RoutineCondition } from '@pipal/core/contracts';
 import { runDiagnosticCommand } from './diagnostics-command.ts';
 
 const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
@@ -65,7 +66,6 @@ async function topProcesses(sortBy: 'memory' | 'cpu', signal?: AbortSignal) {
   return { sortedBy: metric, cpuMeasure, processes: processes.slice(0, 10) };
 }
 
-const serviceName = /^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,254}$/;
 const launchStates = new Set(['running', 'not running', 'waiting', 'spawn scheduled', 'spawned', 'exited', 'stopped']);
 
 async function listeningPort(port: number, signal?: AbortSignal) {
@@ -111,42 +111,62 @@ async function listeningPort(port: number, signal?: AbortSignal) {
   throw new Error('Listener diagnostics support macOS, Linux, and Windows.');
 }
 
+async function readServiceStatus(name: string, scope: 'system' | 'user', signal?: AbortSignal) {
+  const os = platform();
+  if (os === 'darwin') {
+    const domain = scope === 'system' ? 'system' : `gui/${process.getuid!()}`;
+    const raw = await runDiagnosticCommand('/bin/launchctl', ['print', `${domain}/${name}`], signal);
+    // print can contain environment variables and arguments. Only expose known top-level status fields.
+    const state = /^\tstate = ([a-z ]+)$/m.exec(raw)?.[1] ?? '';
+    const pid = /^\tpid = (\d+)$/m.exec(raw)?.[1];
+    return { manager: 'launchd' as const, domain, name, state: launchStates.has(state) ? state : 'unknown', ...(pid && { pid: Number(pid) }) };
+  }
+  if (os === 'linux') {
+    const unit = name.endsWith('.service') ? name : name + '.service';
+    const raw = await runDiagnosticCommand('/usr/bin/systemctl', [
+      '--' + scope, '--no-pager', 'show', '--property=LoadState,ActiveState,SubState,MainPID', '--', unit
+    ], signal);
+    const status: { LoadState?: string; ActiveState?: string; SubState?: string; MainPID?: number } = {};
+    for (const line of raw.split('\n')) {
+      const state = /^(LoadState|ActiveState|SubState)=([a-z][a-z-]{0,63})$/.exec(line);
+      if (state) status[state[1] as 'LoadState' | 'ActiveState' | 'SubState'] = state[2];
+      const pid = /^MainPID=(\d+)$/.exec(line);
+      if (pid) status.MainPID = Number(pid[1]);
+    }
+    if (!status.LoadState) throw new Error('The systemd manager returned no service load state.');
+    return { manager: 'systemd' as const, scope, name: unit, ...status };
+  }
+  throw new Error('Service lookup requires launchd on macOS or systemd on Linux.');
+}
+
+export function supportsServiceChecks() {
+  const os = platform();
+  return os === 'linux' || os === 'darwin';
+}
+
+export async function checkRoutineService({ name, scope = 'system' }: RoutineCondition, signal: AbortSignal): Promise<RoutineCheck['status']> {
+  const status = await readServiceStatus(name, scope, signal);
+  if (status.manager === 'launchd') {
+    if (status.state === 'running') return 'active';
+    if (['not running', 'waiting', 'exited', 'stopped'].includes(status.state)) return 'inactive';
+  } else if (status.LoadState === 'loaded') {
+    const state = status.ActiveState;
+    if (state === 'active' || state === 'reloading' || state === 'refreshing') return 'active';
+    if (state === 'inactive' || state === 'failed') return 'inactive';
+  }
+  return 'unavailable';
+}
+
 const serviceStatusTool = defineTool({
   name: 'service_status',
   description: 'Look up one service on the Pipal host. Supply a launchd label on macOS or a systemd service name on Linux. Scope defaults to system. User scope selects the current macOS GUI domain or Linux user manager.',
   replay: 'safe',
   parameters: obj({
-    name: str({ pattern: serviceName.source, maxLength: 255 }),
+    name: str({ pattern: serviceNamePattern.source, maxLength: 255 }),
     scope: opt(oneOf(['system', 'user']))
   }),
   async execute({ name, scope = 'system' }, _api, context) {
-    const os = platform();
-    let status: Record<string, string | number>;
-    if (os === 'darwin') {
-      const domain = scope === 'system' ? 'system' : `gui/${process.getuid!()}`;
-      const raw = await runDiagnosticCommand('/bin/launchctl', ['print', `${domain}/${name}`], context.abortSignal);
-      // print can contain environment variables and arguments. Only expose known top-level status fields.
-      const state = /^\tstate = ([a-z ]+)$/m.exec(raw)?.[1] ?? '';
-      const pid = /^\tpid = (\d+)$/m.exec(raw)?.[1];
-      status = { manager: 'launchd', domain, name, state: launchStates.has(state) ? state : 'unknown' };
-      if (pid) status.pid = Number(pid);
-    } else if (os === 'linux') {
-      const unit = name.endsWith('.service') ? name : name + '.service';
-      const raw = await runDiagnosticCommand('/usr/bin/systemctl', [
-        '--' + scope, '--no-pager', 'show', '--property=LoadState,ActiveState,SubState,MainPID', '--', unit
-      ], context.abortSignal);
-      status = { manager: 'systemd', scope, name: unit };
-      for (const line of raw.split('\n')) {
-        const state = /^(LoadState|ActiveState|SubState)=([a-z][a-z-]{0,63})$/.exec(line);
-        if (state) status[state[1]] = state[2];
-        const pid = /^MainPID=(\d+)$/.exec(line);
-        if (pid) status.MainPID = Number(pid[1]);
-      }
-      if (!status.LoadState) throw new Error('The systemd manager returned no service load state.');
-    } else {
-      throw new Error('Service lookup requires launchd on macOS or systemd on Linux.');
-    }
-    return { output: [{ type: 'text', text: JSON.stringify(status) }] };
+    return { output: [{ type: 'text', text: JSON.stringify(await readServiceStatus(name, scope, context.abortSignal)) }] };
   }
 });
 
@@ -182,7 +202,7 @@ export const systemDiagnosticsExtension = defineExtension({
       name: 'service_logs',
       description: 'Read recent host logs for a systemd service on Linux or an executable name in the macOS unified log. User scope applies to Linux.',
       parameters: obj({
-        name: str({ pattern: serviceName.source, maxLength: 255 }),
+        name: str({ pattern: serviceNamePattern.source, maxLength: 255 }),
         scope: opt(oneOf(['system', 'user'])),
         lines: opt(int({ minimum: 1, maximum: 100 }))
       }), replay: 'safe',

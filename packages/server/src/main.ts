@@ -20,7 +20,7 @@ import { publicWebExtension } from './public-web.ts';
 import { loadExtensionModules, type ExtensionFetch } from './extensions.ts';
 import { loadWorkspaceLocations } from './workspace-locations.ts';
 import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
-import { systemDiagnosticsExtension } from './system-diagnostics.ts';
+import { checkRoutineService, supportsServiceChecks, systemDiagnosticsExtension } from './system-diagnostics.ts';
 import { telegramDirectMessages, telegramRoutineNotifier } from './telegram.ts';
 
 async function start() {
@@ -51,13 +51,15 @@ async function start() {
   let app: ReturnType<typeof createApp> | undefined;
   let passkeys: PasskeyStore | undefined;
   let dmPolling: Promise<void> | undefined;
+  const diagnosticsEnabled = config.enabledExtensions.includes(systemDiagnosticsExtension.name);
   try {
-    runtime = await createRuntime({ ...config, dataDir: data, routineNotifier, directMessenger: dms?.sender }, async () => {
+    runtime = await createRuntime({ ...config, dataDir: data, routineNotifier, directMessenger: dms?.sender,
+      routineServiceCheck: diagnosticsEnabled && supportsServiceChecks() ? checkRoutineService : undefined }, async () => {
       const agent = await loadAgent(config.agentInstructions);
       const modules = await loadExtensionModules(config.extensionModules, data);
       for (const mod of modules) if (mod.fetch) extensionRoutes.set(mod.name, mod.fetch);
       const extensions = modules.filter(mod => mod.tools?.length || mod.sections?.length).map(({ fetch, ...extension }) => extension);
-      if (config.enabledExtensions.includes(systemDiagnosticsExtension.name)) extensions.push(systemDiagnosticsExtension);
+      if (diagnosticsEnabled) extensions.push(systemDiagnosticsExtension);
       if (config.enabledExtensions.includes(webArtifactsExtension.name)) extensions.push(webArtifactsExtension);
       if (config.enabledExtensions.includes(clockExtension.name)) extensions.push(clockExtension);
       if (config.enabledExtensions.includes(publicWebExtension.name)) extensions.push(publicWebExtension);

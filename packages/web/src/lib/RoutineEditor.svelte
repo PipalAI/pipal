@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
-  import { messageLimit, sameSchedule, type Routine, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
+  import { messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
   import { ApiError, request } from './api';
   import Icon from './Icon.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
@@ -9,8 +9,8 @@
   let nameInput: HTMLInputElement;
   onMount(() => { void tick().then(() => nameInput?.focus()); });
 
-  let { initial, once, draft, busy, dirty = $bindable(false), save, cancel, unauthorized }: {
-    initial?: Routine; once: boolean; draft: string; busy: boolean; dirty?: boolean; save: (input: RoutineInput) => Promise<void>;
+  let { initial, once, draft, serviceChecks, busy, dirty = $bindable(false), save, cancel, unauthorized }: {
+    initial?: Routine; once: boolean; draft: string; serviceChecks: boolean; busy: boolean; dirty?: boolean; save: (input: RoutineInput) => Promise<void>;
     cancel: () => void; unauthorized: (error: ApiError) => void;
   } = $props();
   const original = untrack(() => initial);
@@ -26,6 +26,11 @@
   let expression = $state(original?.schedule.kind === 'cron' ? original.schedule.expression : '0 9 * * 1-5');
   let time = $state(preset.time);
   let day = $state(preset.frequency === 'weekly' ? preset.day : '1');
+  let trigger = $state(original?.condition ? 'service' : 'schedule');
+  let service = $state(original?.condition?.name ?? '');
+  let scope = $state<'system' | 'user'>(original?.condition?.scope ?? 'system');
+  let condition: RoutineCondition | undefined = $derived(frequency !== 'once' && trigger === 'service'
+    ? { kind: 'service', name: service.trim(), scope } : undefined);
   let schedule: RoutineSchedule = $derived.by(() => {
     const zone = timezone.trim();
     if (frequency === 'once') return { kind: 'once', localTime, timezone: zone };
@@ -39,7 +44,12 @@
   const paused = original?.state === 'paused';
   let preview = $state<{ at: number; zone: string } | null>(null);
   let issue = $state('');
-  $effect(() => { dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || !sameSchedule(startingSchedule, schedule); });
+  let serviceIssue = $derived(condition && !serviceNamePattern.test(condition.name));
+  let canSave = $derived(!!name.trim() && !!prompt.trim() && !!(preview || unchanged) && !serviceIssue);
+  $effect(() => {
+    dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || !sameSchedule(startingSchedule, schedule)
+      || !sameRoutineCondition(original?.condition, condition);
+  });
   $effect(() => {
     const candidate = schedule;
     issue = '';
@@ -70,7 +80,7 @@
   });
 </script>
 
-<form onsubmit={event => { event.preventDefault(); if (!busy && (unchanged || preview)) void save({ name, prompt, schedule }); }}>
+<form onsubmit={event => { event.preventDefault(); if (!busy && canSave) void save({ name, prompt, schedule, ...(condition && { condition }) }); }}>
   <fieldset disabled={busy}>
     <label>Name<input bind:this={nameInput} required maxlength="160" bind:value={name} placeholder="Morning system report"/></label>
     <label>Prompt<textarea rows="3" required maxlength={messageLimit} bind:value={prompt} placeholder="What should Pipal do?"></textarea></label>
@@ -93,15 +103,30 @@
     </div>
     <label>Timezone<input required maxlength="128" list="routine-timezones" bind:value={timezone}/></label>
     <datalist id="routine-timezones">{#each zones as zone}<option value={zone}></option>{/each}</datalist>
+    {#if frequency !== 'once' && (serviceChecks || original?.condition)}
+      <label>Run prompt<span class="select-wrap"><select bind:value={trigger}>
+        <option value="schedule">At each scheduled time</option>
+        <option value="service">When a local service changes state</option>
+      </select><Icon name="chevron"/></span></label>
+      {#if condition}
+        <div class="fields">
+          <label>Service name<input required maxlength="255" bind:value={service} placeholder="caddy"/></label>
+          <label>Service scope<span class="select-wrap"><select bind:value={scope}>
+            <option value="system">System</option><option value="user">User</option>
+          </select><Icon name="chevron"/></span></label>
+        </div>
+        {#if service.trim() && serviceIssue}<p class="error" role="alert">Use a systemd service name or launchd label.</p>{/if}
+      {/if}
+    {/if}
     </div>
     {#if issue}<p class="error" role="alert">{issue}</p>
-    {:else if preview !== null}<div class="preview" role="status"><Icon name="calendar"/><span>{paused ? 'If resumed now' : 'Next run'}</span>
+    {:else if preview !== null}<div class="preview" role="status"><Icon name="calendar"/><span>{paused ? 'If resumed now' : condition ? 'Next check' : 'Next run'}</span>
       <time datetime={new Date(preview.at).toISOString()}>{new Intl.DateTimeFormat(undefined, {
         timeZone:preview.zone, weekday:'short', month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
       }).format(preview.at)}</time></div>
     {:else if !unchanged}<p class="preview" role="status">Checking schedule…</p>{/if}
     <div class="buttons"><button type="button" onclick={cancel}>Cancel</button>
-      <button class="primary" disabled={!name.trim() || !prompt.trim() || (!preview && !unchanged)}>{original ? 'Save changes' : frequency === 'once' ? 'Schedule message' : 'Create routine'}</button>
+      <button class="primary" disabled={!canSave}>{original ? 'Save changes' : frequency === 'once' ? 'Schedule message' : 'Create routine'}</button>
     </div>
   </fieldset>
 </form>

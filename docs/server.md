@@ -226,7 +226,24 @@ Pi Durable wakes a background task when a routine is due. The host checks the wa
 
 The response gives the routine's `revision`, `state`, `nextRunAt` in Unix milliseconds, and `lastRun`. A one-off becomes `finished` when dispatched or when admission fails permanently. Its last run reports `running`, `waiting`, `completed`, `stopped`, or `failed`, with a transcript message ID when available. `waiting` means that the run waits for a workspace approval, in the chat or in a specialist it delegated to. Pipal reads it from the chat's live state each time it lists the routine, so it returns to `running` after the decision. **Stop** reports `stopped`. A run that reaches its time limit reports `failed` with the reason `time limit reached`, as the chat's status does. Otherwise `reason` holds Pi's code for a run that ended without an answer, such as `model_error`, or a sentence for an occurrence that Pipal could not send. Near a half-hour daylight-saving change, such as Lord Howe Island's, the server can fail to calculate an occurrence. That occurrence then fails, and the routine moves on to its next occurrence, or pauses when Pipal cannot calculate that either. The transcript keeps each scheduled prompt's routine name even after a rename or deletion.
 
-`revision` is 1 when the routine is created. It increases when the routine is replaced, paused, or resumed, and when the scheduler finishes it or pauses it after an error, but not when only `nextRunAt` or `lastRun` changes. To replace a routine only if nothing changed it since you read it, send that `revision` with the PUT. If the routine's revision differs, the request gets HTTP 409 with `code: "routine_revision_conflict"` and a human-readable `error` message. A PUT without `revision` replaces the current definition. The bundled editor sends the revision it loaded, and on a revision conflict it keeps your changes and offers to reload the routine.
+`revision` is 1 when the routine is created. It increases when the routine is replaced, paused, or resumed, and when the scheduler finishes it or pauses it after an error. Updates to `nextRunAt`, `lastRun`, and `lastCheck` keep the revision. To replace a routine only if nothing changed it since you read it, send that `revision` with the PUT. If the routine's revision differs, the request gets HTTP 409 with `code: "routine_revision_conflict"` and a human-readable `error` message. A PUT without `revision` replaces the current definition. The bundled editor sends the revision it loaded, and on a revision conflict it keeps your changes and offers to reload the routine.
+
+### Service-change routines
+
+The **When a local service changes state** option uses `pipal.system-diagnostics` on Linux with systemd or macOS with launchd. Choose one service on the Pipal host and the **System** or **User** scope. System is the default. Send a `condition` with `create_routine`, `update_routine`, or the routine API. The existing cron schedule sets how often to check. This example checks every five minutes.
+
+```json
+{
+  "name": "Watch Caddy",
+  "prompt": "Tell me whether Caddy went down or recovered.",
+  "schedule": { "kind": "cron", "expression": "*/5 * * * *", "timezone": "UTC" },
+  "condition": { "kind": "service", "name": "caddy", "scope": "system" }
+}
+```
+
+The service manager reports whether the service is active. The first stable reading establishes a baseline. Unchanged and unavailable readings use no model calls. An unavailable reading leaves the baseline intact. When a check finds a change, Pipal includes the old and new states and the observation time with the prompt in the existing chat. The usual routine limits and approvals apply to that run. A restart preserves the baseline and any observed change waiting for its chat. Only changes observed at a check can trigger a run.
+
+For a conditional routine, `nextRunAt` is the next check. `lastCheck` gives its `checkedAt` timestamp and `status` (`active`, `inactive`, or `unavailable`). `lastRun` describes the last prompt sent or a scheduling failure. Replacing the service name or scope establishes a fresh baseline on the next check. Include the `condition` on a PUT to keep it, or omit it to run the prompt at each scheduled time.
 
 ### Telegram routine notifications
 

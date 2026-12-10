@@ -1117,7 +1117,7 @@
         <Routines id={panel === 'all-routines' ? '' : selected} title={rowsById.get(selected)?.title ?? ''} archived={!!rowsById.get(selected)?.archived}
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
-          once={panel === 'schedule'} draft={draft.text} scheduled={clearScheduledDraft}
+          once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
           unauthorized={report} viewMessage={viewRoutineMessage} close={() => panel = null}/>
       {:catch}
         <p role="alert">Pipal was updated. Reload to continue.</p>

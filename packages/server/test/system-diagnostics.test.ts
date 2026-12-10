@@ -2,7 +2,7 @@ import { compile } from '@earendil-works/pi-schema';
 import { platform } from 'node:os';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { runDiagnosticCommand } from '../src/diagnostics-command.ts';
-import { systemDiagnosticsExtension } from '../src/system-diagnostics.ts';
+import { checkRoutineService, systemDiagnosticsExtension } from '../src/system-diagnostics.ts';
 
 vi.mock('node:os', async importOriginal => ({ ...await importOriginal<typeof import('node:os')>(), platform: vi.fn() }));
 vi.mock('../src/diagnostics-command.ts', () => ({ runDiagnosticCommand: vi.fn() }));
@@ -93,6 +93,24 @@ it('requests only four systemd properties for one exact unit in the selected man
     manager: 'systemd', scope: 'user', name: 'worker@instance.service', SubState: 'running',
     MainPID: 123, LoadState: 'loaded', ActiveState: 'active'
   });
+});
+
+it('reports stable service states and distinguishes missing or transitional units from outages', async () => {
+  const condition = { kind: 'service', name: 'worker', scope: 'user' } as const;
+  for (const [os, results] of [
+    ['linux', [
+      ['LoadState=loaded\nActiveState=active', 'active'], ['LoadState=loaded\nActiveState=reloading', 'active'],
+      ['LoadState=loaded\nActiveState=inactive', 'inactive'], ['LoadState=loaded\nActiveState=failed', 'inactive'],
+      ['LoadState=loaded\nActiveState=activating', 'unavailable'], ['LoadState=not-found\nActiveState=inactive', 'unavailable']
+    ]],
+    ['darwin', [['\tstate = running', 'active'], ['\tstate = waiting', 'inactive'], ['\tstate = spawned', 'unavailable']]]
+  ] as const) {
+    vi.mocked(platform).mockReturnValue(os);
+    for (const [raw, status] of results) {
+      vi.mocked(runDiagnosticCommand).mockResolvedValueOnce(raw);
+      expect(await checkRoutineService(condition, signal)).toBe(status);
+    }
+  }
 });
 
 it.each(['', '--all', '*', 'system/foo', 'x\njournal', 'x;whoami', 'x'.repeat(256)])(

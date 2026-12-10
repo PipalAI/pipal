@@ -7,8 +7,8 @@
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, once, draft, close, viewMessage, manageChat, openChat, scheduled, unauthorized }: {
-    id: string; title: string; archived: boolean; once: boolean; draft: string; close: () => void;
+  let { id, title, archived, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled, unauthorized }: {
+    id: string; title: string; archived: boolean; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
     manageChat: (group: RoutineGroup) => void; viewMessage: (id: string) => void;
     /** Shows the chat where a routine's run waits for a workspace decision. */
     openChat: (group: RoutineGroup) => void;
@@ -166,7 +166,7 @@
   {#if editor !== 'list'}
     <!-- A reloaded routine starts a new editor, which compares its input with the routine as it is now. -->
     {#key initial}
-      <RoutineEditor {initial} once={oneOff} draft={oneOff ? draft : ''} {busy} bind:dirty {unauthorized} {save} cancel={cancelEdit}/>
+      <RoutineEditor {initial} once={oneOff} draft={oneOff ? draft : ''} {serviceChecks} {busy} bind:dirty {unauthorized} {save} cancel={cancelEdit}/>
     {/key}
   {:else}
     {#if !groups && !stale}<p role="status">Loading routines…</p>
@@ -187,9 +187,16 @@
                   {#if item.state !== 'active'}<span class="state">{item.state === 'paused' ? 'Paused' : 'Finished'}</span>{/if}
                 </div>
                 <p class="schedule">{describeSchedule(item.schedule)}</p>
+                {#if item.condition}
+                  <p class="status">Watching {item.condition.name} · {item.condition.scope === 'user' ? 'User service' : 'System service'}</p>
+                  {#if item.lastCheck}
+                    <p class="status">Last check · {formatRoutineTime(item.lastCheck.checkedAt, item.schedule.timezone)} ·
+                      {item.lastCheck.status === 'active' ? 'Active' : item.lastCheck.status === 'inactive' ? 'Inactive' : 'Status unavailable'}</p>
+                  {/if}
+                {/if}
                 {#if item.nextRunAt !== null}
                   {@const due = item.nextRunAt <= Date.now()}
-                  <p class="status">{due ? 'Due' : 'Next run'} · {formatRoutineTime(item.nextRunAt, item.schedule.timezone)}{due ? ' · waiting to start' : ''}</p>
+                  <p class="status">{item.condition ? (due ? 'Check due' : 'Next check') : (due ? 'Due' : 'Next run')} · {formatRoutineTime(item.nextRunAt, item.schedule.timezone)}{due ? ' · waiting to start' : ''}</p>
                 {/if}
                 <!-- A waiting run's workspace request shows in its chat, on the request's tool or a delegated task. -->
                 {#if item.lastRun}

@@ -613,6 +613,7 @@ it('rejects malformed, unknown and conflicting routine requests with their docum
     ['POST', routes, { ...definition, prompt: 'a'.repeat(32_769) }, 400],
     ['POST', routes, { ...definition, schedule: { expression: '0 9 * * *', timezone: 'UTC' } }, 400],
     ['POST', routes, { ...definition, schedule: { ...schedule, kind: 'weekly' } }, 400],
+    ['POST', routes, { ...definition, condition: { kind: 'service', name: 'caddy' } }, 400],
     ['PUT', route, { ...definition, id: created.id }, 400],
     ['PATCH', route, { paused: 'yes' }, 400],
     ['POST', '/routines/preview', { ...schedule, expression: '0 9 * *' }, 400],
@@ -627,6 +628,38 @@ it('rejects malformed, unknown and conflicting routine requests with their docum
   expect(await (await request('POST', '/routines/preview', { ...schedule, timezone: ' Asia/Kolkata ' })).json())
     .toEqual({ nextRunAt: expect.any(Number) });
   expect(await (await request('GET', routes)).json()).toMatchObject([{ id: created.id, name: 'Report', state: 'active' }]);
+});
+
+it('validates, saves and replaces recurring service conditions through the routine API', async () => {
+  await runtime.close();
+  runtime = await createRuntime({ dataDir: dir, routineServiceCheck: async () => 'active' });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = '';
+  const login = await request('POST', '/session', { token });
+  cookie = login.headers.get('set-cookie')!.split(';')[0];
+  expect(await (await request('GET', '/agent')).json()).toMatchObject({ routineServiceChecks: true });
+
+  const { id } = await runtime.create();
+  const route = '/conversations/' + id + '/routines';
+  const schedule = { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' };
+  const condition = { kind: 'service', name: 'caddy' };
+  const definition = { name: 'Watch Caddy', prompt: 'Report the change.', schedule, condition };
+  for (const invalid of [{ ...condition, name: '*' }, { ...condition, scope: 'remote' }, { ...condition, command: 'anything' }]) {
+    expect((await request('POST', route, { ...definition, condition: invalid })).status).toBe(400);
+  }
+  expect((await request('POST', route, { ...definition,
+    schedule: { kind: 'once', localTime: '2099-06-04T07:00', timezone: 'UTC' } })).status).toBe(400);
+
+  const key = crypto.randomUUID();
+  const created = await request('POST', route, { ...definition, id: key });
+  expect(created.status).toBe(201);
+  const routine = await created.json();
+  expect(routine).toMatchObject({ id: key, condition: { ...condition, scope: 'system' }, lastRun: null });
+  expect(await (await request('POST', route, { ...definition, id: key })).json()).toEqual(routine);
+  expect((await request('POST', route, { ...definition, id: key, condition: { ...condition, name: 'other' } })).status).toBe(409);
+  const edited = await request('PUT', route + '/' + key, { name: definition.name, prompt: definition.prompt, schedule, revision: 1 });
+  expect(edited.status).toBe(200);
+  expect(await edited.json()).not.toHaveProperty('condition');
 });
 
 it('replaces a routine only from the revision its editor loaded', async () => {

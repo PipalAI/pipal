@@ -1946,6 +1946,36 @@ test.describe('conversation settings', () => {
   });
 });
 
+test('configures a recurring local service check in a chat', async ({ page, harness, isMobile }) => {
+  test.skip(!['linux', 'darwin'].includes(process.platform), 'Local service checks require systemd or launchd');
+  const [chat] = await seedChats(page.request, harness, ['Service watch']);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
+  await openChatOptions(page.getByRole('button', { name: 'Options for Service watch' }));
+  await page.getByRole('button', { name: 'Routines', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'New routine' }).click();
+  await dialog.getByLabel('Name', { exact: true }).fill('Watch the web server');
+  await dialog.getByLabel('Prompt', { exact: true }).fill('Report the state change.');
+  await dialog.getByLabel('Run prompt').selectOption('service');
+  const create = dialog.getByRole('button', { name: 'Create routine' });
+  await expect(create).toBeDisabled();
+  await dialog.getByLabel('Service name').fill('caddy');
+  await dialog.getByLabel('Service scope').selectOption('user');
+  await expect(dialog.getByRole('status')).toContainText('Next check');
+  await create.click();
+  await expect(dialog.getByText('Watching caddy · User service')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(dialog.getByLabel('Run prompt')).toHaveValue('service');
+  await expect(dialog.getByLabel('Service name')).toHaveValue('caddy');
+  await expect(dialog.getByLabel('Service scope')).toHaveValue('user');
+  await dialog.getByLabel('Run prompt').selectOption('schedule');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect(dialog.getByText('Next run', { exact: false })).toBeVisible();
+  const [routine] = await (await page.request.get(harness.url + '/api/v1/conversations/' + chat.id + '/routines')).json();
+  expect(routine.condition).toBeUndefined();
+});
+
 test('creates and manages routines in a chat and delivers a one-off while the workspace is closed', async ({ page, harness, isMobile }) => {
   const [chat] = await seedChats(page.request, harness, ['Routine test']);
   const chatUrl = harness.url + '/chats/' + chat.id;

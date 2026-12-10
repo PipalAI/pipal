@@ -41,7 +41,10 @@ export type TextFile = { name: string; text: string };
 export type RoutineSchedule =
   | { kind: 'once'; localTime: string; timezone: string }
   | { kind: 'cron'; expression: string; timezone: string };
-export type RoutineInput = { name: string; prompt: string; schedule: RoutineSchedule };
+export const serviceNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,254}$/;
+export type RoutineCondition = { kind: 'service'; name: string; scope?: 'system' | 'user' };
+export type RoutineCheck = { checkedAt: number; status: 'active' | 'inactive' | 'unavailable' };
+export type RoutineInput = { name: string; prompt: string; schedule: RoutineSchedule; condition?: RoutineCondition };
 export type RoutineRun = {
   scheduledAt: number;
   /** 'waiting' while the run waits for a workspace decision. A run that reached its time limit is 'failed'. */
@@ -55,7 +58,9 @@ export type Routine = RoutineInput & {
   /** Increases with every change. Send it back when replacing the routine so a concurrent edit is refused. */
   revision: number;
   state: 'active' | 'paused' | 'finished';
+  /** For a conditional routine this is the next check. */
   nextRunAt: number | null;
+  lastCheck?: RoutineCheck;
   lastRun: RoutineRun | null;
 };
 export type RoutineGroup = {
@@ -65,6 +70,10 @@ export type RoutineGroup = {
 export function sameSchedule(a: RoutineSchedule, b: RoutineSchedule) {
   return a.timezone === b.timezone && (a.kind === 'once'
     ? b.kind === 'once' && a.localTime === b.localTime : b.kind === 'cron' && a.expression === b.expression);
+}
+
+export function sameRoutineCondition(a?: RoutineCondition, b?: RoutineCondition) {
+  return a?.kind === b?.kind && a?.name === b?.name && (a?.scope ?? 'system') === (b?.scope ?? 'system');
 }
 
 export function formatMessageText(text: string, textFiles: readonly TextFile[] = []) {
@@ -87,6 +96,7 @@ export interface ModelInfo {
 export interface AgentInfo {
   model: string;
   thinkingLevel?: ThinkingLevel;
+  routineServiceChecks?: true;
   workspace?: true;
   locations?: WorkspaceLocationInfo[];
   defaultLocation?: WorkspaceLocation | null;

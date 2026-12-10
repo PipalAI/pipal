@@ -6,7 +6,15 @@
 
 - [ ] **Share workspace behavior tests across backends.** Reuse the existing local, SSH, and Docker fixtures to check project binding, cancellation, and exit status consistently. Extend the job checks to SSH when it supports background commands. [Do Computer sandbox tests](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/sandbox/src/testing.ts#L100)
 
-- [ ] **Check routine conditions before calling a model.** Start with a built-in service health check that saves its last observed status and runs the routine's prompt when that status changes. Keep results in the routine's existing chat. [Do Computer schedule checks](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/agent/src/schedules.ts#L185)
+- [x] **Check routine conditions before calling a model.** A recurring routine can watch one local service, keep its last stable state across restarts, and run its prompt in the existing chat when that state changes. The first check establishes the baseline. [Pipal service-change routines](docs/server.md#service-change-routines) · [Do Computer schedule checks](https://github.com/SawyerHood/do-computer/blob/862e73a4dc6c4e913588ec95dd1c33bae24b2377/packages/agent/src/schedules.ts#L185)
+
+## ideas from mote
+
+- [ ] **Load MCP tool schemas on demand.** Try deferring one large connector's tools behind Pi Durable's `tool-search` extension. Keep the existing MCP validation and execution path. [Mote connector design](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/README.md#connectors)
+
+- [ ] **Search editable Markdown playbooks across chats.** Add an opt-in, read-only search tool for a folder of operator-written runbooks. Return a few relevant snippets with file and line references so a fresh chat can find a procedure without loading every runbook into context. [Mote recall](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/mote/recall.py#L30)
+
+- [ ] **Measure whole tasks before trimming prompts.** Compare the current MCP setup with deferred tools on the same representative tasks. Record completion, billed input, model calls, and elapsed time using Pipal's existing session accounting where possible. [Mote prompt experiment](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/mote/home.py#L185)
 
 ## Waiting on upstream
 

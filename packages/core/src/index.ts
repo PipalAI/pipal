@@ -18,7 +18,7 @@ import { readSearchMetadata } from './search-metadata.ts';
 import { createTurnContext } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
-  AttachmentInfo, ChatMessage, RoutineInput, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, AgentConfig, TextFile, ThinkingLevel,
+  AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, AgentConfig, TextFile, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
 import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
@@ -34,7 +34,7 @@ import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
-import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines } from './routines.ts';
+import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { wallClockTimer } from './routine-schedule.ts';
@@ -79,6 +79,7 @@ export interface RuntimeOptions extends ModelRegistryOptions {
   delegationEnabled?: boolean;
   routinesEnabled?: boolean;
   routineNotifier?: RoutineNotifier;
+  routineServiceCheck?: RoutineServiceCheck;
   directMessenger?: DirectMessenger;
   workspaceApproval?: WorkspaceBinding & {
     extensions: readonly string[];
@@ -250,7 +251,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   });
   registry.install(workers.extension);
   const routines = createRoutines({
-    enabled: routinesEnabled, notifier: options.routineNotifier,
+    enabled: routinesEnabled, notifier: options.routineNotifier, checkService: options.routineServiceCheck,
     conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
   });
   registry.install(routines.extension);
@@ -349,6 +350,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (!isChild && routinesEnabled) {
       selected.push(routines.extension);
       instructions += '\n\nUse the routine tools to schedule prompts in this chat when the user asks for recurring or future work. Routines run on the Pipal server even while the browser is closed, using this chat’s current model, tools and approval settings. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
+      if (options.routineServiceCheck) instructions += '\nFor requests to monitor a service on the Pipal host, use a recurring cron routine with a service condition. Confirm the service, check interval, and next check. Pipal runs the prompt only when it observes a change from the last known state.';
     }
     if (!isChild && delegationEnabled) {
       selected.push(workers.extension);
@@ -888,7 +890,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function prepareRoutineAdmission(conv: Conversation) {
     if (closed) return null;
     const { submissions } = await harness.inspect(context);
-    return async (tx: Tx, item: RoutineInput & { id: string }, scheduledAt: number) => {
+    return async (tx: Tx, item: { id: string; name: string; prompt: string }, scheduledAt: number) => {
       const { place } = await admission(tx, conv, submissions);
       return place({ type: 'input', content: item.prompt, whenBusy: 'reject',
         requestId: `routine:${item.id}:${scheduledAt}`,
@@ -1102,6 +1104,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return { id, ...projectOptions(item), ...(!item && { unavailable: true as const }) };
       });
       return { model: agent.model ?? providers.defaultModel(), thinkingLevel: agent.thinkingLevel,
+        ...(options.routineServiceCheck && { routineServiceChecks: true as const }),
         ...(workspaceAvailable() && {
           ...(choices && prefs && { locations: choices, defaultLocation: prefs.defaultLocation,
             ...(prefs.defaultYolo && { defaultYolo: true as const }) }),
