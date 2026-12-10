@@ -47,6 +47,7 @@ export type RoutineRun = {
   /** 'waiting' while the run waits for a workspace decision. A run that reached its time limit is 'failed'. */
   status: 'running' | 'waiting' | 'completed' | 'stopped' | 'failed';
   reason?: string;
+  failureReason?: ModelFailureReason;
   messageId?: string;
 };
 export type Routine = RoutineInput & {
@@ -187,6 +188,10 @@ export const modelFailureReasons = {
   rate_limit: 'The provider received too many requests.',
   quota: 'The provider’s usage limit was reached.',
   authentication: 'The provider rejected the credentials.',
+  chatgpt_reconnect: 'Reconnect ChatGPT in Settings to restore access.',
+  chatgpt_refresh: 'The ChatGPT connection could not be refreshed. Try again, or reconnect ChatGPT in Settings.',
+  conversation_state: 'The provider rejected saved reasoning data in this chat.',
+  request_rejected: 'The provider rejected this request.',
   unavailable: 'The provider is unavailable.',
   context_limit: 'The conversation is too long for this model.',
   interrupted: 'The request was interrupted.',

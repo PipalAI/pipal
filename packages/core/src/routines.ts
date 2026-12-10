@@ -7,6 +7,7 @@ import {
 import { bool, int, lit, obj, str, union } from '@earendil-works/pi-schema';
 import { messageLimit, sameSchedule, timeLimitError, type Routine, type RoutineGroup, type RoutineInput, type RoutineRun } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
+import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
 import { Chat, topLevelConversations } from './view.ts';
@@ -91,7 +92,11 @@ async function present(tx: Tx, item: StoredRoutine, waiting: ReadonlySet<Submiss
       : receipt?.status === 'unanswered' ? reason === 'aborted' ? 'stopped' : 'failed'
       : !receipt ? 'failed' : waiting.has(receipt.id) ? 'waiting' : 'running';
     const entry = receipt?.answer ?? receipt?.entry;
-    lastRun = { scheduledAt: last.scheduledAt, status, ...(reason && { reason }), ...(entry && { messageId: entry + '.0' }) };
+    const failure = receipt?.status === 'unanswered' && receipt.reason === 'model_error' && modelFailure(receipt.detail).reason;
+    lastRun = {
+      scheduledAt: last.scheduledAt, status, ...(reason && { reason }), ...(entry && { messageId: entry + '.0' }),
+      ...(failure && { failureReason: failure })
+    };
   }
   return { ...item, revision: item.revision ?? 1, schedule: { ...item.schedule }, lastRun };
 }

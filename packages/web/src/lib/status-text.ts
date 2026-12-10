@@ -26,7 +26,8 @@ export function describeRunError(error: string, reason?: ModelFailureReason) {
 }
 
 /** A routine's last run as its list shows it. A run that waits for a workspace decision asks for one. */
-export function describeRoutineRun(run: Pick<RoutineRun, 'status' | 'reason'>) {
+export function describeRoutineRun(run: Pick<RoutineRun, 'status' | 'reason' | 'failureReason'>) {
   if (run.status === 'waiting') return 'Waiting for approval';
+  if (run.failureReason) return 'failed · ' + modelFailureReasons[run.failureReason];
   return run.reason ? run.status + ' · ' + run.reason.replaceAll('_', ' ') : run.status;
 }
