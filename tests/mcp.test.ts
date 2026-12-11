@@ -2,7 +2,7 @@ import { mkdtempDisposable, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { createRuntime } from '@pipal/core';
 import { loadAgent } from '@pipal/core/agent';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -68,7 +68,9 @@ it.each([
     const runtime = await createRuntime({
       ...config,
       mockResponse: ctx => {
-        const offered = getCurrentTools(ctx.messages).filter(tool => tool.name.startsWith('mcp__'));
+        const tools = getCurrentTools(ctx.messages);
+        expect(tools.some(tool => tool.name === 'tool_search')).toBe(false);
+        const offered = tools.filter(tool => tool.name.startsWith('mcp__'));
         expect(offered.map(tool => tool.name)).toEqual([modelTool]);
         expect(offered[0].description).toBe('Look up a documentation page.');
         const results = ctx.messages.filter(message => message.role === 'toolResult');
@@ -121,6 +123,48 @@ it.each([
     await server.close();
   }
 }, 15_000);
+
+it('discovers a large catalog once per chat and honors explicit direct exposure', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));
+  const server = await serveMcp({ description: 'Look up a documentation page.\n' + '界'.repeat(8300) });
+  try {
+    const url = server.url + '/mcp';
+    const config = await loadConfig(await writeMcpConfig(root.path, {
+      docs: { url }, wiki: { url }, pinned: { url, exposure: 'direct' }
+    }, ['mcp.docs', 'mcp.wiki', 'mcp.pinned']));
+    const extensions = await loadMcpExtensions(config.mcpServers);
+    const customSearch = { name: 'custom', tools: [{ ...extensions[0].tools![0], name: 'tool_search' }] };
+    const [direct, helper] = await loadMcpExtensions([config.mcpServers[0]], [customSearch]);
+    expect(direct.tools?.[0].deferred).toBeUndefined();
+    expect(helper).toBeUndefined();
+    const pinned = extensions.find(ext => ext.name === 'mcp.pinned')!.tools![0].name;
+    const runtime = await createRuntime({ ...config, extensions, mockResponse: ctx => {
+      const names = getCurrentTools(ctx.messages).map(tool => tool.name);
+      expect(names).toContain(pinned);
+      expect(names.filter(name => name === 'tool_search')).toHaveLength(1);
+      expect(getCurrentSystemPrompt(ctx.messages)).toContain('Connected MCP servers: mcp.docs, mcp.wiki.');
+      const last = ctx.messages.at(-1);
+      if (last?.role === 'toolResult' && last.toolName === modelTool) return fauxAssistantMessage('Finished.');
+      return fauxAssistantMessage(names.includes(modelTool) ? fauxToolCall(modelTool, { topic: 'guide' })
+        : fauxToolCall('tool_search', { query: 'documentation page' }), { stopReason: 'toolUse' });
+    } });
+    try {
+      const { id } = await runtime.create({});
+      for (const prompt of ['Look up the guide.', 'Look it up again.']) {
+        await runtime.submit(id, prompt, prompt);
+        for await (const view of runtime.watch(id, AbortSignal.timeout(5000))) {
+          if (view.status === 'running') continue;
+          expect(view.status, view.error).toBe('idle');
+          expect(view.messages.at(-1)?.text).toBe('Finished.');
+          break;
+        }
+      }
+      const results = (await runtime.get(id)).messages.filter(msg => msg.role === 'tool');
+      expect(results.map(msg => msg.name)).toEqual(['tool_search', modelTool, modelTool]);
+      expect(results.slice(1).map(msg => msg.text)).toEqual(['Documentation: guide', 'Documentation: guide']);
+    } finally { await runtime.close(); }
+  } finally { await server.close(); }
+});
 
 it.each([['legacy', undefined], ['stateless', 'explicit-only']] as const)('cancels an in-flight %s MCP tool call', async (_label, stateless) => {
   await using root = await mkdtempDisposable(join(tmpdir(), 'pipal-mcp-'));

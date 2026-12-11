@@ -83,7 +83,7 @@ async function start() {
           throw new Error('Non-MCP extensions cannot use the reserved mcp__ tool prefix when MCP is enabled.');
         }
         const { loadMcpExtensions } = await import('./mcp.ts');
-        extensions.push(...await loadMcpExtensions(mcpServers));
+        extensions.push(...await loadMcpExtensions(mcpServers, extensions));
       }
       return { agent, extensions, workspaceApproval: project.workspaceApproval };
     });

@@ -3,6 +3,7 @@ import { validateMcpServerConfig, type McpHttpServerConfig } from '@earendil-wor
 
 export type McpServer = Pick<McpHttpServerConfig, 'url' | 'headers' | 'timeout' | 'protocol'> & {
   name: string;
+  exposure?: 'direct';
 };
 
 const fields = new Set(['url', 'type', 'headers', 'timeout', 'protocol', 'enabled', 'description', 'exposure']);
@@ -37,7 +38,7 @@ export async function loadMcpConfig(path: string, names: readonly string[]): Pro
     if (entry.enabled === false) return [];
     if ('exposure' in json || 'toolExposure' in json
         || (entry.exposure !== undefined && entry.exposure !== 'direct') || 'toolExposure' in entry) {
-      throw invalid('Pipal supports direct exposure for the whole server. Remove unsupported exposure or toolExposure settings.');
+      throw invalid('Omit exposure for automatic tool loading or set it to "direct" on the server entry.');
     }
     if ('oauth' in entry || 'command' in entry || (entry.type !== undefined && entry.type !== 'http' && entry.type !== 'streamable-http')) {
       throw invalid('Use a Streamable HTTP URL with optional static headers.');
@@ -69,7 +70,7 @@ export async function loadMcpConfig(path: string, names: readonly string[]): Pro
       return [key, expanded] as const;
     });
     return [{
-      name, url, ...(headers && { headers: Object.fromEntries(expandedHeaders) }),
+      name, url, ...(entry.exposure && { exposure: entry.exposure }), ...(headers && { headers: Object.fromEntries(expandedHeaders) }),
       ...(timeout !== undefined && { timeout }), ...(protocol !== undefined && { protocol })
     }];
   });

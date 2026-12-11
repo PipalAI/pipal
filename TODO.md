@@ -10,11 +10,11 @@
 
 ## ideas from mote
 
-- [ ] **Load MCP tool schemas on demand.** Try deferring one large connector's tools behind Pi Durable's `tool-search` extension. Keep the existing MCP validation and execution path. [Mote connector design](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/README.md#connectors)
+- [x] **Load MCP tool schemas on demand.** Large catalogs use Pi Durable’s `tool-search` extension by default. Set `"exposure": "direct"` on a connector to offer its tools immediately. [MCP configuration](docs/server.md#mcp-tools) · [Mote connector design](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/README.md#connectors)
 
 - [ ] **Search editable Markdown playbooks across chats.** Add an opt-in, read-only search tool for a folder of operator-written runbooks. Return a few relevant snippets with file and line references so a fresh chat can find a procedure without loading every runbook into context. [Mote recall](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/mote/recall.py#L30)
 
-- [ ] **Measure whole tasks before trimming prompts.** Compare the current MCP setup with deferred tools on the same representative tasks. Record completion, billed input, model calls, and elapsed time using Pipal's existing session accounting where possible. [Mote prompt experiment](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/mote/home.py#L185)
+- [x] **Measure whole tasks before trimming prompts.** Across three tasks on GPT-6.2-Sol, hinted discovery used 41% more input with a 2.2 kB GitHub catalog and 64% less with a 32.1 kB catalog. Both modes answered correctly in both passes. These results informed the 24 KiB cutoff. [Mote prompt experiment](https://github.com/slavingia/mote/blob/eb8f5b2399134e1bdfd3b8a02b5799c88bb6a76f/mote/home.py#L185)
 
 ## Waiting on upstream
 

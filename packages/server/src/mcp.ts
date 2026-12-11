@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
+import { section, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
+import { createToolSearchExtension, TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
 import {
   createMcpToolName, isJsonRpcNotification, limitMcpContent, McpAbortError, McpClient, McpError, McpHttpError, McpTimeoutError,
   normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION, StreamableHttpTransport, toMcpModelContent,
@@ -12,6 +13,7 @@ import type { McpServer } from './mcp-config.ts';
 const discoveryTimeout = 5_000;
 const defaultTimeout = 30_000;
 const maxTools = 128;
+const deferredCatalogBytes = 24 * 1024;
 const maxMessageBytes = 2 * 1024 * 1024;
 const objectSchema = compile(obj({}, { open: true }));
 
@@ -81,7 +83,7 @@ async function listCatalog(client: McpClient, signal: AbortSignal) {
   return catalog;
 }
 
-async function discover(server: McpServer): Promise<Extension> {
+async function discover(server: McpServer, allowSearch: boolean): Promise<Extension> {
   const name = mcpExtensionPrefix + server.name;
   const timeout = server.timeout === undefined ? defaultTimeout : Math.ceil(server.timeout * 1000);
   try {
@@ -120,6 +122,12 @@ async function discover(server: McpServer): Promise<Extension> {
           }
         };
       });
+      if (allowSearch && server.exposure !== 'direct') {
+        const definitions = tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
+        if (Buffer.byteLength(JSON.stringify(definitions)) >= deferredCatalogBytes) {
+          return { name, tools: tools.map(tool => ({ ...tool, deferred: true })) };
+        }
+      }
       return { name, tools };
     });
     console.info(`MCP ${name}: discovered ${extension.tools?.length ?? 0} tools.`);
@@ -130,14 +138,20 @@ async function discover(server: McpServer): Promise<Extension> {
   }
 }
 
-export async function loadMcpExtensions(servers: readonly McpServer[]): Promise<Extension[]> {
-  const extensions = await Promise.all(servers.map(discover));
+export async function loadMcpExtensions(servers: readonly McpServer[], installed: readonly Extension[] = []): Promise<Extension[]> {
+  const allowSearch = !installed.some(ext => ext.name === 'tool-search' || ext.tools?.some(tool => tool.name === TOOL_SEARCH_TOOL_NAME));
+  const extensions = await Promise.all(servers.map(server => discover(server, allowSearch)));
   const names = new Set<string>();
   for (const extension of extensions) {
     for (const tool of extension.tools ?? []) {
       if (names.has(tool.name)) throw new Error(`MCP provider tool name collision in ${extension.name}.`);
       names.add(tool.name);
     }
+  }
+  const deferred = extensions.filter(ext => ext.tools?.some(tool => tool.deferred)).map(ext => ext.name);
+  if (deferred.length) {
+    extensions.push({ ...createToolSearchExtension(), sections: [section('mcp_discovery',
+      () => `Connected MCP servers: ${deferred.join(', ')}. Use tool_search to find their tools when needed.`, { tag: false })] });
   }
   return extensions;
 }
