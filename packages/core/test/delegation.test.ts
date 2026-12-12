@@ -1,38 +1,27 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
-import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
+import type { PipalRuntime, RuntimeOptions } from '../src/index.ts';
 import { withoutRequestTime } from '../src/request-time.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
+import { onceIn, runtimeFixture } from './runtime-fixture.ts';
 
-const roots: string[] = [];
-const runtimes: PipalRuntime[] = [];
-async function open(options: Partial<RuntimeOptions> = {}) {
-  const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), 'pipal-delegation-'));
-  if (!roots.includes(dataDir)) roots.push(dataDir);
-  const runtime = await createRuntime({ dataDir, maxConcurrentRuns: 2, ...options });
-  runtimes.push(runtime);
-  return runtime;
-}
-afterEach(async () => {
-  for (const runtime of runtimes.splice(0)) await runtime.close();
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-});
+const { open, roots } = runtimeFixture({ maxConcurrentRuns: 2 });
 const tool = (name: string, args: Record<string, string | number>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 const done = (text = 'Done.') => fauxAssistantMessage(text);
 const text = (ctx: Parameters<NonNullable<RuntimeOptions['mockResponse']>>[0]) => {
   const user = ctx.messages.findLast(m => m.role === 'user');
   return user ? contentText(withoutRequestTime(user)) : '';
 };
-async function finished(runtime: PipalRuntime, id: string) {
-  await vi.waitFor(async () => expect((await runtime.get(id)).status).not.toBe('running'));
-  return runtime.get(id);
+function finished(runtime: PipalRuntime, id: string) {
+  return vi.waitFor(async () => {
+    const state = await runtime.get(id);
+    expect(state.status).not.toBe('running');
+    return state;
+  });
 }
 function blocker() {
   const active = new Set<string>();
@@ -63,7 +52,6 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
       if (results.length < 2) return tool('delegate', { task: results.length ? 'B' : 'A' });
       return done('Parent continued while both children worked.');
     }
-    if (input === 'overflow') return results.at(-1)?.toolName === 'delegate' ? done(contentText(results.at(-1)!.content)) : tool('delegate', { task: 'C' });
     childTools.push(getCurrentTools(ctx.messages).map(t => t.name));
     return results.length ? done(input + ' answer') : tool('hold', { key: input });
   } });
@@ -74,7 +62,7 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   expect(state.messages.at(-1)?.text).toContain('Parent continued');
   expect(state.delegations).toHaveLength(2);
   expect(state.delegations?.every(task => task.status === 'running')).toBe(true);
-  const [a, b] = state.delegations!;
+  const [a] = state.delegations!;
   expect((await runtime.get(a.conversationId)).thinkingLevel).toBe('off');
   expect(childTools.every(names => !names.includes('delegate') && !names.includes('continue_delegate'))).toBe(true);
   expect(childTools.every(names => !names.some(name => /^(?:create_routine|list_routines|update_routine|pause_routine|delete_routine)$/.test(name)))).toBe(true);
@@ -160,8 +148,7 @@ it('reports a scheduled parent waiting on a child approval, without granting the
     return last?.role === 'toolResult' ? done() : tool('write', {});
   } });
   const parent = await runtime.create();
-  const at = new Date(Date.now() + 1000);
-  await runtime.routines.create(parent.id, { name: 'Test', prompt: 'scheduled', schedule: { kind: 'once', localTime: at.toISOString().slice(0, 19), timezone: 'UTC' } });
+  await runtime.routines.create(parent.id, { name: 'Test', prompt: 'scheduled', schedule: onceIn(250) });
   await vi.waitFor(async () => expect((await runtime.routines.list(parent.id))[0].lastRun?.status).toBe('waiting'), { timeout: 5000 });
   const child = (await runtime.get(parent.id)).delegations![0];
   expect(child.status).toBe('waiting');

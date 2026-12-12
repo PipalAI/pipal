@@ -8,8 +8,8 @@
   import SentMessage from './SentMessage.svelte';
   import WebArtifact from './WebArtifact.svelte';
 
-  let { msg, anchor = false, assistantName = 'Pipal', userName = 'You' }: {
-    msg: ChatMessage; anchor?: boolean; assistantName?: string; userName?: string;
+  let { msg, anchor, assistantName, userName }: {
+    msg: ChatMessage; anchor: boolean; assistantName: string; userName: string;
   } = $props();
 </script>
 

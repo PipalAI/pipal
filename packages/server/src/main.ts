@@ -60,9 +60,9 @@ async function start() {
       for (const mod of modules) if (mod.fetch) extensionRoutes.set(mod.name, mod.fetch);
       const extensions = modules.filter(mod => mod.tools?.length || mod.sections?.length).map(({ fetch, ...extension }) => extension);
       if (diagnosticsEnabled) extensions.push(systemDiagnosticsExtension);
-      if (config.enabledExtensions.includes(webArtifactsExtension.name)) extensions.push(webArtifactsExtension);
-      if (config.enabledExtensions.includes(clockExtension.name)) extensions.push(clockExtension);
-      if (config.enabledExtensions.includes(publicWebExtension.name)) extensions.push(publicWebExtension);
+      for (const extension of [webArtifactsExtension, clockExtension, publicWebExtension]) {
+        if (config.enabledExtensions.includes(extension.name)) extensions.push(extension);
+      }
       if (config.codingRoot && config.enabledExtensions.includes(projectReadExtensionName)) {
         const { createProjectReadExtension } = await import('./coding.ts');
         extensions.push(await createProjectReadExtension(config.codingRoot, data));

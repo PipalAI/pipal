@@ -2,7 +2,7 @@
   import { dockerShellHint, projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
-  import type { ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
+  import type { ConversationPatch, ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
 
   type Choice = { id: string; name: string; disabled?: boolean };
   const approvalOptions = [
@@ -10,10 +10,12 @@
     { id: 'yolo', name: 'YOLO in this chat' }
   ];
   let {
-    agent, models, model, thinkingLevel, disabled, usingChatGPTPlan, location, locations, workspaceUnavailable, onlocation, project, projectLocked, onproject, yolo, onyolo, onmodel, onthinking, onopen
+    agent, models, activeModel, model, thinkingLevel, disabled, usingChatGPTPlan,
+    location, locations, workspaceUnavailable, project, projectLocked, yolo, change, onopen
   }: {
     agent?: AgentInfo;
     models: ModelInfo[];
+    activeModel?: ModelInfo;
     model: string;
     thinkingLevel: ThinkingLevel | null;
     disabled: boolean;
@@ -21,14 +23,10 @@
     location?: WorkspaceChoice;
     locations: Choice[];
     workspaceUnavailable: boolean;
-    onlocation: (id: WorkspaceChoice) => void;
     project?: string;
     projectLocked: boolean;
-    onproject: (id: string) => void;
     yolo?: boolean;
-    onyolo: (enabled: boolean) => void;
-    onmodel: (id: string) => void;
-    onthinking: (level: ThinkingLevel | null) => void;
+    change: (patch: ConversationPatch) => void;
     onopen: () => void;
   } = $props();
 
@@ -48,7 +46,6 @@
     const projects = access?.projects ?? [];
     return canName ? [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)] : projects;
   });
-  let activeModel = $derived(models.find(item => item.id === model));
   let modelName = $derived(activeModel?.name ?? (model || '—'));
   let levels = $derived(activeModel?.reasoning ? activeModel.thinkingLevels : []);
   let thinkingOptions = $derived([
@@ -119,7 +116,7 @@
     <button type="button" aria-label="Close runtime settings" popovertarget={panelId} popovertargetaction="hide"><Icon name="close" /></button>
   </div>
   {#if locations.length && location}
-    {@render field('Location', location, locations, id => onlocation(id as WorkspaceChoice), false, location === 'docker' ? panelId + '-docker' : undefined)}
+    {@render field('Location', location, locations, id => change({ location: id as WorkspaceChoice }), false, location === 'docker' ? panelId + '-docker' : undefined)}
   {/if}
   {#if location === 'docker'}
     <p class="project-hint" id={panelId + '-docker'}>{dockerShellHint}</p>
@@ -130,7 +127,7 @@
       <!-- No form has this ID, so the field has no owner and Enter cannot send the composer's draft. -->
       <input form="runtime-project-form" list={panelId + '-projects'} value={project ?? ''} placeholder={defaultDevelopmentProject} maxlength="64" spellcheck="false"
         {disabled} aria-describedby={panelId + '-project-hint'} aria-invalid={!!project && !developmentProjectName.test(project)}
-        onfocus={event => event.currentTarget.select()} oninput={event => onproject(event.currentTarget.value)}>
+        onfocus={event => event.currentTarget.select()} oninput={event => change({ project: event.currentTarget.value })}>
     </label>
     <datalist id={panelId + '-projects'}>{#each projectNames as name}<option>{name}</option>{/each}</datalist>
     <p class="project-hint" id={panelId + '-project-hint'}>
@@ -141,14 +138,14 @@
       {/if}
     </p>
   {:else if projectNames.length}
-    {@render field('Project', project ?? '', projectNames.map(id => ({ id, name: id })), onproject)}
+    {@render field('Project', project ?? '', projectNames.map(id => ({ id, name: id })), project => change({ project }))}
   {/if}
-  {@render field('Model', model, models, onmodel)}
+  {@render field('Model', model, models, model => change({ model }))}
   {#if levels.length}
-    {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => onthinking(levels.find(level => level === id) ?? null))}
+    {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => change({ thinkingLevel: levels.find(level => level === id) ?? null }))}
   {/if}
   {#if location ? hasWorkspace && agent?.locations : agent?.workspace}
-    {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => onyolo(id === 'yolo'), workspaceUnavailable)}
+    {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => change({ yolo: id === 'yolo' }), workspaceUnavailable)}
   {/if}
   {#if usingChatGPTPlan}
     <p class="plan-usage">Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>

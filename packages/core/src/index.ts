@@ -1,5 +1,5 @@
 import {
-  approvalDetails, approvalKey, approvalPark, awaitingApproval, decisionPark, visibleArguments, WorkspaceDecision
+  approvalDetails, approvalKey, approvalPark, decisionPark, waitingForUser, WorkspaceDecision
 } from './workspace-approval.ts';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
@@ -21,11 +21,11 @@ import type {
   AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, AgentConfig, TextFile, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
+import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit, visibleArguments, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
-  Chat, RoutineMessage, ResumeMessage, AttachmentMessage, delegatedConversation, messages, resumableTask, snapshot, summary, topLevelConversations, type Metadata,
+  Chat, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelConversations, type Metadata,
   type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
@@ -37,7 +37,7 @@ import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, listRoutines, listWorkspaceRoutines, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
-import { wallClockTimer } from './routine-schedule.ts';
+import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
 export { NoEligibleModels } from './models.ts';
@@ -128,14 +128,8 @@ function validateRequestId(requestId: string | undefined) {
   }
 }
 
-function validateTimezone(timezone: string | undefined) {
-  if (timezone === undefined) return;
-  const zone = timezone.trim();
-  try {
-    if (!zone || zone.length > 128 || /^[+-]/.test(zone)) throw new RangeError();
-    new Temporal.ZonedDateTime(0n, zone);
-  } catch { throw new RuntimeError(400, 'Choose an IANA timezone such as Asia/Kolkata or UTC.'); }
-  return zone;
+function validateRunId(id: string) {
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new RuntimeError(400, 'Invalid run ID.');
 }
 
 /** Acquire exclusive ownership before loading host modules or opening any store. */
@@ -159,35 +153,30 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 120_000, clock = systemClock
   } = options;
   const extensions = [...options.extensions ?? []];
-  // Resolve capabilities once, after host modules have loaded. The readers share a tool name.
-  const enabled = [...new Set([
-    ...extensions.map(extension => extension.name), ...(options.hostedSearchEnabled ? ['pipal.web-search'] : [])
-  ])].filter((name, _, names) => name !== 'pipal.delegate'
-    && !(name === 'pipal.project-read' && names.includes('pipal.coding')));
-  const agent = options.agent ?? defaultAgent;
   if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension());
+  // Resolve capabilities once, after host modules have loaded. The readers share a tool name.
+  const enabled = extensions.some(ext => ext.name === 'pipal.coding')
+    ? extensions.filter(ext => ext.name !== 'pipal.project-read') : extensions;
+  const agent = options.agent ?? defaultAgent;
   const workspace = options.workspaceApproval;
   const locations = workspace?.locations;
   function workspaceAvailable() {
-    return !!workspace && enabled.some(name => workspace.extensions.includes(name));
+    return !!workspace && enabled.some(ext => workspace.extensions.includes(ext.name));
   }
   function locationOf(meta: Metadata): WorkspaceChoice | undefined {
-    if (!locations) return meta.location;
-    return meta.location ?? 'none';
+    return meta.location ?? (locations ? 'none' : undefined);
   }
   function at(location?: WorkspaceChoice) {
     if (location === 'none') return;
     if (!locations) return workspace;
     return location ? locations.binding(location) : undefined;
   }
-  function pinnedScope(meta: Metadata, _location: WorkspaceChoice | undefined) { return meta.projectScope; }
   function boundWorkspace(meta: Metadata, location = locationOf(meta)) {
     const backend = at(location);
     if (!backend) return;
     if (backend.projects) return backend.projects.some(p => p.id === meta.project && p.scope === meta.projectScope) ? backend : undefined;
     if (meta.project) return;
-    const scope = pinnedScope(meta, location);
-    if (scope !== undefined) return scope === backend.scope ? backend : undefined;
+    if (meta.projectScope !== undefined) return meta.projectScope === backend.scope ? backend : undefined;
     return location === 'docker' ? undefined : backend;
   }
   function projectScope(meta: Metadata, backend = boundWorkspace(meta)) {
@@ -211,23 +200,21 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
   }
-  async function prepareChild(tx: Tx, parentId: ConversationId, childId: ConversationId, task: string) {
-    const parent = await tx.doc(Chat, parentId);
+  function workerSettings(meta: Metadata) {
+    return { ...grants(true, boundWorkspace(meta), locationOf(meta), meta.timezone),
+      maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) };
+  }
+  async function prepareChild(tx: Tx, parentId: ConversationId, parent: Metadata, childId: ConversationId, title: string) {
     const settings = await tx.doc(AgentDoc, parentId);
     const location = locationOf(parent);
-    await configure(tx, childId, {
-      ...grants(true, boundWorkspace(parent), location, parent.timezone),
-      model: settings.model, thinkingLevel: settings.thinkingLevel,
-      maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns)
-    });
+    await configure(tx, childId, { ...workerSettings(parent), model: settings.model, thinkingLevel: settings.thinkingLevel });
     const child = await tx.doc(Chat, childId);
-    child.title = task.trim().slice(0, 160);
+    child.title = title;
     child.createdAt = Date.now();
     if (parent.timezone) child.timezone = parent.timezone;
     if (location) child.location = location;
     if (parent.project) child.project = parent.project;
-    const inheritedScope = pinnedScope(parent, location);
-    if (inheritedScope) child.projectScope = inheritedScope;
+    if (parent.projectScope) child.projectScope = parent.projectScope;
     const scope = projectScope(parent);
     if (scope && parent.yoloScope === scope) child.yoloScope = scope;
   }
@@ -235,14 +222,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     maxWorkers: maxConcurrentRuns, now: clock.now,
     authorize: authorizeDelegate, prepare: prepareChild,
     conversation: id => harness.conversation(id, context),
-    arm, async beginBudget(tx, id) {
+    arm, async beginBudget(tx, id, parent) {
       const meta = await tx.doc(Chat, id);
-      const owner = (await tx.conversation(id))?.owner;
-      if (owner) meta.timezone = (await tx.doc(Chat, owner.conversationId)).timezone;
-      await configure(tx, id, { ...grants(true, boundWorkspace(meta), locationOf(meta), meta.timezone),
-        maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) });
-      meta.deadline = clock.now() + workerTimeoutMs;
-      delete meta.timeLimit; delete meta.toolTime; delete meta.closeoutRun;
+      meta.timezone = parent.timezone;
+      await configure(tx, id, workerSettings(meta));
+      beginRun(meta, workerTimeoutMs);
     },
     finishWait: id => exclusive(async () => {
       const inputs = (await harness.snapshot(LiveDoc, id, context))?.run?.inputs ?? [];
@@ -281,32 +265,28 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           // The result keeps no copy of the arguments the user reviewed.
           if (decided) await api.details({}, ctx);
           if (decided?.allow === false) throw new Error('The user denied this workspace action.');
-          const meta = await api.snapshot(Chat, api.conversationId, ctx);
-          await api.commit(async tx => {
+          const meta = scope === undefined ? undefined : await api.snapshot(Chat, api.conversationId, ctx);
+          // Read cancellation and the parent's current grant together before each execution.
+          const { location, bound, autoScope } = await api.commit(async tx => {
             const owner = (await tx.conversation(api.conversationId))?.owner;
-            if (owner && (await tx.doc(Chat, owner.conversationId)).delegations?.some(task => task.child === api.conversationId && task.stopping)) {
+            const parent = owner && await tx.doc(Chat, owner.conversationId);
+            if (parent?.delegations?.some(task => task.child === api.conversationId && task.stopping)) {
               throw new Error('This delegated task has been cancelled.');
             }
+            if (scope === undefined) return {};
+            const location = meta && locationOf(meta);
+            const backend = meta && boundWorkspace(meta, location);
+            const bound = meta && backend && projectScope(meta, backend);
+            if (!bound) {
+              if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Project workspace in Settings.');
+              throw new Error('This chat has no current workspace binding. Start a new chat and select the project.');
+            }
+            const supported = backend.toolNames;
+            if (supported && !supported.includes(tool.name)) throw new Error('This tool is unavailable in the selected workspace.');
+            if (owner) await authorizeDelegate(tx, owner.conversationId);
+            const autoScope = !parent || parent.yoloScope === meta.yoloScope ? meta.yoloScope : undefined;
+            return { location, bound, autoScope };
           }, ctx);
-          const location = meta && locationOf(meta);
-          const backend = scope !== undefined && meta ? boundWorkspace(meta, location) : undefined;
-          const bound = meta && backend && projectScope(meta, backend);
-          if (scope !== undefined && !bound) {
-            if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Project workspace in Settings.');
-            throw new Error('This chat has no current workspace binding. Start a new chat and select the project.');
-          }
-          const supported = backend?.toolNames;
-          if (supported && !supported.includes(tool.name)) throw new Error('This tool is unavailable in the selected workspace.');
-          let autoScope = meta?.yoloScope;
-          if (meta && bound) {
-            autoScope = await api.commit(async tx => {
-              const owner = (await tx.conversation(api.conversationId))?.owner;
-              if (!owner) return meta.yoloScope;
-              await authorizeDelegate(tx, owner.conversationId);
-              const parent = await tx.doc(Chat, owner.conversationId);
-              return parent.yoloScope === meta.yoloScope ? meta.yoloScope : undefined;
-            }, ctx);
-          }
           const readOnly = tool.name === 'read' || (extension.name === 'pipal.bash' && tool.name === 'background_jobs');
           const gate = readOnly ? undefined : bound;
           let toolContext = bound ? withContextValue(developmentProject, bound, ctx) : ctx;
@@ -341,8 +321,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return { model: { provider: model.provider, modelId: model.id }, thinkingLevel };
   }
   function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice, timezone?: string) {
-    const selected = extensions.filter(ext => enabled.includes(ext.name)
-      && ((!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name)));
+    const selected = enabled.filter(ext => (!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name));
     let instructions = agent.instructions;
     if (timezone) {
       instructions += '\n\nThe user’s browser timezone is ' + timezone + '. Use this as the default for dates and times without an explicit timezone, including routine schedules such as “every morning at 9 AM”. A timezone explicitly specified by the user takes precedence. Do not ask for a timezone when this default resolves the request. Request timestamps are UTC instants; interpret local dates and times in the chosen timezone.';
@@ -448,14 +427,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return conv;
   }
 
-  // A chat also shows the workspace requests that the specialists of its sleeping delegate calls wait on.
-  // Specialists cannot delegate, so the requests are one level down.
-  function sleepingDelegations(_view: ConversationView, meta: Metadata) {
+  // Show child approvals even when the parent isn't waiting for the child.
+  function activeDelegations(meta: Metadata) {
     return (meta.delegations ?? []).filter(task => task.status === 'running').map(task => task.child);
   }
-  async function specialistRequests(children: ConversationId[]) {
+  async function specialistRequests(children: ConversationId[], watches?: ReadonlyMap<ConversationId, DocumentWatch<LiveState>>) {
     const requests = new Map<ConversationId, { name: string; approval: WorkspaceApprovalRequest }[]>();
     for (const child of children) {
+      // A watch keeps its last value on retirement. Confirm a possible request against current state.
+      const watch = watches?.get(child);
+      if (watch && !watch.value.tools?.some(slot => slot.status === 'sleeping')) continue;
       const [chat, live] = await Promise.all([harness.snapshot(Chat, child, context), harness.snapshot(LiveDoc, child, context)]);
       if (!chat) continue;
       const approvals = await approvalRequests(chat, live?.tools);
@@ -478,7 +459,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
-    }, workspaceStatus(meta), approvals, requests ?? await specialistRequests(sleepingDelegations(view, meta)), transcript);
+    }, workspaceStatus(meta), approvals, requests ?? await specialistRequests(activeDelegations(meta)), transcript);
   }
   const locationListeners = new Set<() => void>();
   function notifyLocations() {
@@ -488,7 +469,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const conv = await find(id);
     const ctx = withAbortSignal(signal, context);
     const view = await conv.watch(ctx, { min: transcriptPageSize });
-    // The live state of each specialist that a sleeping delegate call runs.
     const specialists = new Map<ConversationId, DocumentWatch<LiveState>>();
     try {
       const meta = await harness.watchDoc(Chat, conv.id, ctx);
@@ -513,7 +493,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           changedHere = false;
           const current = view.value;
           const metadata = meta.value;
-          const children = sleepingDelegations(current, metadata);
+          const children = activeDelegations(metadata);
           for (const [child, watch] of specialists) {
             if (!children.includes(child)) { specialists.delete(child); await watch.stop(); }
           }
@@ -530,8 +510,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
               });
             }
           }
-          const requests = await specialistRequests(children);
-          const key = JSON.stringify([...requests]);
+          const requests = await specialistRequests(children, specialists);
+          const key = requests.size ? JSON.stringify([...requests]) : '';
           if (send || key !== shown) {
             shown = key;
             // Read-only consumers can share the projection while Pi changes just the live generation.
@@ -571,16 +551,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const preferences = locations?.settings();
       defaultYolo ??= receipt?.input === undefined ? preferences?.defaultYolo === true : receipt.defaultYolo === true;
       // With the default on, omission differs from an explicit choice.
-      const fields = receipt && { title: input.title, model: input.model,
-        thinkingLevel: input.thinkingLevel, yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project };
-      const signature = fields && JSON.stringify({ ...fields, location: input.location });
-      const reservedLocation = receipt?.location;
+      const signature = receipt && JSON.stringify({
+        title: input.title, model: input.model, thinkingLevel: input.thinkingLevel,
+        yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project, location: input.location
+      });
       if (receipt?.input !== undefined && receipt.input !== signature) {
         throw new RuntimeError(409, 'Request ID was already used for another conversation.');
       }
       if (receipt?.id !== undefined) return receipt.id;
       const eligible = workspaceAvailable();
-      if (preferences) location ??= reservedLocation ?? (eligible ? preferences.defaultLocation ?? 'none' : 'none');
+      if (preferences) location ??= receipt?.location ?? (eligible ? preferences.defaultLocation ?? 'none' : 'none');
       const backend = eligible ? at(location) : undefined;
       if (location && location !== 'none' && (!locations || !eligible)) throw new RuntimeError(400, 'This chat cannot use the selected workspace.');
       if (locations && location && location !== 'none' && !backend) {
@@ -662,9 +642,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const scheduled = patch.archived === true && await hasRoutines(harness, conv.id);
     await conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
-      // Old Docker chats could have recorded their only binding in a YOLO grant.
-      // Keep that identity when the owner turns YOLO off.
-      if (!meta.location && locationOf(meta) === 'docker' && meta.yoloScope) meta.projectScope ??= meta.yoloScope;
       if (patch.location !== undefined && patch.location !== locationOf(meta)) throw new RuntimeError(409, 'Start a new chat to select another workspace location.');
       if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project.');
       if (patch.title !== undefined) meta.title = title(patch.title);
@@ -737,58 +714,42 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     timers.get(submissionId)?.();
     timers.delete(submissionId);
   }
-  // The time limit ends a run as a failure, not a stop, in the chat and in each specialist that the run waits on.
-  async function markTimeLimit(tx: Tx, id: ConversationId) {
-    (await tx.doc(Chat, id)).timeLimit = true;
+  function beginRun(meta: Metadata, timeoutMs: number) {
+    meta.deadline = clock.now() + timeoutMs;
+    delete meta.timeLimit;
+    delete meta.toolTime;
+    delete meta.closeoutRun;
   }
-  async function budgetOwner(_tx: Tx, id: ConversationId) { return id; }
 
   async function runOnToolTime<T>(api: ToolExecutionApi, ctx: Context, limitMs: number, operation: () => Promise<T>) {
     if (!Number.isSafeInteger(limitMs) || limitMs < 1 || limitMs > 3_600_000) throw new Error('Invalid workspace tool timeout.');
-    const root = await api.commit(async tx => {
-      const id = await budgetOwner(tx, api.conversationId);
+    const id = api.conversationId;
+    await api.commit(async tx => {
       const meta = await tx.doc(Chat, id);
       const startedAt = clock.now();
       if (meta.deadline <= startedAt) throw new Error('The run deadline has passed.');
       meta.toolTime = { startedAt, limitMs };
-      return id;
     }, ctx);
     try {
       return await operation();
     } finally {
       if (!ctx.abortSignal?.aborted) {
         const inputs = await api.commit(async tx => {
-          finishToolTime(await tx.doc(Chat, root), clock.now());
-          return [...(await tx.doc(LiveDoc, root)).run?.inputs ?? []];
+          finishToolTime(await tx.doc(Chat, id), clock.now());
+          return [...(await tx.doc(LiveDoc, id)).run?.inputs ?? []];
         }, ctx);
         // The timer may now be due earlier. An expiry waits for this tool to stop, so let it run after this call.
-        void exclusive(() => checkRunDeadline(root, inputs)).catch(() => { /* Store errors end the harness. */ });
+        void exclusive(() => checkRunDeadline(id, inputs)).catch(() => { /* Store errors end the harness. */ });
       }
     }
   }
-  async function checkRunDeadline(root: ConversationId, inputs: readonly SubmissionId[]) {
+  async function checkRunDeadline(id: ConversationId, inputs: readonly SubmissionId[]) {
     if (closed) return;
-    const conv = await harness.conversation(root, context);
+    const conv = await harness.conversation(id, context);
     if (conv) for (const input of inputs) await expire(conv, input);
   }
-  // Read the current budget on every wake, including any time reserved for an active workspace operation.
-  async function streamingReply(tx: Tx, id: ConversationId): Promise<boolean> {
-    const live = await tx.doc(LiveDoc, id);
-    if (live.generation?.message?.content.some(block => block.type === 'text' && block.text.length > 0)) return true;
-    return false;
-  }
-  async function waitingForUser(tx: Tx, id: ConversationId) {
-    const read = (id: ConversationId) => tx.doc(LiveDoc, id);
-    if (await awaitingApproval(read, id)) return true;
-    const children = (await tx.doc(Chat, id)).delegations ?? [];
-    const tools = (await read(id)).tools ?? [];
-    for (const child of children) {
-      if (child.waiters?.some(waiter => tools.some(slot => slot.taskId === waiter && slot.status === 'sleeping'))
-          && await awaitingApproval(read, child.child)) return true;
-    }
-    return false;
-  }
 
+  // Read the current budget on every wake, including any time reserved for an active workspace operation.
   async function expire(conv: Conversation, submissionId: SubmissionId, recovering = false) {
     if (closed) return;
     // A chat without routines keeps no routines document. Only the scheduler, on this line, starts a routine's run.
@@ -801,16 +762,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const now = clock.now();
       if (deadline > now) return deadline;
       // The decision arms the deadline again.
-      if (await waitingForUser(tx, conv.id)) return;
+      const live = await tx.doc(LiveDoc, conv.id);
+      if (await waitingForUser(tx, conv.id, live.tools)) return;
       // A committed partial can survive a crash. Only a live reply earns the single finishing window.
-      if (!recovering && meta.replyGraceMs && deadline + meta.replyGraceMs > now && await streamingReply(tx, conv.id)) {
+      if (!recovering && meta.replyGraceMs && deadline + meta.replyGraceMs > now
+          && live.generation?.message?.content.some(block => block.type === 'text' && block.text.length > 0)) {
         meta.deadline += meta.replyGraceMs;
         delete meta.replyGraceMs;
         return meta.deadline;
       }
-      await markTimeLimit(tx, conv.id);
+      meta.timeLimit = true;
       if (scheduled) {
-        const run = (await tx.doc(LiveDoc, conv.id)).run;
+        const { run } = live;
         await routines.timeLimit(tx, conv.id, [submissionId, ...run?.inputs ?? []]);
         if (run && options.routineNotifier && receipt.requestId?.startsWith('routine:')) {
           (await tx.doc(RoutineDeadline, conv.id, String(run.taskId), null)).expired = true;
@@ -859,8 +822,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function admission(tx: Tx, conv: Conversation, pending: HarnessInspection['submissions']) {
     const meta = await tx.doc(Chat, conv.id);
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
-    const { run } = await tx.doc(LiveDoc, conv.id);
-    if (run) throw new AdmissionBusy(409, 'This conversation is already running.', run.taskId);
+    const live = await tx.doc(LiveDoc, conv.id);
+    if (live.run) throw new AdmissionBusy(409, 'This conversation is already running.', live.run.taskId);
     const agent = await tx.doc(AgentDoc, conv.id);
     const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
     if (pending.length >= maxConcurrentRuns) {
@@ -868,31 +831,29 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       let roots = 0;
       for (const submission of pending) {
         if ((await tx.conversation(submission.conversationId))?.owner) continue;
-        if (await waitingForUser(tx, submission.conversationId)
-            || (await tx.doc(LiveDoc, submission.conversationId)).tools?.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')) continue;
+        const { tools } = await tx.doc(LiveDoc, submission.conversationId);
+        if (tools?.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')
+            || await waitingForUser(tx, submission.conversationId, tools)) continue;
         if (++roots >= maxConcurrentRuns) throw new AdmissionBusy(429, 'The concurrent run limit has been reached.');
       }
     }
-    async function place(draft: InputSubmissionDraft) {
-      const id = await conv.admit(tx, draft);
+    async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>) {
+      const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       // Reapply current grants, including revocations. Pi records no change for equal values.
       await configure(tx, conv.id, grants(false, boundWorkspace(meta), locationOf(meta), meta.timezone));
       delete meta.delegationWait;
-      meta.deadline = clock.now() + runTimeoutMs;
+      beginRun(meta, runTimeoutMs);
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
-      delete meta.toolTime;
-      delete meta.timeLimit;
-      delete meta.closeoutRun;
       return id;
     }
-    return { model, place };
+    return { model, meta, live, place };
   }
   async function prepareRoutineAdmission(conv: Conversation) {
     if (closed) return null;
     const { submissions } = await harness.inspect(context);
     return async (tx: Tx, item: { id: string; name: string; prompt: string }, scheduledAt: number) => {
       const { place } = await admission(tx, conv, submissions);
-      return place({ type: 'input', content: item.prompt, whenBusy: 'reject',
+      return place({ content: item.prompt,
         requestId: `routine:${item.id}:${scheduledAt}`,
         entry: { kind: RoutineMessage.kind, data: { routineId: item.id, name: item.name, scheduledAt } }
       });
@@ -900,7 +861,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = [], timezone?: string) {
     validateRequestId(requestId);
-    const zone = validateTimezone(timezone);
+    const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
     const attachmentIds = attachments?.ids ?? [];
     const modelText = formatMessageText(text, textFiles);
     if ((!modelText.trim() && !attachmentIds.length) || modelText.length > messageLimit || !requestId.length || requestId.length > 128) {
@@ -918,7 +879,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
         if (prior) return { id: prior, fresh: false };
 
-        const { model, place } = await admission(tx, conv, pending.submissions);
+        const { model, meta, place } = await admission(tx, conv, pending.submissions);
         const supportsImages = model.input.includes('image');
         if (attachments && preparedFor !== supportsImages) {
           return { supportsImages, prepare: () => attachments.prepare(supportsImages) };
@@ -935,8 +896,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         } } : undefined;
         // Only a fresh accepted message updates the default. Replays and rejected sends
         // must not change the timezone of another request or create a duplicate message.
-        if (zone) (await tx.doc(Chat, conv.id)).timezone = zone;
-        const id = await place({ type: 'input', content, entry, requestId, whenBusy: 'reject' });
+        if (zone) meta.timezone = zone;
+        const id = await place({ content, entry, requestId });
         return { id, fresh: true };
       }, context);
       if (result.fresh) await arm(conv, result.id);
@@ -954,7 +915,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
   }
   async function resume(id: string, runId: string) {
-    if (!/^[1-9]\d*$/.test(runId) || !Number.isSafeInteger(Number(runId))) throw new RuntimeError(400, 'Invalid run ID.');
+    validateRunId(runId);
     const requestId = 'resume:' + runId;
     return exclusive(async () => {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
@@ -963,9 +924,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = await conv.commit(async tx => {
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
-        const { place } = await admission(tx, conv, submissions);
-        const live = await tx.doc(LiveDoc, conv.id);
-        if (resumableTask(await tx.doc(Chat, conv.id), live) !== Number(runId)) {
+        const { meta, live, place } = await admission(tx, conv, submissions);
+        if (resumableTask(meta, live) !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
         }
         let content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.';
@@ -977,7 +937,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const tail = partial ? contentText(partial.content).slice(-messageLimit / 2) : '';
           if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
         }
-        const receipt = await place({ type: 'input', requestId, content, entry: { kind: ResumeMessage.kind }, whenBusy: 'reject' });
+        const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } });
         return { id: receipt, fresh: true };
       }, context);
       if (result.fresh) await arm(conv, result.id);
@@ -1049,9 +1009,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const conv = await harness.conversation(pending.conversationId, context);
         if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
         // Each conversation restores its own deadline, including independent workers.
-        if (await conv.commit(async tx => await budgetOwner(tx, conv.id) === conv.id, context)) {
-          if (!await expire(conv, pending.id, true)) recovered.push({ conv, id: pending.id });
-        }
+        if (!await expire(conv, pending.id, true)) recovered.push({ conv, id: pending.id });
       }
       // Both submission waits and conversation aborts resume Pi's scheduler. Mark every expired run first.
       for (const { conv, id } of recovered) await arm(conv, id);
@@ -1082,7 +1040,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
         const id = await direct.receive(harness, conv, { destination, messageId, text }, async (tx, submissions) => {
           const { place } = await admission(tx, conv, submissions);
-          return place({ type: 'input', content: text, whenBusy: 'reject' });
+          return place({ content: text });
         });
         if (id) await arm(conv, id);
       });
@@ -1111,12 +1069,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           ...(backend && { workspace: true as const, ...projectOptions(backend) }) }) };
     },
     async cancelDelegation(parentId: string, childId: string) {
-      const parent = await writable(parentId);
-      try { await workers.cancel(parent, childId, context); }
-      catch (error) {
-        if (error instanceof Error && error.message === 'Choose a delegated task from this chat.') throw new RuntimeError(404, error.message);
-        throw error;
-      }
+      await workers.cancel(await writable(parentId), childId, context);
     },
     routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
@@ -1142,7 +1095,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const taskId = Number(task) as TaskId;
       if (!/^[1-9][0-9]*$/.test(task) || !Number.isSafeInteger(taskId)) throw new RuntimeError(404, 'Workspace approval not found.');
       await exclusive(async () => {
-        const run = await conv.commit(async tx => {
+        const inputs = await conv.commit(async tx => {
           const slot = (await tx.doc(LiveDoc, conv.id)).tools?.find(item => item.taskId === taskId && item.status === 'sleeping');
           const request = slot && approvalDetails(slot.details);
           const record = request && await tx.task(taskId);
@@ -1153,22 +1106,20 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           // The call may have asked again since the user saw the request, for example after an approval under an earlier workspace.
           const current = decisionPark(key, request.workspaceScope);
           if (current !== park || (request.park ?? current) !== park) return 'changed';
-          // A specialist shares its parent's budget. Delegation is one level deep.
-          const root = await budgetOwner(tx, conv.id);
           if (await tx.signal(taskId, WorkspaceDecision, key, { allow }) !== 'delivered') return;
           const now = clock.now();
-          (await tx.doc(Chat, root)).deadline += Math.max(0, now - (request.requestedAt ?? record.startedAt ?? now));
-          return { root, inputs: [...(await tx.doc(LiveDoc, root)).run?.inputs ?? []] };
+          (await tx.doc(Chat, conv.id)).deadline += Math.max(0, now - (request.requestedAt ?? record.startedAt ?? now));
+          return [...(await tx.doc(LiveDoc, conv.id)).run?.inputs ?? []];
         }, context);
-        if (run === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
-        if (!run) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
-        await checkRunDeadline(run.root, run.inputs);
+        if (inputs === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
+        if (!inputs) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
+        await checkRunDeadline(conv.id, inputs);
       });
     },
     async stop(id: string, runId?: string) {
       const conv = await writable(id);
       if (runId === undefined) return conv.abort(context);
-      if (!/^[1-9]\d*$/.test(runId) || !Number.isSafeInteger(Number(runId))) throw new RuntimeError(400, 'Invalid run ID.');
+      validateRunId(runId);
       const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
       if (!run || String(run.taskId) !== runId) return;
       // The run can end after the read. Aborting this task can never stop its successor.

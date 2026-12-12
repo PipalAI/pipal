@@ -4,6 +4,10 @@ import { pathToFileURL } from 'node:url';
 import type { Extension } from '@earendil-works/pi-durable';
 import { arr, bool, compile, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 
+export function jsonToolResult(value: object) {
+  return { output: [{ type: 'text' as const, text: JSON.stringify(value) }] };
+}
+
 const tool = obj({
   name: str({ minLength: 1 }),
   description: str({ minLength: 1 }),

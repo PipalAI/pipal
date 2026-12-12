@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { nextOccurrence, type PipalRuntime } from '@pipal/core';
 import { messageLimit, serviceNamePattern, type RoutineSchedule } from '@pipal/core/contracts';
 import { bool, int, lit, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
-import { boundedText, compileRequest, uuid, validatedBody } from './request.ts';
+import { body, boundedText, compileRequest, uuid } from './request.ts';
 
 const timezone = boundedText(1, 128, true);
 const scheduleFields = union([
@@ -26,20 +26,20 @@ function trimSchedule(input: RoutineSchedule): RoutineSchedule {
 
 export function mountRoutines(api: Hono, runtime: PipalRuntime) {
   api.get('/routines', async c => c.json(await runtime.routines.listAll()));
-  api.post('/routines/preview', validatedBody(schedule), c =>
-    c.json({ nextRunAt: nextOccurrence(trimSchedule(c.var.body), Date.now()) }));
+  api.post('/routines/preview', async c =>
+    c.json({ nextRunAt: nextOccurrence(trimSchedule(await body(c, schedule)), Date.now()) }));
   const routines = api.basePath('/conversations/:id/routines');
   routines.get('/', async c => c.json(await runtime.routines.list(c.req.param('id'))));
-  routines.post('/', validatedBody(createRoutine), async c => {
-    const { id, schedule, ...input } = c.var.body;
+  routines.post('/', async c => {
+    const { id, schedule, ...input } = await body(c, createRoutine);
     return c.json(await runtime.routines.create(c.req.param('id'), { ...input, schedule: trimSchedule(schedule) }, id), 201);
   });
-  routines.put('/:routine', validatedBody(replaceRoutine), async c => {
-    const { revision, schedule, ...input } = c.var.body;
+  routines.put('/:routine', async c => {
+    const { revision, schedule, ...input } = await body(c, replaceRoutine);
     return c.json(await runtime.routines.edit(c.req.param('id'), c.req.param('routine'), { ...input, schedule: trimSchedule(schedule) }, revision));
   });
-  routines.patch('/:routine', validatedBody(pause), async c => {
-    const { paused } = c.var.body;
+  routines.patch('/:routine', async c => {
+    const { paused } = await body(c, pause);
     return c.json(await runtime.routines.setPaused(c.req.param('id'), c.req.param('routine'), paused));
   });
   routines.delete('/:routine', async c => {

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -6,34 +6,24 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { extensionPreferencePrefix } from './src/lib/extension-preferences.ts';
 
-function deploymentPath(): Plugin {
-  let base: string;
-  return {
-    name: 'pipal-deployment-path',
-    apply: 'build',
-    configResolved(config) {
-      base = config.base;
-      if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('Build with an absolute URL path such as --base=/ai/.');
-    },
-    generateBundle() {
-      this.emitFile({ type: 'asset', fileName: 'pipal-base-path.txt', source: base + '\n' });
-    }
-  };
-}
-
 function precompress(): Plugin {
   let outDir: string;
   let publicDir: string;
   let publicPaths: string[];
   const compressible = /\.(?:js|css|html)$/;
-  const suffixes = ['.br', '.gz'] as const;
+  const compressors = [
+    ['.br', (source: Buffer) => brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } })],
+    ['.gz', (source: Buffer) => gzipSync(source, { level: 9 })]
+  ] as const;
+  const bundlePaths = (bundle: object, dir = outDir) =>
+    Object.keys(bundle).filter(name => compressible.test(name)).map(name => join(dir, name));
   const files = (dir: string) => existsSync(dir)
     ? readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter(entry => !entry.isDirectory() && compressible.test(entry.name))
       .map(entry => join(entry.parentPath, entry.name))
     : [];
   function removeSidecars(path: string) {
-    for (const suffix of suffixes) rmSync(path + suffix, { force: true });
+    for (const [suffix] of compressors) rmSync(path + suffix, { force: true });
   }
   return {
     name: 'pipal-precompress',
@@ -51,24 +41,18 @@ function precompress(): Plugin {
       order: 'post',
       handler(options, bundle, isWrite) {
         if (!isWrite) return;
-        for (const name of Object.keys(bundle).filter(name => compressible.test(name))) {
-          removeSidecars(join(options.dir ?? outDir, name));
-        }
+        for (const path of bundlePaths(bundle, options.dir)) removeSidecars(path);
       }
     },
     writeBundle(options, bundle) {
-      const paths = [...publicPaths, ...Object.keys(bundle).filter(name => compressible.test(name))
-        .map(name => join(options.dir ?? outDir, name))];
-      for (const path of paths) {
+      for (const path of [...publicPaths, ...bundlePaths(bundle, options.dir)]) {
         try {
-          if (statSync(path).size < 1024) continue;
           const source = readFileSync(path);
-          const brotli = brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
-          const gzip = gzipSync(source, { level: 9 });
-          for (const [suffix, compressed] of [['.br', brotli], ['.gz', gzip]] as const) {
+          if (source.length < 1024) continue;
+          for (const [suffix, compress] of compressors) {
             const temp = path + suffix + '.tmp';
             try {
-              writeFileSync(temp, compressed);
+              writeFileSync(temp, compress(source));
               renameSync(temp, path + suffix);
             } finally {
               rmSync(temp, { force: true });
@@ -103,18 +87,22 @@ function themeRoots(): { path: string; extension?: string }[] {
   return roots;
 }
 
-function workspaceThemes(): Plugin {
+function workspaceAssets(): Plugin {
   const appearance = new URL('./src/appearance-init.js', import.meta.url);
   const schemes = ['light', 'dark'] as const;
   const sheets = new Map<string, { name: string; extension?: string; files: string[] }>();
   let catalog: HtmlTagDescriptor[];
   let base: string;
   return {
-    name: 'pipal-themes',
+    name: 'pipal-workspace-assets',
     apply: 'build',
-    configResolved(config) { base = config.base; },
+    configResolved(config) {
+      base = config.base;
+      if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('Build with an absolute URL path such as --base=/ai/.');
+    },
     buildStart() {
       this.addWatchFile(fileURLToPath(appearance));
+      this.emitFile({ type: 'asset', fileName: 'pipal-base-path.txt', source: base + '\n' });
       this.emitFile({ type: 'asset', name: 'appearance-init.js', source: readFileSync(appearance) });
       sheets.clear();
       catalog = [];
@@ -154,27 +142,29 @@ function workspaceThemes(): Plugin {
     resolveId(id) { if (sheets.has(id)) return id; },
     load(id) { return sheets.get(id)?.files.map(file => `@import "${file}";`).join('\n'); },
     transformIndexHtml(_, { bundle }) {
+      const assets = Object.values(bundle!);
+      function assetUrl(name: string) {
+        const file = assets.find(asset => asset.type === 'asset' && asset.names.includes(name));
+        if (!file) throw new Error(`Missing workspace asset ${name}.`);
+        return base + file.fileName;
+      }
       const tags = [...catalog];
       for (const { name, extension } of sheets.values()) {
-        const css = Object.values(bundle!).find(asset => asset.type === 'asset' && asset.names.includes(name));
-        if (!css) throw new Error(`Missing theme stylesheet ${name}.`);
-        const attrs: HtmlTagDescriptor['attrs'] = { rel: 'stylesheet', href: base + css.fileName };
+        const attrs: HtmlTagDescriptor['attrs'] = { rel: 'stylesheet', href: assetUrl(name) };
         if (extension) {
           tags.push({ tag: 'link', injectTo: 'head', attrs: { rel: 'preload', as: 'style', href: attrs.href } });
           Object.assign(attrs, { disabled: true, 'data-extension': extension, blocking: 'render' });
         }
         tags.push({ tag: 'link', injectTo: 'head', attrs });
       }
-      const script = Object.values(bundle!).find(asset => asset.type === 'asset' && asset.names.includes('appearance-init.js'));
-      if (!script) throw new Error('Missing appearance-init.js asset.');
-      tags.push({ tag: 'script', injectTo: 'head', attrs: { src: base + script.fileName, 'data-extension-prefix': extensionPreferencePrefix(base) } });
+      tags.push({ tag: 'script', injectTo: 'head', attrs: { src: assetUrl('appearance-init.js'), 'data-extension-prefix': extensionPreferencePrefix(base) } });
       return tags;
     }
   };
 }
 
 export default defineConfig({
-  plugins: [deploymentPath(), workspaceThemes(), precompress(), {
+  plugins: [workspaceAssets(), precompress(), {
     name: 'pipal-watch-extension-approvals',
     enforce: 'pre',
     transform(_, id) {

@@ -1,3 +1,4 @@
+import { openWorkspace, send } from './actions.ts';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,19 +47,16 @@ test('downloads a usable patch and resumes verification in the same checkout aft
       if (call) return fauxAssistantMessage(call, { stopReason: 'toolUse' });
       expect(results.map(result => Boolean(result.isError))).toEqual([false, false, false, true]);
       return fauxAssistantMessage('The patch is attached. The lint check could not run because the linter is missing.');
-    } }, async ({ url, token }) => {
-      await page.goto(url);
-      await page.getByLabel('Access token').fill(token);
-      await page.getByRole('button', { name: 'Open workspace' }).click();
+    } }, async host => {
+      await openWorkspace(page, host);
       await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
-      const created = await page.request.post(url + 'api/v1/conversations', {
-        headers: { Origin: new URL(url).origin }, data: { location: 'local', project: 'pipal-scratch', yolo: true }
+      const created = await page.request.post(host.url + 'api/v1/conversations', {
+        headers: { Origin: new URL(host.url).origin }, data: { location: 'local', project: 'pipal-scratch', yolo: true }
       });
       await expect(created).toBeOK();
       const { id } = await created.json();
-      await page.goto(url + 'chats/' + id);
-      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Fix the typo and give me the Git patch.');
-      await page.getByRole('button', { name: 'Send' }).click();
+      await page.goto(host.url + 'chats/' + id);
+      await send(page, 'Fix the typo and give me the Git patch.');
       await expect(page.getByText('The patch is attached. The lint check could not run because the linter is missing.')).toBeVisible();
       await page.reload();
       const downloaded = page.waitForEvent('download');

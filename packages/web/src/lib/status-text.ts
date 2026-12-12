@@ -7,7 +7,7 @@ function waitLabel(retry: RetrySchedule, now: number) {
   return `in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
 }
 
-export function describeRetry(retry: RetrySchedule, attempt: number, action = 'Retrying the model request', now = Date.now()) {
+export function describeRetry(retry: RetrySchedule, attempt: number, action: string, now: number) {
   return `${action} ${waitLabel(retry, now)} (attempt ${attempt + 1}). ${modelFailureReasons[retry.reason]}`;
 }
 

@@ -4,7 +4,6 @@
     group: 'Chats' | 'Actions' | 'Extensions';
     label: string;
     detail?: string;
-    keywords?: string;
     run: () => void | Promise<void>;
   }
 
@@ -26,7 +25,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { getAbortSignal, onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
 
   let { items, shortcut, select, close, searchExtensions }: {
@@ -40,30 +39,28 @@
   let highlighted = $state('');
   let extra = $state.raw<SwitcherItem[]>([]);
   $effect(() => {
-    const needle = query.trim();
+    const term = query.trim();
     extra = [];
-    if (!needle || needle.startsWith('/')) return;
-    let active = true;
+    if (!term || term.startsWith('/')) return;
+    const signal = getAbortSignal();
     const timer = setTimeout(async () => {
-      const matches = await searchExtensions(needle);
-      if (active) extra = matches;
+      const matches = await searchExtensions(term);
+      if (!signal.aborted) extra = matches;
     }, 150);
-    return () => { clearTimeout(timer); active = false; };
+    return () => clearTimeout(timer);
   });
-  let groups = $derived.by(() => {
-    const needle = query.trim().toLowerCase();
-    let matches = items;
-    if (needle) {
-      const candidates = needle.startsWith('/') ? items.filter(item => item.group === 'Actions' && item.detail?.startsWith('/')) : items;
-      matches = candidates.map(item => ({
-        item,
-        score: Math.max(match(needle, item.label), match(needle, [item.detail, item.keywords].filter(Boolean).join(' ')) / 2)
-      })).filter(result => result.score > 0).sort((a, b) => b.score - a.score).map(result => result.item);
-    }
-    return Array.from(Map.groupBy([...matches, ...extra], item => item.group), ([group, rows]) => ({
-      group, rows: !needle && group === 'Chats' ? rows.slice(0, 6) : rows
-    }));
+  let needle = $derived(query.trim().toLowerCase());
+  let ranked = $derived.by(() => {
+    if (!needle) return items;
+    const candidates = needle.startsWith('/') ? items.filter(item => item.group === 'Actions' && item.detail?.startsWith('/')) : items;
+    return candidates.map(item => ({
+      item,
+      score: Math.max(match(needle, item.label), item.detail ? match(needle, item.detail) / 2 : 0)
+    })).filter(result => result.score > 0).sort((a, b) => b.score - a.score).map(result => result.item);
   });
+  let groups = $derived(Array.from(Map.groupBy(ranked.concat(extra), item => item.group), ([group, rows]) => ({
+    group, rows: !needle && group === 'Chats' ? rows.slice(0, 6) : rows
+  })));
   let visible = $derived(groups.flatMap(section => section.rows));
   let active = $derived(visible.find(item => item.id === highlighted) ?? visible[0]);
   const optionId = (item: SwitcherItem) => id + '-option-' + encodeURIComponent(item.id);

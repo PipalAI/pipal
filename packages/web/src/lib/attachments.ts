@@ -21,9 +21,10 @@ const fileTypes = new Map([
   ['jpg', 'image/jpeg'], ['gif', 'image/gif'], ['webp', 'image/webp'],
 ]);
 const binaryTypes = new Set(fileTypes.values());
+const fileHint = 'Choose UTF-8 text, a PNG, JPEG, GIF, WebP, or a PDF.';
 
-export function draftTextFiles(draft: Draft) {
-  return draft.attachments.flatMap(item => item.kind === 'text' ? [{ name: item.name, text: item.text }] : []);
+export function draftTextFiles(attachments: DraftAttachment[]) {
+  return attachments.flatMap(item => item.kind === 'text' ? [{ name: item.name, text: item.text }] : []);
 }
 
 export async function readAttachment(file: File): Promise<DraftAttachment> {
@@ -35,21 +36,25 @@ export async function readAttachment(file: File): Promise<DraftAttachment> {
     return { kind: 'upload', name: file.name, file, mimeType: type, size: file.size };
   }
   // A UTF-8 file that fits in the message has at most three bytes per UTF-16 code unit.
-  if (file.size > messageLimit * 3) throw new Error(`${file.name} exceeds the 32,768-character text limit. Choose UTF-8 text, a PNG, JPEG, GIF, WebP, or a PDF.`);
+  if (file.size > messageLimit * 3) throw new Error(`${file.name} exceeds the 32,768-character text limit. ${fileHint}`);
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
-  catch { throw new Error(`Could not read ${file.name}. Choose UTF-8 text, a PNG, JPEG, GIF, WebP, or a PDF.`); }
-  if (/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/u.test(text)) throw new Error(`${file.name} contains binary data. Choose UTF-8 text, a PNG, JPEG, GIF, WebP, or a PDF.`);
+  catch { throw new Error(`Could not read ${file.name}. ${fileHint}`); }
+  if (/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/u.test(text)) throw new Error(`${file.name} contains binary data. ${fileHint}`);
   return { kind: 'text', name: file.name, text };
 }
 
-export function validateDraft(draft: Draft) {
-  const binaries = draft.attachments.filter(item => item.kind === 'upload');
+// The caller commits the staged batch only after all files pass validation.
+export function addAttachment(attachments: DraftAttachment[], added: DraftAttachment, text: string) {
+  const missing = attachments.findIndex(item => item.kind === 'missing' && item.name === added.name);
+  if (missing >= 0) attachments[missing] = added;
+  else attachments.push(added);
+  const binaries = attachments.filter(item => item.kind === 'upload');
   if (binaries.length > attachmentCount) throw new Error('Attach up to four images or PDFs per message.');
   if (binaries.reduce((bytes, item) => bytes + item.size, 0) > attachmentBatchLimit) {
     throw new Error('The attached images and PDFs must total 20 MiB or less.');
   }
-  if (formatMessageText(draft.text.trim(), draftTextFiles(draft)).length > messageLimit) throw new Error('The message and text files must fit within 32,768 characters.');
+  if (formatMessageText(text.trim(), draftTextFiles(attachments)).length > messageLimit) throw new Error('The message and text files must fit within 32,768 characters.');
 }
 
 export async function uploadAttachments(attachments: DraftAttachment[], uploaded: () => void) {

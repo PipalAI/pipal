@@ -1,6 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { ExecutionError } from '@earendil-works/pi-durable/env';
@@ -11,39 +9,13 @@ import { manualClock } from '../../../tests/manual-clock.ts';
 import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
 import { createProjectTools } from '../src/project-shell.ts';
 import { publicWebExtension } from '../src/public-web.ts';
+import { attach, config as projectShell, creates, docker, engine, mockWorkspace } from './fixtures/docker.ts';
 
-const docker = vi.hoisted(() => vi.fn<(program: string, args: string[]) => Promise<{ stdout: string }>>());
-const attach = vi.hoisted(() => vi.fn<(args: string[]) => ChildProcess>());
-vi.mock('node:child_process', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  const { promisify } = await import('node:util');
-  return {
-    ...actual,
-    execFile: Object.assign(() => {}, { [promisify.custom]: docker }),
-    spawn: (program: string, args: string[], options: SpawnOptions) => program === 'docker' ? attach(args) : actual.spawn(program, args, options)
-  };
-});
+vi.mock('node:child_process', async () => (await import('./fixtures/docker.ts')).childProcess);
 
-const projectShell = { image: 'test-image', volume: 'test-volume' };
 const enabledExtensions = ['pipal.delegate', 'pipal.coding', 'pipal.bash'];
-const engine = async (_program: string, [kind, ...args]: string[]) => {
-  if (kind === 'inspect') {
-    const create = docker.mock.calls.find(([, command]) => command[0] === 'create' && command[2] === args.at(-1))![1];
-    return { stdout: create[create.indexOf('--mount') + 1].split('volume-subpath=')[1] };
-  }
-  return { stdout: kind === 'volume' ? JSON.stringify({ Name: args.at(-1), Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z' })
-    : kind === 'image' ? 'linux sha256:' + 'a'.repeat(64) : kind === 'info' ? '4' : '' };
-};
 let root: string;
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'pipal-isolated-project-'));
-  docker.mockReset().mockImplementation(engine);
-  // `docker start --attach --interactive` runs the created container's worker here, with `root` as /workspace.
-  attach.mockReset().mockImplementation(args => {
-    const create = docker.mock.calls.findLast(([, created]) => created[0] === 'create' && created[2] === args.at(-1))![1];
-    return spawn(process.execPath, create.slice(create.indexOf('node') + 1), { cwd: root });
-  });
-});
+beforeEach(async () => { root = await mockWorkspace(); });
 afterEach(async () => {
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
@@ -90,7 +62,7 @@ it('installs the enabled Docker tools behind the approval gate, which exempts re
         const approve = tool.name === 'git_clone' && JSON.parse(tool.approval.arguments).directory === 'requested';
         if (approve) {
           // The ungated read is the only call that reached Docker before this approval.
-          expect(docker.mock.calls.filter(([, args]) => args[0] === 'create')).toHaveLength(1);
+          expect(creates()).toHaveLength(1);
           expect(shell).not.toHaveBeenCalled();
         }
         await runtime.approveWorkspace(id, tool.approval.taskId, approve, tool.approval.park);
@@ -159,7 +131,7 @@ it('searches and reads public documentation in an offline Docker chat without st
 
 it('starts all Docker probes together and reports the engine failure first', async () => {
   const probes = new Map<string, PromiseWithResolvers<{ stdout: string }>>();
-  docker.mockImplementation((_program, [kind]) => {
+  docker.mockImplementation(([kind]) => {
     const pending = Promise.withResolvers<{ stdout: string }>();
     probes.set(kind, pending);
     return pending.promise;
@@ -174,16 +146,18 @@ it('starts all Docker probes together and reports the engine failure first', asy
 });
 
 it.each([
-  ['the engine is not running', undefined, 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'],
-  ['the volume is missing', 'volume', 'Error response from daemon: get test-volume: no such volume'],
-  ['the image is missing', 'image', 'Error response from daemon: No such image: test-image']
-])('starts without the Docker tools when %s and logs the cause', async (_case, failing, stderr) => {
-  docker.mockImplementation(async (program, args) => {
-    if (failing && args[0] !== failing) return engine(program, args);
+  ['the engine is not running', 'info', 'reach the Docker engine',
+    'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'],
+  ['the volume is missing', 'volume', 'inspect the Docker project volume test-volume',
+    'Error response from daemon: get test-volume: no such volume'],
+  ['the image is missing', 'image', 'inspect the project image test-image',
+    'Error response from daemon: No such image: test-image:latest']
+])('starts without the Docker tools when %s and logs the cause', async (_case, failing, action, stderr) => {
+  docker.mockImplementation(async args => {
+    if (args[0] !== failing) return engine(args);
     throw Object.assign(new Error(`Command failed: docker ${args.join(' ')}\n${stderr}\n`), { code: 1, killed: false, stdout: '', stderr: stderr + '\n' });
   });
-  const cause = await createProjectTools(projectShell).then(() => '', (error: Error) => error.message);
-  expect(cause).toContain(stderr);
+  const cause = `Could not ${action}: ${stderr}`;
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const dataDir = join(root, '.data');
   await (await createRuntime({ dataDir })).close();
@@ -225,8 +199,8 @@ it.each([
   try {
     const { id } = await runtime.create({ yolo: true });
     const observer = await runtime.create({});
-    docker.mockImplementation(async (program, args) => {
-      const reply = await engine(program, args);
+    docker.mockImplementation(async args => {
+      const reply = await engine(args);
       if (args[0] !== failing) return reply;
       if (typeof response === 'string') throw Object.assign(new Error('Command failed'), { code: 1, stderr: response });
       return { stdout: JSON.stringify({ ...JSON.parse(reply.stdout), ...response }) };
@@ -241,13 +215,13 @@ it.each([
     expect(await runtime.get(observer.id)).toMatchObject({ workspaceUnavailable: true });
 
     // The operator restores Docker with a new volume. Retry must probe it and preserve the old chats' pinned identity.
-    docker.mockImplementation(async (program, args) => {
-      const reply = await engine(program, args);
+    docker.mockImplementation(async args => {
+      const reply = await engine(args);
       return args[0] === 'volume' ? { stdout: JSON.stringify({ ...JSON.parse(reply.stdout), CreatedAt: '2026-12-02T00:00:00Z' }) } : reply;
     });
     docker.mockClear();
     await locations.save({ ...locations.settings() });
-    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(['info', 'volume', 'image']);
+    expect(docker.mock.calls.map(([args]) => args[0])).toEqual(['info', 'volume', 'image']);
     expect(locations.binding('docker')?.scope).toBeDefined();
     expect(locations.binding('docker')?.scope).not.toBe(original?.scope);
     expect(locations.settings().locations.find(location => location.id === 'docker')).not.toHaveProperty('error');
@@ -283,7 +257,7 @@ it('keeps a request from before a restart without Docker visible and decidable',
     for await (const view of after.watch(id, AbortSignal.timeout(5000))) {
       if (view.status === 'running') continue;
       expect(view.messages.filter(message => message.role === 'tool').map(({ name, failed }) => [name, failed])).toEqual([['bash', true]]);
-      expect(docker.mock.calls.some(([, args]) => args[0] === 'create')).toBe(false);
+      expect(creates()).toHaveLength(0);
       return;
     }
     throw new Error('The stale request was not settled.');
@@ -310,7 +284,7 @@ it('clones on demand into an isolated staging mount and publishes only completed
   const checkout = (directory: string, remote = url) => clone.execute({ directory, url: remote }, {} as never, { value: () => undefined } as never);
   let exitCode = 0;
   const network = vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async ([, , , name]) => {
-    const create = docker.mock.calls.find(([, args]) => args[0] === 'create' && args[2] === name)![1];
+    const create = creates().find(args => args[2] === name)!;
     const mount = create[create.indexOf('--mount') + 1];
     expect(mount).toMatch(/^type=volume,source=test-volume,target=\/workspace,volume-nocopy,volume-subpath=\.pipal-clone-[\w-]+$/);
     expect(create.filter(arg => arg === '--mount')).toHaveLength(1);
@@ -325,7 +299,7 @@ it('clones on demand into an isolated staging mount and publishes only completed
     await expect(checkout('sample', remote)).rejects.toThrow('repository URL');
   }
   await expect(checkout('../outside')).rejects.toThrow('directory name');
-  expect(docker.mock.calls.filter(([, args]) => args[0] === 'create')).toHaveLength(0);
+  expect(creates()).toHaveLength(0);
   exitCode = 128;
   await expect(checkout('sample')).rejects.toThrow('Git clone exited with code 128');
   expect(await readdir(root)).toEqual([]);
@@ -335,9 +309,8 @@ it('clones on demand into an isolated staging mount and publishes only completed
   expect(await readdir(root)).toEqual(['sample']);
   expect(await readFile(join(root, 'sample', 'README'), 'utf8')).toBe('fixture');
   expect(network).toHaveBeenCalledTimes(2);
-  const creates = docker.mock.calls.map(([, args]) => args).filter(args => args[0] === 'create');
-  expect(creates.filter(args => args.includes('node')).every(args => args.includes('--network=none'))).toBe(true);
-  docker.mockImplementation((program, args) => args[0] === 'inspect' ? Promise.resolve({ stdout: '<no value>' }) : engine(program, args));
+  expect(creates().filter(args => args.includes('node')).every(args => args.includes('--network=none'))).toBe(true);
+  docker.mockImplementation(args => args[0] === 'inspect' ? Promise.resolve({ stdout: '<no value>' }) : engine(args));
   await expect(checkout('another')).rejects.toThrow('volume-subpath');
   expect(network).toHaveBeenCalledTimes(2);
   expect(await readdir(root)).toEqual(['sample']);
@@ -383,8 +356,7 @@ it.each([
   const clock = manualClock();
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const answering = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
-  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } },
-    );
+  const project = await loadWorkspaceLocations({ dataDir: root, enabledExtensions, projectShell: { ...projectShell, allow_git_clone: true } });
   await project.workspaceApproval.locations.save({ enabled: ['docker'], defaultLocation: 'docker', revision: 0 });
   vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(async (_argv, options, ctx) => {
     options?.onOutput?.('working\n', ctx, { stream: 'stderr' });
@@ -418,12 +390,11 @@ it.each([
       break;
     }
     await started.promise;
-    const worker = id;
     await clock.advance(180_000);
-    expect((await runtime.get(worker)).status).toBe('running');
+    expect((await runtime.get(id)).status).toBe('running');
     finish.resolve();
     await answering.promise;
-    expect((await runtime.get(worker)).messages.findLast(message => message.role === 'tool'))
+    expect((await runtime.get(id)).messages.findLast(message => message.role === 'tool'))
       .toMatchObject({ name: call.name, failed: timedOut, text: expect.stringContaining(result) });
     await clock.advance(89_999);
     expect((await runtime.get(id)).status).toBe('running');

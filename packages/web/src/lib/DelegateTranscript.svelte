@@ -1,17 +1,16 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { getAbortSignal, onDestroy } from 'svelte';
   import type { ConversationSnapshot } from '@pipal/core/contracts';
   import { Transcript } from './transcript.svelte';
   import { watchConversation } from './watch-conversation';
-  import { api, ApiError } from './api';
+  import { getUnauthorizedHandler, request } from './api';
   import TranscriptView from './TranscriptView.svelte';
 
-  let { id, name, live, result, failed, unauthorized }: {
-    id: string; name: string; live: boolean; result: string; failed: boolean;
-    unauthorized: (error: ApiError) => void;
+  let { id, name, live, failure }: {
+    id: string; name: string; live: boolean; failure?: string;
   } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   const transcript = new Transcript();
-  let snapshot = $derived(transcript.snapshot);
   let error = $state('');
   let paging = $state(false);
   let retry = $state(0);
@@ -19,20 +18,19 @@
   onDestroy(() => { mounted = false; });
 
   function report(cause: unknown) {
-    if (cause instanceof ApiError && cause.status === 401) unauthorized(cause);
-    else error = cause instanceof Error ? cause.message : 'Could not load the transcript.';
+    if (!handleUnauthorized(cause)) error = cause instanceof Error ? cause.message : 'Could not load the transcript.';
   }
   $effect(() => {
     const path = 'conversations/' + id;
     const subscribe = live;
     void retry;
-    let active = true;
+    const signal = getAbortSignal();
     let stopWatching: (() => void) | undefined;
     error = '';
     async function load() {
       try {
-        const first = await api<ConversationSnapshot>(path);
-        if (!active) return;
+        const first = await request<ConversationSnapshot>(path, { signal });
+        if (signal.aborted) return;
         transcript.apply(first);
         if (!subscribe) return;
         stopWatching = watchConversation(id, next => {
@@ -40,10 +38,10 @@
           transcript.apply(next);
         }, () => { error = 'Reconnecting to the transcript…'; },
         () => { error = 'Reload to use this server version.'; });
-      } catch (cause) { if (active) report(cause); }
+      } catch (cause) { if (!signal.aborted) report(cause); }
     }
     void load();
-    return () => { active = false; stopWatching?.(); };
+    return () => stopWatching?.();
   });
 
   async function loadEarlier() {
@@ -61,14 +59,14 @@
 <section class="delegate-transcript transcript-flow" aria-label={name + ' transcript'}>
   {#if error}
     <p role="alert">{error} <button type="button" onclick={() => retry++}>Retry</button></p>
-  {:else if !snapshot}
+  {:else if !transcript.snapshot}
     <p role="status">Loading transcript…</p>
   {/if}
   {#if transcript.before}
     <button type="button" onclick={loadEarlier} disabled={paging}>Load earlier messages</button>
   {/if}
-  <TranscriptView {transcript} {unauthorized} assistantName={name} userName="Delegated task" waitingFor={live ? name : null} connected={live && !error}/>
-  {#if failed && result}<div class="error">{result}</div>{/if}
+  <TranscriptView {transcript} assistantName={name} userName="Delegated task" waitingFor={live ? name : null} connected={live && !error}/>
+  {#if failure}<div class="error">{failure}</div>{/if}
 </section>
 
 <style>

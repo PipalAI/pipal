@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
-  import { ApiError, request } from './api';
+  import { api, getUnauthorizedHandler } from './api';
   import Icon from './Icon.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
 
@@ -9,10 +9,11 @@
   let nameInput: HTMLInputElement;
   onMount(() => { void tick().then(() => nameInput?.focus()); });
 
-  let { initial, once, draft, serviceChecks, busy, dirty = $bindable(false), save, cancel, unauthorized }: {
+  let { initial, once, draft, serviceChecks, busy, dirty = $bindable(false), save, cancel }: {
     initial?: Routine; once: boolean; draft: string; serviceChecks: boolean; busy: boolean; dirty?: boolean; save: (input: RoutineInput) => Promise<void>;
-    cancel: () => void; unauthorized: (error: ApiError) => void;
+    cancel: () => void;
   } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   const original = untrack(() => initial);
   const preset = frequencyOf(original?.schedule);
   const later = new Date(Date.now() + 3600_000);
@@ -39,7 +40,8 @@
     return { kind: 'cron', timezone: zone, expression: frequency === 'cron' ? expression.trim() : [minute, hour, '*', '*', weekday].join(' ') };
   });
   const startingSchedule = original?.schedule ?? untrack(() => schedule);
-  let unchanged = $derived(!!original && sameSchedule(original.schedule, schedule));
+  let scheduleChanged = $derived(!sameSchedule(startingSchedule, schedule));
+  let unchanged = $derived(!!original && !scheduleChanged);
   // A paused routine keeps its pause when saved, so its preview shows what resuming now would schedule.
   const paused = original?.state === 'paused';
   let preview = $state<{ at: number; zone: string } | null>(null);
@@ -47,7 +49,7 @@
   let serviceIssue = $derived(condition && !serviceNamePattern.test(condition.name));
   let canSave = $derived(!!name.trim() && !!prompt.trim() && !!(preview || unchanged) && !serviceIssue);
   $effect(() => {
-    dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || !sameSchedule(startingSchedule, schedule)
+    dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || scheduleChanged
       || !sameRoutineCondition(original?.condition, condition);
   });
   $effect(() => {
@@ -66,14 +68,10 @@
     const signal = getAbortSignal();
     const timer = setTimeout(async () => {
       try {
-        const result = await request<{ nextRunAt: number }>('routines/preview', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(candidate), signal
-        });
+        const result = await api<{ nextRunAt: number }>('routines/preview', 'POST', candidate, signal);
         if (!signal.aborted) preview = { at: result.nextRunAt, zone: candidate.timezone };
       } catch (error) {
-        if (signal.aborted) return;
-        if (error instanceof ApiError && error.status === 401) unauthorized(error);
-        else issue = (error instanceof Error && error.message) || 'Could not preview this schedule.';
+        if (!signal.aborted && !handleUnauthorized(error)) issue = (error instanceof Error && error.message) || 'Could not preview this schedule.';
       }
     }, 180);
     return () => clearTimeout(timer);

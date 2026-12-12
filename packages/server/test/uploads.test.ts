@@ -24,8 +24,10 @@ async function prepareImage(id: string) {
   return image;
 }
 
-it('lazily shares one processor with a five-second idle time across uploads and project reads', async () => {
-  const bytes = createCanvas(2, 2).toBuffer('image/png');
+it('passes through a static PNG using one lazily shared processor across uploads and project reads', async () => {
+  const canvas = createCanvas(2, 2);
+  canvas.getContext('2d').fillRect(0, 0, 2, 2);
+  const bytes = canvas.toBuffer('image/png');
   const data = bytes.toString('base64');
   const coding = projectCoding({
     exclusive: (_ctx, operation) => operation(),
@@ -55,11 +57,11 @@ it.each(animations)('keeps the original %s animation and sends a still to the mo
   expect(Buffer.from(await (await uploads.original(info)).arrayBuffer())).toEqual(bytes);
 });
 
-it.each(['image/png', 'image/jpeg', 'image/webp'] as const)('keeps a small static %s byte-for-byte in model input', async mimeType => {
+it.each(['image/jpeg', 'image/webp'] as const)('keeps a small static %s byte-for-byte in model input', async mimeType => {
   const canvas = createCanvas(2, 2);
   const ctx = canvas.getContext('2d');
   ctx.fillRect(0, 0, 2, 2);
-  const bytes = mimeType === 'image/png' ? canvas.toBuffer('image/png') : canvas.toBuffer(mimeType);
+  const bytes = canvas.toBuffer(mimeType);
   const { id } = await uploads.save('static.' + mimeType.split('/')[1], mimeType, bytes);
   expect(await prepareImage(id)).toEqual({ type: 'image', mimeType, data: bytes.toString('base64') });
 });

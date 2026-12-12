@@ -3,16 +3,16 @@ import type { UiCommand, UiComponent, UiExtension } from './ui-extensions';
 const slots = ['newConversation', 'composerActions', 'sidebar', 'headerActions', 'appearance'] as const;
 export type UiSlotEntry = { id: string; component: UiComponent };
 
-export interface UiRegistry {
-  ids: string[];
-  commands: UiCommand[];
-  search: { id: string; search: NonNullable<UiExtension['search']> }[];
-  sidebar: UiSlotEntry[];
-  headerActions: UiSlotEntry[];
-  appearance: UiSlotEntry[];
-  newConversation: UiSlotEntry[];
-  composerActions: UiSlotEntry[];
-  errors: string[];
+export class UiRegistry {
+  ids: string[] = [];
+  commands: UiCommand[] = [];
+  search: { id: string; search: NonNullable<UiExtension['search']> }[] = [];
+  sidebar: UiSlotEntry[] = [];
+  headerActions: UiSlotEntry[] = [];
+  appearance: UiSlotEntry[] = [];
+  newConversation: UiSlotEntry[] = [];
+  composerActions: UiSlotEntry[] = [];
+  errors: string[] = [];
 }
 
 export function installedModules(): Record<string, () => Promise<UiExtension>> {
@@ -32,7 +32,7 @@ export async function loadUiExtensions(
   modules = installedModules(),
   disabled: ReadonlySet<string> = new Set()
 ): Promise<UiRegistry> {
-  const registry: UiRegistry = { ids: [], search: [], sidebar: [], headerActions: [], appearance: [], commands: [], newConversation: [], composerActions: [], errors: [] };
+  const registry = new UiRegistry();
   const commands = new Set(reservedCommands);
   const ids = Object.keys(modules).filter(id => !disabled.has(id)).sort();
   const imports = await Promise.allSettled(ids.map(async id => modules[id]()));

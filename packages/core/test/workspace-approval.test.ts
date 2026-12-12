@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { approvalDetails, approvalKey, approvalPark, decisionPark, visibleArguments } from '../src/workspace-approval.ts';
+import { approvalDetails, approvalKey, approvalPark, decisionPark } from '../src/workspace-approval.ts';
+import { visibleArguments } from '../src/contracts.ts';
 
 const escape = (...units: number[]) => units.map(unit => '\\' + 'u' + unit.toString(16).padStart(4, '0')).join('');
 

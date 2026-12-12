@@ -28,7 +28,7 @@
 </script>
 
 <details bind:open class="search-activity">
-  <summary class="group-heading">
+  <summary class="group-heading activity-heading">
     <span class="caret"><Icon name="chevron" /></span>
     <strong>Web search</strong>
     <span class="count">· {searches.length} {searches.length === 1 ? 'call' : 'calls'}</span>
@@ -50,7 +50,7 @@
         <span class="node"><Icon name={action.icon} /></span>
         {#if inputs.length}
           <details class="call">
-            <summary class="call-heading">
+            <summary class="call-heading activity-heading">
               <strong>{action.label}</strong>
               <span class="preview">{previewText(inputs[0], search)}</span>
               {#if queries.length > 1}<span class="extra">+{queries.length - 1} {queries.length === 2 ? 'query' : 'queries'}</span>{/if}
@@ -73,16 +73,11 @@
 
 <style>
   .search-activity { margin:0 0 .75rem; }
-  .group-heading, .call-heading { display:flex; align-items:center; gap:.4rem; list-style:none; }
-  summary::-webkit-details-marker { display:none; }
-  summary:focus-visible { outline-offset:-2px; }
-  .caret, .node, .success { display:inline-flex; align-items:center; }
-  .caret { flex:none; color:var(--muted); }
-  .caret :global(svg) { width:12px; height:12px; }
-  details[open] > summary > .caret { transform:rotate(90deg); }
+  .group-heading, .call-heading { gap:.4rem; }
+  .node, .success { display:inline-flex; align-items:center; }
+  .caret { align-items:center; flex:none; color:var(--muted); }
   strong { font-weight:550; }
   .count, .group-status, .preview, .extra, .status { color:var(--muted); }
-  .group-status { display:flex; flex-wrap:wrap; justify-content:end; gap:.4rem; margin-inline-start:auto; font-size:.72rem; }
   .success { color:var(--pipal-accent); }
   ol { margin:0; padding:.35rem .7rem; list-style:none; border-top:1px solid var(--line); }
   li { position:relative; display:grid; grid-template-columns:1rem minmax(0,1fr) auto; align-items:start; column-gap:.45rem; }

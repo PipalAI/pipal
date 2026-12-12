@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@earendil-works/chord/context';
 import { defineTool } from '@earendil-works/pi-durable';
-import { backgroundJobsDefinition, bashBackgroundDefinition, stopBackgroundJobDefinition } from './project-tool-definitions.ts';
+import { jsonToolResult } from './extensions.ts';
+import { backgroundJobsDefinition, bashBackgroundDefinition, checkBashCommand, stopBackgroundJobDefinition } from './project-tool-definitions.ts';
 
 const worker = fileURLToPath(new URL('./local-background-worker.mjs', import.meta.url));
 const jobId = /^\d{13}-[0-9a-f]{16}$/;
@@ -21,10 +22,6 @@ type JobStatus = {
   id: string; state: string; updatedAt: number; description?: string; outputTail?: string;
   exitCode?: number | null; signal?: string | null; error?: string;
 };
-
-function result(value: unknown) {
-  return { output: [{ type: 'text' as const, text: JSON.stringify(value) }] };
-}
 
 async function readStatus(directory: string): Promise<JobStatus | undefined> {
   try { return JSON.parse(await readFile(join(directory, statusFile), 'utf8')); }
@@ -57,7 +54,7 @@ export function localBackgroundJobTools(root: string, binding: (ctx: Context) =>
     defineTool({
       ...bashBackgroundDefinition,
       async execute({ command, description, working_dir, timeout = 3600 }, _api, ctx) {
-        if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
+        checkBashCommand(command);
         const project = binding(ctx);
         const projectDirectory = join(root, project.scope);
         const now = Date.now();
@@ -76,13 +73,13 @@ export function localBackgroundJobTools(root: string, binding: (ctx: Context) =>
           await rm(directory, { recursive: true, force: true });
           throw new Error(started.stderr.trim() || 'Could not launch the background job.');
         }
-        return result(summary(await readStatus(directory) ?? initial));
+        return jsonToolResult(summary(await readStatus(directory) ?? initial));
       }
     }),
     defineTool({
       ...backgroundJobsDefinition,
       async execute({ id }, _api, ctx) {
-        if (id !== undefined) return result(visible((await find(id, ctx)).status));
+        if (id !== undefined) return jsonToolResult(visible((await find(id, ctx)).status));
         const root = projectJobs(ctx);
         const entries = await readdir(root).catch((error: NodeJS.ErrnoException) => {
           if (error.code === 'ENOENT') return [];
@@ -90,20 +87,20 @@ export function localBackgroundJobTools(root: string, binding: (ctx: Context) =>
         });
         const recent = entries.filter(name => jobId.test(name)).sort().reverse().slice(0, 20);
         const jobs = await Promise.all(recent.map(name => readStatus(join(root, name))));
-        return result({ jobs: jobs.flatMap(status => status ? [summary(status)] : []) });
+        return jsonToolResult({ jobs: jobs.flatMap(status => status ? [summary(status)] : []) });
       }
     }),
     defineTool({
       ...stopBackgroundJobDefinition,
       async execute({ id }, _api, ctx) {
         const { directory, status } = await find(id, ctx);
-        if (terminal.has(status.state)) return result(summary(status));
+        if (terminal.has(status.state)) return jsonToolResult(summary(status));
         ctx.abortSignal?.throwIfAborted();
         // Only the supervising worker signals its command; stale PIDs cannot target another process.
         await writeFile(join(directory, stopFile), '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'EEXIST') throw error;
         });
-        return result({ id, stopRequested: true });
+        return jsonToolResult({ id, stopRequested: true });
       }
     })
   ];

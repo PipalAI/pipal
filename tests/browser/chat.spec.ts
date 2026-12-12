@@ -1,5 +1,6 @@
+import { openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
 import { test as base, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import type { ConversationSnapshot } from '@pipal/core/contracts';
+import { formatMessageText, messageLimit, type ConversationSnapshot } from '@pipal/core/contracts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,8 +11,9 @@ import pipal from '../../package.json' with { type: 'json' };
 
 type Harness = { origin: string; url: string; token: string };
 
-const test = base.extend<{ apiKeyModel: string; harness: Harness }>({
+const test = base.extend<{ apiKeyModel: string; harness: Harness; message: Locator }>({
   apiKeyModel: ['', {option:true}],
+  message: async ({ page }, use) => use(page.getByRole('textbox', { name: 'Message', exact: true })),
   harness: async ({apiKeyModel}, use) => {
     const basePath = (await readFile('packages/web/build/pipal-base-path.txt', 'utf8')).trim().slice(0, -1);
     const temp = await mkdtemp(join(tmpdir(),'pipal-browser-'));
@@ -47,16 +49,6 @@ async function openChatOptions(button: Locator) {
   await button.click();
 }
 
-async function signIn(page: Page, token: string) {
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button',{name:'Open workspace'}).click();
-}
-
-async function openWorkspace(page: Page, harness: Harness) {
-  await page.goto(harness.url);
-  await signIn(page, harness.token);
-}
-
 async function seedChats(request: APIRequestContext, harness: Harness, titles: string[], archivedTitle?: string) {
   const api = harness.url + '/api/v1';
   const headers = { Origin: harness.origin };
@@ -77,41 +69,67 @@ async function seedChats(request: APIRequestContext, harness: Harness, titles: s
   return chats;
 }
 
-function streamSnapshot(page: Page, snapshot: ConversationSnapshot) {
-  return page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => route.fulfill({
-    contentType: 'text/event-stream',
-    body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
-  }));
+async function openSnapshot(page: Page, harness: Harness, snapshot: ConversationSnapshot) {
+  await streamSnapshot(page, snapshot);
+  await page.goto(harness.url + '/chats/' + snapshot.id);
 }
 
-test('uses one agent and restores an unsent draft after reload', async ({page,harness}) => {
-  await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
-  await message.fill('Keep the unsent review.');
-  await page.reload();
-  await expect(message).toHaveValue('Keep the unsent review.');
-  await page.getByRole('button', {name:/^Runtime settings/}).click();
-  await expect(page.getByRole('combobox', {name:'Profile', exact:true})).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Control+k');
-  await expect(page.getByRole('dialog', {name:'Quick switcher'}).getByRole('group', {name:'Profiles', exact:true})).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  const creation = page.waitForRequest(request => request.method() === 'POST'
-    && request.url() === harness.url + '/api/v1/conversations');
-  await page.getByRole('button', {name:'Send', exact:true}).click();
-  expect((await creation).postDataJSON()).not.toHaveProperty('profile');
-  await expect(page.locator('.markdown')).toHaveText('Local echo: Keep the unsent review.');
-  await page.reload();
-  await expect(page.locator('article.user')).toContainText('Keep the unsent review.');
-  await expect(message).toHaveValue('');
+async function captureClipboard(page: Page) {
+  let copied: string | undefined;
+  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: Reflect.get(window, 'captureCopy') });
+  });
+  return () => copied;
+}
+
+function conversationPosts(page: Page) {
+  const urls: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes('/conversations')) urls.push(request.url());
+  });
+  return urls;
+}
+
+// Let the server accept the first POST but drop its reply, then capture every retry.
+async function loseFirstReply(page: Page, url: string, status: number) {
+  const bodies: { requestId: string; timezone?: string }[] = [];
+  await page.route(url, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    bodies.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    expect(response.status()).toBe(status);
+    if (bodies.length === 1) return route.abort('failed');
+    await route.fulfill({ response });
+  });
+  return bodies;
+}
+
+test('loads sign-in options once and retries a failed lookup', async ({page,harness}) => {
+  let lookups = 0;
+  await page.route('**/api/v1/access', route => {
+    lookups++;
+    return route.continue();
+  });
+  await page.goto(harness.url);
+  await expect(page.getByLabel('Access token')).toBeVisible();
+  expect(lookups).toBe(1);
+  await signIn(page, harness.token);
+  await expect(page.getByLabel('Message', {exact:true})).toBeVisible();
+  await page.route('**/api/v1/access', route => route.abort(), {times:1});
+  await page.getByLabel('Message', {exact:true}).fill('/settings');
+  await page.getByLabel('Message', {exact:true}).press('Enter');
+  await page.getByRole('button', {name:'Sign out', exact:true}).click();
+  await expect(page.getByRole('alert')).toHaveText('Could not load sign-in options.');
+  await page.getByRole('button', {name:'Retry', exact:true}).click();
+  await expect(page.getByLabel('Access token')).toBeVisible();
 });
 
-test('keeps the new-chat composer above the keyboard as a draft grows', async ({page,harness,isMobile}) => {
+test('keeps the new-chat composer above the keyboard as a draft grows', async ({page,harness,isMobile,message}) => {
   const defaultViewport = page.viewportSize()!;
   await page.setViewportSize({width:384, height:440});
   await openWorkspace(page, harness);
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /\binteractive-widget=resizes-content\b/);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const composer = page.locator('[data-pipal-region="composer"]');
   const header = page.locator('[data-pipal-region="header"]');
   async function expectComposerToFit() {
@@ -158,14 +176,13 @@ test('keeps the end of an overflowing welcome region next to the composer', asyn
   await expect(marker).toBeInViewport({ratio:1});
 });
 
-test('follows transcript resizes until the reader scrolls up', async ({page,harness}) => {
+test('follows transcript resizes until the reader scrolls up', async ({page,harness,message}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Long transcript']);
   snapshot.status = 'stopped';
   snapshot.messages = Array.from({length:35}, (_, i) => ({id:String(i + 1), role:'user', text:'Message ' + (i + 1)}));
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
   const transcript = page.locator('.transcript');
-  const distanceFromEnd = () => transcript.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const distanceFromEnd = () => fromEnd(transcript);
   await expect(transcript.locator('article')).toHaveCount(35);
   await expect.poll(distanceFromEnd).toBeLessThan(2);
   const {width,height} = page.viewportSize()!;
@@ -176,12 +193,10 @@ test('follows transcript resizes until the reader scrolls up', async ({page,harn
   await expect(latest).toBeVisible();
   await page.setViewportSize({width, height});
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  expect(await transcript.evaluate(el => el.scrollTop)).toBe(0);
+  expect(await scrollTop(transcript)).toBe(0);
   await expect(latest).toBeVisible();
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   await page.route('**/conversations/' + snapshot.id + '/messages', route => route.fulfill({status:202, json:{}}));
-  await message.fill('Continue from here.');
-  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await sendMessage(page, 'Continue from here.');
   await expect(message).toHaveValue('');
   await expect.poll(distanceFromEnd).toBeLessThan(2);
 });
@@ -216,7 +231,6 @@ test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isM
   if (isMobile) await navigation.click();
   await settingsButton.click();
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
-  await expect(settings).toBeVisible();
   await expect(settings.getByText('Pipal v' + pipal.version, { exact: true })).toBeVisible();
   const account = settings.getByRole('tab', { name: 'Account' });
   const extensions = settings.getByRole('tab', { name: 'Extensions' });
@@ -240,6 +254,7 @@ test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isM
   await page.keyboard.press('Meta+k');
   const switcher = page.getByRole('dialog', { name: 'Quick switcher' });
   await expect(switcher.getByRole('combobox')).toBeFocused();
+  await expect(switcher.getByRole('group', { name: 'Profiles', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(switcher).toBeHidden();
 
@@ -267,8 +282,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await expect(composerFooter.getByRole('textbox', {name:'Message', exact:true})).toBeVisible();
   const prompt = ['A sample', '', '| Approach | Details |', '| --- | ---: |', '| SDK | Runs on the backend |',
     '', '[The next step](https://example.org/next).', '', '- [x] Done', '', '![Diagram](https://example.org/diagram.png)', '', '```txt','hello','```','','<button>injected control</button>', 'seeds '.repeat(240)].join('\n');
-  await page.getByLabel('Message',{exact:true}).fill(prompt);
-  await page.getByRole('button',{name:'Send'}).click();
+  await sendMessage(page, prompt);
   await expect(page.getByRole('button',{name:'Stop'})).toBeVisible();
   const chat = (await (await page.request.get(harness.url + '/api/v1/conversations')).json())[0];
   await expect(page).toHaveURL(harness.url + '/chats/' + chat.id);
@@ -304,7 +318,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
     await transcript.evaluate(el => el.getBoundingClientRect().bottom));
   await latest.click();
   await expect(latest).toBeHidden();
-  expect(await transcript.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+  expect(await fromEnd(transcript)).toBeLessThan(2);
   await expect(page.locator('.markdown').getByRole('button',{name:'injected control', exact:true})).toHaveCount(0);
   if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
   const history = page.getByRole('navigation', {name:'Conversations'});
@@ -353,15 +367,9 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await page.getByRole('link',{name:'First run',exact:true}).click();
   await expect(message).toHaveValue('Unsent follow-up');
   if (isMobile) await page.getByRole('button',{name:'Open navigation'}).click();
-  const settingsButton = page.getByRole('button',{name:'Settings',exact:true});
   await expect(page.getByRole('button',{name:'Sign out'})).toHaveCount(0);
-  await settingsButton.click();
-  const settings = page.getByRole('dialog',{name:'Settings',exact:true});
-  await expect(settings).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(settingsButton).toBeFocused();
-  await settingsButton.click();
-  await settings.getByRole('button',{name:'Sign out'}).click();
+  await page.getByRole('button',{name:'Settings',exact:true}).click();
+  await page.getByRole('dialog',{name:'Settings',exact:true}).getByRole('button',{name:'Sign out'}).click();
   await expect(page.getByLabel('Access token')).toBeVisible();
   await page.reload();
   await signIn(page, harness.token);
@@ -396,9 +404,8 @@ test('shows reconnecting by the composer and keeps the title on its own line', a
   await expect(status).toHaveCSS('clip-path', 'inset(50%)');
 });
 
-test('runs an extension command from the composer and quick switcher', async ({page,harness}) => {
+test('runs an extension command from the composer and quick switcher', async ({page,harness,message}) => {
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const prefix = 'Help me understand this concept with a concrete example: ';
   await message.fill('/start');
   await page.getByRole('option', {name:/\/starter/}).click();
@@ -412,10 +419,9 @@ test('runs an extension command from the composer and quick switcher', async ({p
   expect(await (await page.request.get(harness.url + '/api/v1/conversations')).json()).toEqual([]);
 });
 
-test('disables and re-enables an installed browser extension in Settings', async ({page, harness, isMobile}) => {
+test('disables and re-enables an installed browser extension in Settings', async ({ page, harness, isMobile, message }) => {
   await openWorkspace(page, harness);
   const starter = page.getByRole('button', {name:'Conversation starters', exact:true});
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const settings = page.getByRole('dialog', {name:'Settings', exact:true});
   const enabled = settings.getByRole('checkbox', {name:'prompt-starters', exact:true});
   const apply = settings.getByRole('button', {name:'Reload to apply'});
@@ -453,9 +459,8 @@ test('disables and re-enables an installed browser extension in Settings', async
   await expect(page.getByRole('option', {name:/\/starter/})).toBeVisible();
 });
 
-test('restores each draft and retries a lost create or send reply only on request', async ({page,harness}) => {
+test('restores each draft and retries a lost create or send reply only on request', async ({page,harness,message}) => {
   const [other] = await seedChats(page.request, harness, ['Other chat']);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const send = page.getByRole('button', {name:'Send', exact:true});
   const file = { name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('File contents') };
   const attach = page.getByLabel('Choose text files, images, or PDFs');
@@ -465,23 +470,8 @@ test('restores each draft and retries a lost create or send reply only on reques
   await message.fill('Read the note');
   await attach.setInputFiles(file);
   const api = harness.url + '/api/v1/conversations';
-  const created: string[] = [];
-  const posted: string[] = [];
-  await page.route(api, async route => {
-    if (route.request().method() !== 'POST') return route.continue();
-    created.push(route.request().postDataJSON().requestId);
-    const response = await route.fetch();
-    expect(response.status()).toBe(201);
-    if (created.length === 1) return route.abort('failed');
-    await route.fulfill({response});
-  });
-  await page.route('**/conversations/*/messages', async route => {
-    posted.push(route.request().postDataJSON().requestId);
-    const response = await route.fetch();
-    expect(response.status()).toBe(202);
-    if (posted.length === 1) return route.abort('failed');
-    await route.fulfill({response});
-  });
+  const created = await loseFirstReply(page, api, 201);
+  const posted = await loseFirstReply(page, '**/conversations/*/messages', 202);
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('Could not reach Pipal.');
   await page.reload();
@@ -499,6 +489,7 @@ test('restores each draft and retries a lost create or send reply only on reques
   await attach.setInputFiles(file);
   await send.click();
   await expect(message).toHaveValue('');
+  expect(created[0]).not.toHaveProperty('profile');
   expect(created).toEqual([created[0], created[0]]);
   expect(posted).toEqual([posted[0], posted[0]]);
   expect(await (await page.request.get(api)).json()).toHaveLength(2);
@@ -514,7 +505,7 @@ test('restores each draft and retries a lost create or send reply only on reques
   await expect(message).toHaveValue('');
 });
 
-test('sends the browser timezone and preserves it across lost-reply retries after a timezone change', async ({page,harness}) => {
+test('sends the browser timezone and preserves it across lost-reply retries after a timezone change', async ({page,harness,message}) => {
   await page.addInitScript(() => {
     const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
     Intl.DateTimeFormat.prototype.resolvedOptions = function() {
@@ -522,16 +513,8 @@ test('sends the browser timezone and preserves it across lost-reply retries afte
     };
   });
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const send = page.getByRole('button', {name:'Send', exact:true});
-  const posted: { requestId: string; timezone?: string; text: string }[] = [];
-  await page.route('**/conversations/*/messages', async route => {
-    posted.push(route.request().postDataJSON());
-    const response = await route.fetch();
-    expect(response.status()).toBe(202);
-    if (posted.length === 1) return route.abort('failed');
-    await route.fulfill({ response });
-  });
+  const posted = await loseFirstReply(page, '**/conversations/*/messages', 202);
   await message.fill('Every morning at 9 AM.');
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('Could not reach Pipal.');
@@ -556,13 +539,12 @@ test('omits the browser timezone when detection is unavailable', async ({page,ha
   });
   await openWorkspace(page, harness);
   const request = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/messages'));
-  await page.getByRole('textbox', {name:'Message', exact:true}).fill('Hello.');
-  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await sendMessage(page, 'Hello.');
   expect((await request).postDataJSON()).not.toHaveProperty('timezone');
   await expect(page.locator('.markdown')).toHaveText('Local echo: Hello.');
 });
 
-test('can send a draft when tab storage is full', async ({page,harness}) => {
+test('can send a draft when tab storage is full', async ({page,harness,message}) => {
   await page.addInitScript(() => {
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
@@ -571,7 +553,6 @@ test('can send a draft when tab storage is full', async ({page,harness}) => {
     };
   });
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   await message.fill('Keep working');
   const warning = page.getByText('This browser could not save your draft for reload.');
   await expect(warning).toBeVisible();
@@ -581,51 +562,65 @@ test('can send a draft when tab storage is full', async ({page,harness}) => {
   await expect(warning).toHaveCount(0);
 });
 
-test('starts a conversation with an editable starter', async ({page,harness}) => {
+test('switches prompt starters, restores edits after reload and sends the draft once', async ({page,harness,message}) => {
   await openWorkspace(page, harness);
-  await page.getByRole('button', {name:'Conversation starters', exact:true}).click();
-  const starters = page.getByRole('group', {name:'Conversation starters'});
-  await starters.getByRole('button', {name:'Review a patch'}).click();
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
-  await expect(message).toBeFocused();
-  await expect(message).toHaveValue(/\S/);
-  await expect(page).toHaveURL(harness.url + '/chats/new');
-  expect(await (await page.request.get(harness.url + '/api/v1/conversations')).json()).toEqual([]);
-  const text = (await message.inputValue()) + ' Check the parsing change.';
-  await message.fill(text);
-  await page.getByRole('button', {name:'Send', exact:true}).click();
-  await expect(page.locator('article.user')).toContainText('Check the parsing change.');
-  const id = new URL(page.url()).pathname.split('/').pop();
-  const snapshot: ConversationSnapshot = await (await page.request.get(harness.url + '/api/v1/conversations/' + id)).json();
-  expect(snapshot.messages[0].text).toBe(text.trim());
-});
-
-test('switches prompt starters while preserving the draft', async ({page,harness}) => {
-  await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const starters = page.getByRole('group', {name:'Conversation starters'});
   const showStarters = page.getByRole('button', {name:'Conversation starters', exact:true});
+  async function choose(name: string) {
+    await showStarters.click();
+    await starters.getByRole('button', {name}).click();
+  }
+  const review = 'Review this patch and highlight the most consequential issues: ';
+  await choose('Review a patch');
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue(review);
   const body = 'The parser reads one line.\n\nIt accepts blank lines.';
   await message.fill(body);
-  await showStarters.click();
-  await starters.getByRole('button', {name:'Explain a concept'}).click();
+  await choose('Explain a concept');
   await expect(message).toHaveValue('Help me understand this concept with a concrete example: ' + body);
-  const findGaps = starters.getByRole('button', {name:'Find test gaps'});
   const testPrompt = 'Suggest test cases for the edge conditions in this code: ' + body;
-  await showStarters.click();
-  await findGaps.click();
-  await expect(message).toHaveValue(testPrompt);
-  await showStarters.click();
-  await findGaps.click();
-  await expect(message).toHaveValue(testPrompt);
+  for (let i = 0; i < 2; i++) {
+    await choose('Find test gaps');
+    await expect(message).toHaveValue(testPrompt);
+  }
   await expect(message).toBeFocused();
 
   const edited = testPrompt.replace('the edge conditions', 'missing input');
   await message.fill(edited);
-  await showStarters.click();
-  await starters.getByRole('button', {name:'Review a patch'}).click();
-  await expect(message).toHaveValue('Review this patch and highlight the most consequential issues: ' + edited);
+  await choose('Review a patch');
+  const text = review + edited;
+  await expect(message).toHaveValue(text);
   await expect(page).toHaveURL(harness.url + '/chats/new');
+  const api = harness.url + '/api/v1/conversations';
+  expect(await (await page.request.get(api)).json()).toEqual([]);
+  await page.reload();
+  await expect(message).toHaveValue(text);
+  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await expect(page.locator('.markdown')).toHaveText('Local echo: ' + text);
+  await page.reload();
+  await expect(page.locator('article.user .plain')).toHaveText(text);
+  await expect(message).toHaveValue('');
+  const id = new URL(page.url()).pathname.split('/').pop();
+  const snapshot: ConversationSnapshot = await (await page.request.get(api + '/' + id)).json();
+  expect(snapshot.messages[0].text).toBe(text);
+});
+
+test('counts the prompt and attached text against the same message limit', async ({page,harness}) => {
+  await openWorkspace(page, harness);
+  const file = { name: 'notes.txt', text: 'x'.repeat(messageLimit - 100) };
+  await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
+    name: file.name, mimeType: 'text/plain', buffer: Buffer.from(file.text)
+  });
+  await expect(page.getByRole('button', {name:'Remove notes.txt'})).toBeVisible();
+  const message = page.getByLabel('Message', {exact:true});
+  const send = page.getByRole('button', {name:'Send', exact:true});
+  const remaining = messageLimit - formatMessageText('x', [file]).length;
+  await message.fill('x'.repeat(remaining + 1));
+  await expect(send).toBeEnabled();
+  await message.press('x');
+  await expect(send).toBeDisabled();
+  await message.clear();
+  await expect(send).toBeEnabled();
 });
 
 test('sends a text diff to the model and keeps its contents collapsed in chat after reload', async ({page,harness}) => {
@@ -665,13 +660,9 @@ test('sends a text diff to the model and keeps its contents collapsed in chat af
   await expect(bubble.getByText(prompt, {exact:true})).toBeVisible();
 
   const fullText = prompt + '\n\nFile: fix.diff\n' + patch;
-  let copied: string | undefined;
-  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'writeText', {value:Reflect.get(window, 'captureCopy')});
-  });
+  const copied = await captureClipboard(page);
   await bubble.getByRole('button', {name:'Copy message'}).click();
-  await expect.poll(() => copied).toBe(fullText);
+  await expect.poll(copied).toBe(fullText);
 
   const id = new URL(page.url()).pathname.split('/').pop();
   const snapshot: ConversationSnapshot = await (await page.request.get(harness.url + '/api/v1/conversations/' + id)).json();
@@ -687,8 +678,7 @@ test('keeps an older inline README compact and allows reading the original messa
   const contents = 'Product archiving guide\n'.repeat(100) + 'End of troubleshooting guide.';
   const text = question + '\n\nFile: README.md\n' + contents;
   snapshot.messages = [{id:'1', role:'user', text}];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
 
   const bubble = page.locator('article.user');
   const toggle = bubble.getByText('Show full message', {exact:true});
@@ -703,14 +693,13 @@ test('keeps an older inline README compact and allows reading the original messa
   expect((await bubble.boundingBox())!.height).toBeLessThan(400);
 });
 
-test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness}) => {
+test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {
   const documentPage = await page.context().newPage();
   await documentPage.setContent('<h1>A report about pears</h1>');
   const pdf = await documentPage.pdf();
   await documentPage.close();
 
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   await message.evaluate(async textarea => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 12;
@@ -858,7 +847,6 @@ test('opens a live delegated transcript and keeps it readable after completion a
   child.status = 'idle';
   child.messages.push({id:'11', role:'assistant', text:'Clear the cache on writes.'});
   parent.status = 'idle';
-  parent.liveTools = [];
   const artifacts = [{id:'31', conversationId:delegation.conversationId, title:'Cache demo'}];
   parent.messages = [{id:'2', role:'tool', name:'wait_delegate', text:'Clear the cache on writes.', delegation:{...delegation, status:'completed', artifacts}}];
   parent.delegations = [{...delegation, status:'completed', artifacts}];
@@ -891,8 +879,7 @@ test('groups consecutive tool rounds and starts a new row after assistant prose'
     {id:'6', role:'assistant', text:'I’ll retry the process lookup.', calls:[calls[2]]},
     {id:'7', role:'tool', name:calls[2].name, callId:calls[2].id, text:'No busy processes'}
   ];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
 
   const group = page.locator('.tool-group');
   const toggle = group.locator(':scope > summary');
@@ -929,32 +916,6 @@ function scrollBox(box: Locator, offset: number | 'end') {
   }), offset);
 }
 
-test('shows Bash output while running and preserves it after a stop', async ({page,harness}) => {
-  const [snapshot] = await seedChats(page.request, harness, ['Bash activity']);
-  snapshot.status = 'running';
-  snapshot.liveTools = [{name:'bash', status:'running', output:toolLines(1, 100)}];
-  snapshot.messages = [{id:'1', role:'user', text:'Count with Bash.'}, {
-    id:'2', role:'assistant', text:'', calls:[{id:'bash', name:'bash', arguments:'{}'}]
-  }];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
-  const running = page.locator('.tool-activity').filter({hasText:'bash · running'});
-  await expect(running.locator('pre')).toBeVisible();
-  await expect(running.locator('pre')).toContainText('line 100');
-  snapshot.liveTools[0].output += 'Stopped after this line.\n';
-  await expect(running.locator('pre')).toContainText('Stopped after this line.');
-
-  snapshot.status = 'stopped';
-  snapshot.messages.push({id:'3', role:'tool', name:'bash', failed:true, text:snapshot.liveTools[0].output});
-  snapshot.liveTools = [];
-  const stopped = page.locator('.tool-activity').filter({hasText:'bash · failed'}).locator('pre');
-  await expect(stopped).toBeVisible();
-  await expect(stopped).toContainText('Stopped after this line.');
-  expect(await scrollTop(stopped)).toBeGreaterThan(0);
-  await expect.poll(() => fromEnd(stopped)).toBeLessThan(2);
-  await expect(running).toHaveCount(0);
-});
-
 test('wraps long tool output and replaces progress updates in place', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Clone activity']);
   snapshot.status = 'running';
@@ -965,8 +926,7 @@ test('wraps long tool output and replaces progress updates in place', async ({pa
   snapshot.messages = [{id:'1', role:'user', text:'Clone the repository.'}, {
     id:'2', role:'assistant', text:'', calls:[{id:'clone', name:'git_clone', arguments:'{}'}]
   }];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
   const running = page.locator('.tool-activity').filter({hasText:'git_clone · running'});
   await running.locator('summary').click();
   const output = running.locator('pre');
@@ -978,7 +938,7 @@ test('wraps long tool output and replaces progress updates in place', async ({pa
   expect(await output.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
-test('caps a long tool block and follows a running command until the reader scrolls up', async ({page,harness}) => {
+test('caps long Bash output, pauses following on scroll-up and preserves the output after a stop', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Long activity']);
   snapshot.status = 'running';
   snapshot.runId = '2';
@@ -987,10 +947,11 @@ test('caps a long tool block and follows a running command until the reader scro
   snapshot.messages = [{id:'1', role:'user', text:'Run the tests.'}, {
     id:'2', role:'assistant', text:'', calls:[{id:'bash', name:'bash', arguments:'{}'}]
   }];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
 
-  const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
+  const activity = page.locator('.tool-activity').filter({hasText:'bash · running'});
+  const running = activity.locator('pre');
+  await expect(running).toBeVisible();
   await expect(running).toContainText('line 200');
   await expect(running).toHaveAttribute('tabindex', '0');
   await expect(running).toHaveCSS('overflow-y', /^(auto|scroll)$/);
@@ -1012,6 +973,17 @@ test('caps a long tool block and follows a running command until the reader scro
   tool.output += toolLines(301, 350);
   await expect(running).toContainText('line 350');
   await expect.poll(() => fromEnd(running)).toBeLessThan(2);
+
+  snapshot.status = 'stopped';
+  snapshot.runId = undefined;
+  snapshot.messages.push({id:'3', role:'tool', name:'bash', failed:true, text:tool.output});
+  snapshot.liveTools = [];
+  const stopped = page.locator('.tool-activity').filter({hasText:'bash · failed'}).locator('pre');
+  await expect(stopped).toBeVisible();
+  await expect(stopped).toHaveText(tool.output);
+  expect(await scrollTop(stopped)).toBeGreaterThan(0);
+  await expect.poll(() => fromEnd(stopped)).toBeLessThan(2);
+  await expect(activity).toHaveCount(0);
 });
 
 test('opens long call arguments and successful results at the start and failed results at the end', async ({page,harness}) => {
@@ -1027,8 +999,7 @@ test('opens long call arguments and successful results at the start and failed r
     {id:'3', role:'tool', name:'read', text},
     {id:'4', role:'tool', name:'bash', failed:true, text}
   ];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
 
   await page.locator('.tool-group > summary').click();
   for (const status of ['call', 'result']) {
@@ -1058,8 +1029,7 @@ test('holds trimmed output and progress rewrites until the reader returns to the
   snapshot.runId = '101';
   snapshot.liveTools = [tool];
   snapshot.messages = [{id:'1', role:'user', text:'Run a long command.'}];
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
   const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
   await expect(running).toContainText('line 150');
   await expect.poll(() => fromEnd(running)).toBeLessThan(2);
@@ -1105,7 +1075,7 @@ for (const location of ['chat', 'delegated transcript']) {
     if (snapshot !== parent) {
       parent.runId = '90';
       parent.liveTools = [];
-  parent.delegations = [delegation];
+      parent.delegations = [delegation];
       await streamSnapshot(page, parent);
       await page.route('**/conversations/' + snapshot.id, route => route.fulfill({json:snapshot}));
     }
@@ -1129,7 +1099,6 @@ for (const location of ['chat', 'delegated transcript']) {
     await expect(page.getByText(snapshot.partial, {exact:true})).toBeVisible();
     await page.locator('.tool-group > summary').click();
     if (specialist) expect(await specialist.evaluate(element => element.isConnected)).toBe(true);
-    await expect(running).not.toContainText('First call only.');
     await expect(running).toHaveText(replacement.output);
     await expect.poll(() => fromEnd(running)).toBeLessThan(2);
 
@@ -1147,8 +1116,7 @@ test('keeps the transcript in place after a small upward scroll while a tool str
   snapshot.messages = Array.from({length:24}, (_, index) => ({
     id:String(index + 1), role:index % 2 ? 'assistant' : 'user', text:`Message ${index + 1}`
   }));
-  await streamSnapshot(page, snapshot);
-  await page.goto(harness.url + '/chats/' + snapshot.id);
+  await openSnapshot(page, harness, snapshot);
   const transcript = page.locator('.transcript');
   const running = page.locator('.tool-activity').filter({hasText:'bash · running'}).locator('pre');
   const latest = page.getByRole('button', {name:'Latest message'});
@@ -1277,9 +1245,7 @@ test('highlights fenced diffs and copies the original patch', async ({page,harne
     'diff --git a/other.txt b/other.txt', '--- a/other.txt', '+++ b/other.txt',
     '@@ -1 +1 @@', '-before', '+after', ''
   ].join('\n');
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
-  await message.fill('A patch\n\n```diff\n' + patch + '```\n\n```txt\n+plain text\n```');
-  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await sendMessage(page, 'A patch\n\n```diff\n' + patch + '```\n\n```txt\n+plain text\n```');
 
   const blocks = page.locator('.markdown pre > code');
   await expect(blocks).toHaveCount(2);
@@ -1289,20 +1255,15 @@ test('highlights fenced diffs and copies the original patch', async ({page,harne
   await expect(diff.locator('.diff-added')).toHaveText(['+++ add this', '+ <div>literal markup</div>', '+after']);
   await expect(blocks.last().locator('span')).toHaveCount(0);
 
-  let copied: string | undefined;
-  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'writeText', {value:Reflect.get(window, 'captureCopy')});
-  });
+  const copied = await captureClipboard(page);
   await page.getByRole('button', {name:'Copy code', exact:true}).first().click();
-  await expect.poll(() => copied).toBe(patch);
+  await expect.poll(copied).toBe(patch);
 });
 
 test('shows the sent time and copies the original user and assistant text after reload', async ({page,harness}) => {
   await openWorkspace(page, harness);
   const text = 'Compare these two\n\nKeep the **original** formatting.';
-  await page.getByLabel('Message', {exact:true}).fill(text);
-  await page.getByRole('button', {name:'Send'}).click();
+  await sendMessage(page, text);
 
   const user = page.locator('article.user');
   const time = user.locator('time');
@@ -1326,16 +1287,12 @@ test('shows the sent time and copies the original user and assistant text after 
   await page.keyboard.press('Escape');
   await expect(user.locator(':popover-open')).toHaveCount(0);
 
-  let copied: string | undefined;
-  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'writeText', { value: Reflect.get(window, 'captureCopy') });
-  });
+  const copied = await captureClipboard(page);
   await user.getByRole('button', {name:'Copy message'}).click();
   await expect(user.getByRole('status')).toHaveText('Copied');
-  expect(copied).toBe(text);
+  expect(copied()).toBe(text);
   await page.locator('article').filter({has:page.locator('.markdown')}).getByRole('button', {name:'Copy Markdown'}).click();
-  await expect.poll(() => copied).toBe('Local echo: ' + text);
+  await expect.poll(copied).toBe('Local echo: ' + text);
 });
 
 test('sidebar width responds to drag and keyboard, persists, and keeps the mobile drawer layout', async ({page,harness,isMobile}) => {
@@ -1423,18 +1380,16 @@ test('double-clicking the open chat title renames the conversation', async ({pag
   await expect(updatedHeading).toBeVisible();
 });
 
-test('sidebar actions manage another chat without leaving the open conversation', async ({page,harness,isMobile}) => {
+test('sidebar actions manage another chat without leaving the open conversation', async ({page,harness,isMobile,message}) => {
   const [selected, other] = await seedChats(page.request, harness, ['Current project', 'Earlier discussion']);
   const url = harness.url + '/chats/' + selected.id;
   await page.goto(url);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   await message.fill('Keep this draft.');
   if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
   const history = page.getByRole('navigation', {name:'Conversations'});
   const options = (title: string) => history.getByRole('button', {name:'Options for ' + title, exact:true});
   const actions = history.getByRole('group', {name:'Chat options', exact:true});
   const newTitle = 'Project references';
-  if (!isMobile) await history.getByRole('link', {name:other.title, exact:true}).hover();
   const trigger = options(other.title);
   await openChatOptions(trigger);
   async function expectBesideRow() {
@@ -1452,14 +1407,12 @@ test('sidebar actions manage another chat without leaving the open conversation'
   await actions.getByRole('button', {name:'Save', exact:true}).click();
   await expect(history.getByRole('link', {name:newTitle, exact:true})).toBeVisible();
   await expect(page).toHaveURL(url);
-  if (!isMobile) await history.getByRole('link', {name:newTitle, exact:true}).hover();
   await openChatOptions(options(newTitle));
   await actions.getByRole('button', {name:'Archive', exact:true}).click();
   await expect(history.getByRole('link', {name:newTitle, exact:true})).toHaveCount(0);
   await expect(history.getByRole('link', {name:selected.title, exact:true})).toHaveAttribute('aria-current', 'page');
   await expect(page).toHaveURL(url);
   await page.getByRole('button', {name:'Archived', exact:true}).click();
-  if (!isMobile) await history.getByRole('link', {name:newTitle, exact:true}).hover();
   await openChatOptions(options(newTitle));
   await actions.getByRole('button', {name:'Restore', exact:true}).click();
   await expect(history.getByRole('link', {name:newTitle, exact:true})).toHaveCount(0);
@@ -1511,12 +1464,11 @@ test('sidebar search filters chats in the current view and survives opening the 
   await expect(page.locator('article.user')).toContainText(text);
 });
 
-test('quick switcher finds recent and archived chats and preserves per-chat drafts', async ({page,harness}) => {
+test('quick switcher finds recent and archived chats and preserves per-chat drafts', async ({page,harness,message}) => {
   const titles = ['Deployment notes', ...Array.from({ length: 7 }, (_, i) => 'Iteration ' + (i + 1))];
   const [archived] = await seedChats(page.request, harness, titles, 'Deployment notes');
   await page.goto(harness.url);
   await expect(page.getByRole('heading', {name:'Iteration 7'})).toBeVisible();
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const dialog = page.getByRole('dialog', {name:'Quick switcher'});
   const search = dialog.getByRole('combobox');
   await message.fill('Keep these edits.');
@@ -1543,13 +1495,9 @@ test('quick switcher finds recent and archived chats and preserves per-chat draf
   await expect(message).toBeFocused();
 });
 
-test('quick switcher opens actions and slash commands without submitting the draft', async ({page,harness,isMobile}) => {
-  let submissions = 0;
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().includes('/conversations')) submissions++;
-  });
+test('quick switcher opens actions and slash commands without submitting the draft', async ({page,harness,isMobile,message}) => {
+  const posts = conversationPosts(page);
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const dialog = page.getByRole('dialog', {name:'Quick switcher'});
   const search = dialog.getByRole('combobox');
   const trigger = page.getByRole('button', {name:'Open quick switcher'});
@@ -1586,16 +1534,12 @@ test('quick switcher opens actions and slash commands without submitting the dra
   await message.press('Enter');
   await expect(page.getByRole('dialog', {name:'Runtime settings'})).toBeVisible();
   await expect(message).toHaveValue('');
-  expect(submissions).toBe(0);
+  expect(posts).toHaveLength(0);
 });
 
-test('composer slash suggestions complete, dismiss and run commands without sending a message', async ({page,harness,isMobile}) => {
-  let posts = 0;
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().includes('/conversations')) posts++;
-  });
+test('composer slash suggestions complete, dismiss and run commands without sending a message', async ({page,harness,isMobile,message}) => {
+  const posts = conversationPosts(page);
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const list = page.getByRole('listbox', {name:'Slash commands'});
   const session = page.getByRole('dialog', {name:'Session info'});
 
@@ -1630,7 +1574,7 @@ test('composer slash suggestions complete, dismiss and run commands without send
   else await option.click();
   await expect(session).toBeVisible();
   await page.keyboard.press('Escape');
-  expect(posts).toBe(0);
+  expect(posts).toHaveLength(0);
 
   await message.fill('/unknown');
   await expect(list).toBeHidden();
@@ -1653,6 +1597,7 @@ test('runtime choices support keyboard navigation and pointer dismissal',async (
   await expect(panel).toBeVisible();
   const model = panel.getByRole('combobox',{name:'Model'});
   await expect(model).toHaveValue('faux/faux-1');
+  await expect(panel.getByRole('combobox', {name:'Profile', exact:true})).toHaveCount(0);
   await expect(trigger).toHaveAccessibleName('Runtime settings, Local echo, No workspace');
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
@@ -1673,9 +1618,7 @@ test('appearance remembers each palette and follows the system when selected', a
     }
   });
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
-  await message.fill('Check transcript size.');
-  await page.getByRole('button',{name:'Send',exact:true}).click();
+  await sendMessage(page, 'Check transcript size.');
   await expect(page.locator('.transcript article.user .plain')).toHaveCSS('font-size','16px');
   const reply = page.locator('.transcript .markdown p');
   await expect(reply).toHaveText('Local echo: Check transcript size.');
@@ -1718,7 +1661,6 @@ test('appearance remembers each palette and follows the system when selected', a
   await expect(darkThemes.locator('[data-palette="midnight"]')).toHaveCSS('background-color','rgb(31, 31, 40)');
   await expect(lightThemes.locator('[data-palette="ocean"]')).toHaveCSS('background-color','rgb(253, 246, 227)');
   await midnight.check();
-  await expect(midnight).toBeChecked();
   await expect(dark).toBeChecked();
   await expect(root).toHaveCSS('background-color','rgb(31, 31, 40)');
   await ocean.check();
@@ -1742,13 +1684,9 @@ test('appearance remembers each palette and follows the system when selected', a
   await expect(system).toBeChecked();
 });
 
-test('/session opens session info without adding a conversation or message', async ({page,harness,isMobile}) => {
-  let submissions = 0;
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().includes('/conversations')) submissions++;
-  });
+test('/session opens session info without adding a conversation or message', async ({page,harness,isMobile,message}) => {
+  const posts = conversationPosts(page);
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox', {name:'Message', exact:true});
   const dialog = page.getByRole('dialog', {name:'Session info', exact:true});
   await message.fill('/session');
   await message.press('Enter');
@@ -1756,14 +1694,12 @@ test('/session opens session info without adding a conversation or message', asy
   await page.keyboard.press('Escape');
   await expect(message).toBeFocused();
   await expect(message).toHaveValue('');
-  expect(submissions).toBe(0);
+  expect(posts).toHaveLength(0);
 
-  await message.fill('Count this turn.');
-  await page.getByRole('button',{name:'Send',exact:true}).click();
+  await sendMessage(page, 'Count this turn.');
   await expect(page.locator('.markdown')).toHaveText('Local echo: Count this turn.');
   await expect(page.locator('main footer').getByRole('status')).toHaveText(/Connected · idle/);
-  await message.fill('/session');
-  await page.getByRole('button', {name:'Send', exact:true}).click();
+  await sendMessage(page, '/session');
   const messages = dialog.locator('section').filter({has:page.getByRole('heading', {name:'Messages'})});
   await expect(messages.locator('dd')).toHaveText(['3', '1', '1', '0', '0', '1']);
   const id = new URL(page.url()).pathname.split('/').at(-1)!;
@@ -1790,10 +1726,32 @@ test('/session opens session info without adding a conversation or message', asy
   await expect(messages.locator('dd').first()).toHaveText('3');
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
-  expect(submissions).toBe(2);
+  expect(posts).toHaveLength(2);
 });
 
-test('/login opens provider setup without submitting a chat message', async ({page,harness,isMobile}) => {
+test('only a current session info request can lock the workspace', async ({page,harness,message}) => {
+  const [chat] = await seedChats(page.request, harness, ['Session expiry']);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  const dialog = page.getByRole('dialog', {name:'Session info', exact:true});
+  const expired = { status:401, json:{error:'Session expired.'} };
+  const pending = page.waitForResponse('**/session-info');
+  await page.route('**/session-info', async route => {
+    await dialog.waitFor({state:'detached'});
+    await route.fulfill(expired);
+  }, {times:1});
+  await message.fill('/session');
+  await message.press('Enter');
+  await dialog.getByRole('button', {name:'Close session info'}).click();
+  await pending;
+
+  await page.route('**/session-info', route => route.fulfill(expired));
+  await message.fill('/session');
+  await message.press('Enter');
+  await expect(page.getByLabel('Access token')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Session expired.');
+});
+
+test('/login opens provider setup without submitting a chat message', async ({page,harness,isMobile,message}) => {
   let connected = false;
   let started = false;
   let failNextPoll = true;
@@ -1842,10 +1800,8 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     const agent = await response.json() as { model: string };
     await route.fulfill({response, json:{...agent, model}});
   });
-  let submissions = 0;
-  page.on('request',r => { if (r.method()==='POST' && r.url().includes('/conversations')) submissions++; });
+  const posts = conversationPosts(page);
   await openWorkspace(page, harness);
-  const message = page.getByRole('textbox',{name:'Message',exact:true});
   await message.fill('/login');
   await message.press('Enter');
   const dialog = page.getByRole('dialog',{name:'ChatGPT connection'});
@@ -1889,7 +1845,7 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   await expect(selectedModel.getByRole('option', {name:'New model'})).toHaveCount(1);
   await expect(runtime.getByRole('combobox',{name:'Thinking'}).getByRole('option',{name:'High'})).toHaveCount(1);
   await page.keyboard.press('Escape');
-  expect(submissions).toBe(0);
+  expect(posts).toHaveLength(0);
   await expect(message).toHaveValue('');
   if (isMobile) await page.getByRole('button',{name:'Open navigation'}).click();
   await page.getByRole('button',{name:'Settings',exact:true}).click();
@@ -1926,8 +1882,7 @@ test.describe('conversation settings', () => {
     const thinking = panel.getByRole('combobox',{name:'Thinking'});
     await model.selectOption({label:'Local echo'});
     await page.keyboard.press('Escape');
-    await page.getByLabel('Message',{exact:true}).fill('Keep this message.');
-    await page.getByRole('button',{name:'Send'}).click();
+    await sendMessage(page, 'Keep this message.');
     await expect(page.locator('.markdown')).toHaveText('Local echo: Keep this message.');
     await trigger.click();
     await model.selectOption({label:'GPT-5.4'});
@@ -2043,7 +1998,7 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await form.getByRole('combobox', { name: 'Day', exact: true }).selectOption('5');
   // Saving keeps the pause, so the preview shows what resuming now would schedule.
   await expect(form.getByRole('status')).toContainText('If resumed now');
-  await form.getByRole('button', { name: 'Save changes' }).click();
+  await save.click();
   await expect(dialog.getByRole('heading', { name: 'Weekly report' })).toBeVisible();
   await expect(dialog.getByText('Friday at 09:00 · Asia/Kolkata')).toBeVisible();
   await expect(edit).toBeFocused();
@@ -2065,7 +2020,7 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(page.getByRole('option', { name: /\/schedule/ })).toBeVisible();
   await composer.press('Enter');
   await expect(form).toHaveAccessibleName('Schedule message');
-  await form.getByLabel('Name', { exact: true }).fill('One-off report');
+  await name.fill('One-off report');
   await form.getByLabel('Prompt', { exact: true }).fill('Run while closed.');
   await form.getByLabel('Timezone').fill('UTC');
   const then = new Date(Date.now() + 6000).toISOString().slice(0, -1);
@@ -2107,10 +2062,9 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(reply).toBeFocused();
 });
 
-test('schedules the composer draft from the quick switcher and clears it from the composer', async ({ page, harness }) => {
+test('schedules the composer draft from the quick switcher and clears it from the composer', async ({ page, harness, message }) => {
   const [chat] = await seedChats(page.request, harness, ['Key rotation']);
   await page.goto(harness.url + '/chats/' + chat.id);
-  const message = page.getByRole('textbox', { name: 'Message', exact: true });
   await message.fill('Remind me to rotate the keys.');
   await message.press('Control+k');
   const switcher = page.getByRole('dialog', { name: 'Quick switcher' });

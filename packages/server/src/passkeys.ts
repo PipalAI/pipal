@@ -5,9 +5,9 @@ import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } 
 import { HTTPException } from 'hono/http-exception';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { lit, obj, opt, str, union, type Static } from '@earendil-works/pi-schema';
-import { cookieName, sessionSeconds, type sessions } from './auth.ts';
-import { codeDigest, type PasskeyStore } from './passkey-store.ts';
-import { body, boundedText, compileRequest } from './request.ts';
+import { cookieName, sessionSeconds, tokenDigest, type sessions } from './auth.ts';
+import type { PasskeyStore } from './passkey-store.ts';
+import { body, boundedText, compileRequest, emptyBody } from './request.ts';
 
 const flowCookie = 'pipal_passkey';
 const loadWebAuthn = () => import('@simplewebauthn/server');
@@ -16,7 +16,6 @@ const maxFlows = 128;
 const maxVerifications = 8;
 const id = str({ format: 'base64url', minLength: 1, maxLength: 4096 });
 const name = boundedText(1, 80, true);
-const emptyBody = compileRequest(obj({}));
 const enroll = compileRequest(obj({ code: str({ pattern: '^[\\w-]{43}$' }), name }));
 const changeFields = union([obj({ name }), obj({ remove: id })]);
 const changeKey = compileRequest(changeFields);
@@ -169,7 +168,7 @@ export function mountPasskeys(api: Hono, store: PasskeyStore, auth: ReturnType<t
   api.post('/session/passkey/enroll/options', async c => {
     const { code, name } = await body(c, enroll);
     const grant = activeGrant();
-    if (!grant || !timingSafeEqual(grant.digest, codeDigest(code))) {
+    if (!grant || !timingSafeEqual(grant.digest, tokenDigest(code))) {
       throw new HTTPException(403, { message: 'Invalid or expired code. Get a fresh code from the Pipal host.' });
     }
     const options = await registrationOptions();

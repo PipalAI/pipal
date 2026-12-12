@@ -3,7 +3,6 @@
   import { MediaQuery } from 'svelte/reactivity';
   import { version } from '../../../../package.json';
   import type { ProviderStatus } from './ChatGPTLogin.svelte';
-  import type { ApiError } from './api';
   import { readDisabledExtensions, setExtensionEnabled } from './extension-preferences';
   import Icon from './Icon.svelte';
   import DeveloperWorkspace from './DeveloperWorkspace.svelte';
@@ -11,8 +10,8 @@
 
   const sections = ['Account', 'Workspace', 'Extensions'] as const;
   type Section = typeof sections[number];
-  let { initialSection = 'Account', installedExtensions, disabledAtLoad, extensionErrors, unsavedDrafts, reattachFiles, workspaceChanged, provider, busy, passkeyMode, unauthorized, openProvider, logout, close }: {
-    initialSection?: Section;
+  let { initialSection, installedExtensions, disabledAtLoad, extensionErrors, unsavedDrafts, reattachFiles, workspaceChanged, provider, busy, passkeyMode, openProvider, logout, close }: {
+    initialSection: Section;
     installedExtensions: readonly string[];
     disabledAtLoad: ReadonlySet<string>;
     extensionErrors: string[];
@@ -22,7 +21,6 @@
     provider: ProviderStatus;
     busy: boolean;
     passkeyMode: boolean;
-    unauthorized: (error: ApiError) => void;
     openProvider: () => void;
     logout: () => Promise<void>;
     close: () => void;
@@ -104,7 +102,7 @@
               <button aria-haspopup="dialog" onclick={openProvider}>{provider.connected ? 'Manage connection' : 'Connect ChatGPT'}</button>
             </div>
           {/if}
-          {#if passkeyMode}<Passkeys {unauthorized} />{/if}
+          {#if passkeyMode}<Passkeys />{/if}
           <div class="setting-row">
             <div><h3>Workspace session</h3><span>Pipal v{version}</span></div>
             <button disabled={busy} onclick={signOut}><Icon name="exit" /> {signingOut ? 'Signing out…' : 'Sign out'}</button>
@@ -134,7 +132,7 @@
             {#if extensionError}<p class="error" role="alert">{extensionError}</p>{/if}
           </section>
         {:else if visitedWorkspace}
-          <DeveloperWorkspace {unauthorized} changed={workspaceChanged}/>
+          <DeveloperWorkspace changed={workspaceChanged}/>
         {/if}
       </div>
     {/each}

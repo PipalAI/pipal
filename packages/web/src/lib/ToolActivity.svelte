@@ -39,7 +39,7 @@
 </script>
 
 <details class="tool-activity" bind:open>
-  <summary>
+  <summary class="activity-heading">
     <span class="caret"><Icon name="chevron"/></span>
     {#if purpose || preview}
       <span class="milestone">
@@ -64,18 +64,14 @@
 
 <style>
   .tool-activity { line-height:1.5; overflow-wrap:anywhere; }
-  .tool-activity > summary { display:flex; align-items:center; gap:.5rem; min-height:2.25rem; list-style:none; }
-  .tool-activity > summary::-webkit-details-marker { display:none; }
+  .tool-activity > summary { gap:.5rem; min-height:2.25rem; }
   summary:hover { background:var(--tint); }
-  summary:focus-visible, pre:focus-visible { outline-offset:-2px; }
-  .caret { display:inline-flex; flex:none; color:var(--muted); }
-  .caret :global(svg) { width:12px; height:12px; }
-  .tool-activity[open] > summary .caret { transform:rotate(90deg); }
+  .arguments summary:focus-visible, pre:focus-visible { outline-offset:-2px; }
+  .caret { flex:none; color:var(--muted); }
   .milestone { flex:1; display:grid; gap:.12rem; min-width:0; }
   .milestone > * { display:-webkit-box; -webkit-line-clamp:2; line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .milestone strong { color:var(--pipal-foreground); font-weight:550; }
-  .preview { color:var(--muted); }
-  .tool { color:var(--muted); }
+  .preview, .tool { color:var(--muted); }
   .milestone + .tool { flex:none; max-width:38%; font-size:.72rem; text-align:end; }
   .status { color:var(--muted); }
   .failed { color:var(--danger); }

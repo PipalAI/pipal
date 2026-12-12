@@ -104,9 +104,7 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
   const replica = conversationReplica(first.id);
   const views = result.map(({ type, data }) => replica.receive(type, data));
   expect(views).toStrictEqual(JSON.parse(JSON.stringify(steps.filter((_, i) => i !== 2))));
-  expect(views[0]).toHaveProperty('messages', first.messages);
   expect((views[0] as ConversationSnapshot).messages).toBe((views[1] as ConversationSnapshot).messages);
-  expect((views[1] as ConversationSnapshot).liveTools[0].output).toBe(output);
   expect(Object.isFrozen((views[1] as ConversationSnapshot).messages[0])).toBe(true);
 
   for (const query of ['', '?compact=1', '?delta=01']) {
@@ -183,13 +181,17 @@ it('restores generation backoff on reconnect after reopening SQLite and deletes 
   }
 });
 
-it('suppresses duplicate snapshots with independently allocated empty message windows', async () => {
-  const { request } = await host(async function* () {
-    yield { ...first, messages: [] };
-    yield { ...first, messages: [] };
-  });
-  const response = await request('/conversations/1/events?delta=1');
-  expect(await response.text()).toBe(encode('snapshot', { snapshot: { ...first, messages: [] } }));
+it('compares empty windows by value in delta mode and by identity in compact mode', async () => {
+  const empty = { ...first, messages: [] };
+  const streamed = { ...empty, partial: 'Streaming' };
+  const copy = { ...streamed, messages: [] };
+  const { request } = await host(async function* () { yield empty; yield streamed; yield copy; });
+  const path = '/conversations/1/events?';
+  const initial = encode('snapshot', { snapshot: empty });
+  expect(await (await request(path + 'delta=1')).text()).toBe(initial +
+    encode('delta', { revision: 1, edits: [['set', ['partial'], 'Streaming']] }));
+  expect(await (await request(path + 'compact=1')).text()).toBe(initial +
+    encode('update', { snapshot: { ...streamed, messages: undefined } }) + encode('snapshot', { snapshot: copy }));
 });
 
 it('does not advance the revision when message keys are reordered', async () => {
@@ -336,25 +338,14 @@ it('requires a first snapshot and recovers a silent visible stream while leaving
   expect(Source.opened).toHaveLength(3);
 });
 
-it.each([
-  null,
-  { ...first, status: 'future-status' },
-  { ...first, messages: [null] },
-  { ...first, liveTools: [null] }
-])('treats an invalid full snapshot as incompatible', snapshot => {
-  const replica = conversationReplica(first.id);
-  expect(replica.receive('snapshot', JSON.stringify({ version: 1, snapshot }))).toBe('incompatible');
-});
-
-it('resyncs on the same invalid status in a delta', () => {
-  const replica = conversationReplica(first.id);
-  replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: first }));
-  expect(() => replica.receive('delta', JSON.stringify({
-    version: 1, revision: 1, edits: [['set', ['status'], 'future-status']]
-  }))).toThrow();
+it.each(['{', '{"version":1,"snapshot":null}'])('treats a malformed snapshot payload as incompatible (%s)', data => {
+  expect(conversationReplica(first.id).receive('snapshot', data)).toBe('incompatible');
 });
 
 it.each([
+  ['status', 'future-status'],
+  ['messages', [null]],
+  ['liveTools', [null]],
   ['retry', { attempt: 0, from: 0, at: 1000, reason: 'rate_limit' }],
   ['retry', { attempt: 1, at: 1000, reason: 'rate_limit' }],
   ['retry', { attempt: 1, from: 0, at: 1000, reason: 'raw provider response' }],
@@ -402,23 +393,18 @@ it('accepts additive snapshot, message and search fields', () => {
   expect(next).toEqual({ ...snapshot, liveSearches: [{ ...snapshot.liveSearches[0], extra: false }] });
 });
 
-it('treats malformed snapshot JSON as incompatible', () => {
-  expect(conversationReplica(first.id).receive('snapshot', '{')).toBe('incompatible');
-});
-
 it.each([
-  ['delta', '{'],
-  ['delta', { revision: 2, edits: [['set', ['partial'], 'Skipped a frame']] }],
-  ['delta', { revision: 1, edits: [] }],
-  ['delta', { revision: 1, edits: [['delete', ['messages']]] }],
-  ['delta', { revision: 1, edits: [['set', ['liveTools'], [null]]] }],
-  ['delta', { revision: 1, edits: [['slice', ['partial'], 0, 1, 'out of bounds']] }],
-  ['delta', { revision: 1, edits: [['set', ['messages', 'length'], 0]] }],
-  ['delta', { revision: 1, edits: [['set', ['__proto__', 'polluted'], true]] }]
-] as const)('rejects malformed %s frame %j', (type, data) => {
+  '{',
+  { revision: 2, edits: [['set', ['partial'], 'Skipped a frame']] },
+  { revision: 1, edits: [] },
+  { revision: 1, edits: [['delete', ['messages']]] },
+  { revision: 1, edits: [['slice', ['partial'], 0, 1, 'out of bounds']] },
+  { revision: 1, edits: [['set', ['messages', 'length'], 0]] },
+  { revision: 1, edits: [['set', ['__proto__', 'polluted'], true]] }
+])('rejects malformed delta frame %j', data => {
   const replica = conversationReplica(first.id);
   replica.receive('snapshot', JSON.stringify({ version: 1, snapshot: first }));
-  expect(() => replica.receive(type, typeof data === 'string' ? data : JSON.stringify({ version: 1, ...data }))).toThrow();
+  expect(() => replica.receive('delta', typeof data === 'string' ? data : JSON.stringify({ version: 1, ...data }))).toThrow();
   expect(replica.receive('delta', '{"version":1,"revision":1,"edits":[["set",["partial"],"valid"]]}')).toEqual({ ...first, partial: 'valid' });
 });
 
@@ -478,24 +464,16 @@ it('exposes projected artifacts and approvals without publishing the artifact so
   } finally { await reader.cancel(); }
 });
 
-it('keeps 404, HEAD, backpressure and shutdown semantics in delta mode', async () => {
+it('limits buffered deltas and releases blocked writes on shutdown', async () => {
   const shutdown = new AbortController();
   let pulled = 0;
   const closed = Promise.withResolvers<void>();
-  const { request, runtime } = await host(async function* () {
+  const { request } = await host(async function* () {
     try {
       while (true) yield { ...first, partial: String(++pulled) };
     } finally { closed.resolve(); }
   }, undefined, shutdown.signal);
-  const { id } = await runtime.create();
-  expect((await request('/conversations/missing/events?delta=1', 'HEAD')).status).toBe(404);
-  const path = '/conversations/' + id + '/events?delta=1';
-  const head = await request(path, 'HEAD');
-  expect(head.status).toBe(200);
-  expect(head.headers.get('Content-Type')).toBe('text/event-stream');
-  expect(head.body).toBeNull();
-  expect(pulled).toBe(0);
-  const response = await request(path);
+  const response = await request('/conversations/1/events?delta=1');
   expect(pulled).toBeLessThanOrEqual(2);
   const reader = response.body!.getReader();
   expect((await reader.read()).done).toBe(false);

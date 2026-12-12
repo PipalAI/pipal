@@ -27,11 +27,11 @@ async function run(request) {
     console.log(JSON.stringify({ identity: actual, machine, uid: process.getuid() }));
     return;
   }
-  if (!actual || identity !== actual) {
+  function changedDirectory() {
     console.error('The development account or directory changed. Select the new project in a new chat.');
     process.exitCode = 254; // The caller verifies this status separately from Bash output.
-    return;
   }
+  if (!actual || identity !== actual) return changedDirectory();
   if (operation === 'listProjects' || operation === 'openProject') {
     const names = new RegExp(request.namePattern);
     const parent = request.nested ? resolve(directory, '.pipal-projects') : directory;
@@ -79,9 +79,7 @@ async function run(request) {
   process.chdir(cwd);
   // Verify from the pinned directory; spawning by path could reopen a replacement.
   if (identity !== await identify(directory, relative(cwd, directory) || '.').catch(() => undefined)) {
-    console.error('The development account or directory changed. Select the new project in a new chat.');
-    process.exitCode = 254;
-    return;
+    return changedDirectory();
   }
   if (process.stdin.readableEnded || process.stdin.destroyed) return;
   if (operation === 'background') {
@@ -100,18 +98,17 @@ async function run(request) {
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify(request.file));
   }
-  function kill(signal) {
+  function cancel() {
     if (!child.pid) return;
-    try { process.kill(-child.pid, signal); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+    try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
   }
   let expired = false;
-  const cancel = () => kill('SIGKILL');
   process.stdin.once('end', cancel);
   process.once('SIGHUP', cancel);
   process.once('SIGTERM', cancel);
   const timeout = setTimeout(() => { expired = true; cancel(); }, request.timeout * 1000);
   try {
-    const code = await new Promise((done, fail) => { child.once('error', fail); child.once('exit', done); });
+    const [code] = await once(child, 'exit');
     if (expired) console.error(`Development command timed out after ${request.timeout} seconds.`);
     process.exitCode = expired ? 124 : code ?? 1;
   } finally {

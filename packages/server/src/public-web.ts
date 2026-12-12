@@ -4,6 +4,7 @@ import { SseDecoder } from '@earendil-works/pi-ai/utils/sse';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, bool, compile, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { publicWebExtensionName } from './extension-names.ts';
+import { jsonToolResult } from './extensions.ts';
 
 const maxQueryLength = 400;
 const maxUrlLength = 4096;
@@ -144,8 +145,7 @@ export const publicWebExtension = defineExtension({
         const reply = contentType === 'text/event-stream'
           ? await readExaReplyEvent(body)
           : parseExaReply(await text(body));
-        const results = exaSearchResults(reply);
-        return { output: [{ type: 'text', text: JSON.stringify({ results }) }] };
+        return jsonToolResult({ results: exaSearchResults(reply) });
       }
     }),
     defineTool({
@@ -161,8 +161,7 @@ export const publicWebExtension = defineExtension({
         }, ctx.abortSignal);
         const content = await text(body);
         if (!content.trim()) throw new Error('Jina Reader could not extract this public page.');
-        const result = { url: source, content: content.slice(0, maxPageChars), truncated: content.length > maxPageChars };
-        return { output: [{ type: 'text', text: JSON.stringify(result) }] };
+        return jsonToolResult({ url: source, content: content.slice(0, maxPageChars), truncated: content.length > maxPageChars });
       }
     })
   ]

@@ -109,7 +109,7 @@
   }
 
   function needsFullRender(source: string, tokens: ReturnType<typeof parser.lexer>) {
-    if (Object.keys(tokens.links).length || tokens.some(token => token.type === 'def')) return true;
+    if (Object.keys(tokens.links).length) return true;
     if (!source.includes('<')) return false;
     let html = false;
     parser.walkTokens(tokens, token => { if (token.type === 'html') html = true; });
@@ -186,7 +186,7 @@
       tail = renderMarkdown(parser.parser(tokens.slice(count)), bars);
       settledLength += end;
     } else {
-      tail = renderMarkdown(tokens && !requiresFullRender ? parser.parser(tokens) : parser.parse(text, { async: false }), bars);
+      tail = renderMarkdown(tokens && source === text ? parser.parser(tokens) : parser.parse(text, { async: false }), bars);
       settledLength = 0;
     }
 

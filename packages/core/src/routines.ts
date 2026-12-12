@@ -14,7 +14,7 @@ import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
 import { Chat, topLevelConversations } from './view.ts';
-import { awaitingApproval } from './workspace-approval.ts';
+import { waitingForUser } from './workspace-approval.ts';
 
 // A routine stored before revisions has none, and reads as revision 1. `timeLimit` records that the run deadline ended the run.
 type StoredRoutine = Omit<Routine, 'lastRun' | 'revision'> & {
@@ -91,19 +91,7 @@ function validate(input: RoutineInput): RoutineInput {
   return { name: input.name.trim(), prompt: input.prompt, schedule: input.schedule,
     ...(condition && { condition: { kind: condition.kind, name: condition.name, scope: condition.scope ?? 'system' } }) };
 }
-/** The inputs of a chat's run while it waits for a workspace decision, in the chat or in a specialist it runs. */
-async function waitingInputs(tx: Tx, id: ConversationId): Promise<ReadonlySet<SubmissionId>> {
-  const read = (child: ConversationId) => tx.doc(LiveDoc, child);
-  const live = await read(id);
-  if (!live.run) return new Set();
-  if (await awaitingApproval(read, id)) return new Set(live.run.inputs);
-  for (const child of (await tx.doc(Chat, id)).delegations ?? []) {
-    if (child.waiters?.some(waiter => live.tools?.some(tool => tool.taskId === waiter && tool.status === 'sleeping'))
-        && await awaitingApproval(read, child.child)) return new Set(live.run.inputs);
-  }
-  return new Set();
-}
-async function present(tx: Tx, item: StoredRoutine, waiting: ReadonlySet<SubmissionId>): Promise<Routine> {
+async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise<Routine> {
   let lastRun: RoutineRun | null = null;
   const last = item.lastRun;
   if (last) {
@@ -111,9 +99,15 @@ async function present(tx: Tx, item: StoredRoutine, waiting: ReadonlySet<Submiss
     // The run deadline aborts a run as Stop does, so the routine keeps whether the deadline ended it.
     const aborted = receipt?.status === 'unanswered' && receipt.reason === 'aborted';
     const reason = aborted && last.timeLimit ? timeLimitError : receipt?.status === 'unanswered' ? receipt.reason : last.error;
-    const status = receipt?.status === 'done' ? 'completed'
-      : receipt?.status === 'unanswered' ? reason === 'aborted' ? 'stopped' : 'failed'
-      : !receipt ? 'failed' : waiting.has(receipt.id) ? 'waiting' : 'running';
+    let status: RoutineRun['status'];
+    if (!receipt) status = 'failed';
+    else if (receipt.status === 'done') status = 'completed';
+    else if (receipt.status === 'unanswered') status = reason === 'aborted' ? 'stopped' : 'failed';
+    else {
+      // A chat admits one input at a time. Only its unsettled receipt needs a live approval check.
+      const { run, tools } = await tx.doc(LiveDoc, id);
+      status = run?.inputs.includes(receipt.id) && await waitingForUser(tx, id, tools) ? 'waiting' : 'running';
+    }
     const entry = receipt?.answer ?? receipt?.entry;
     const failure = receipt?.status === 'unanswered' && receipt.reason === 'model_error' && modelFailure(receipt.detail).reason;
     lastRun = {
@@ -137,10 +131,7 @@ export async function hasRoutines(harness: Harness, id: ConversationId) {
 export async function listRoutines(harness: Harness, id: ConversationId) {
   const state = await harness.snapshot(Routines, id, context);
   if (!state?.items.length) return [];
-  return harness.commit(async tx => {
-    const waiting = await waitingInputs(tx, id);
-    return Promise.all(state.items.map(item => present(tx, item, waiting)));
-  }, context);
+  return harness.commit(tx => Promise.all(state.items.map(item => present(tx, id, item))), context);
 }
 export async function listWorkspaceRoutines(harness: Harness) {
   const groups: RoutineGroup[] = [];
@@ -181,7 +172,7 @@ export function createRoutines(options: {
             && candidate.nextRunAt <= runtime.now() && !matchesCheck(candidate, check)) {
           let status: RoutineCheck['status'] = 'unavailable';
           try { status = await options.checkService?.(candidate.condition, runtime.signal) ?? 'unavailable'; }
-          catch { runtime.signal.throwIfAborted(); }
+          catch { /* Record an unavailable observation unless the task was cancelled. */ }
           runtime.signal.throwIfAborted();
           check = { routineId: candidate.id, revision: candidate.revision ?? 1, dueAt: candidate.nextRunAt,
             observation: { status, checkedAt: runtime.now() } };
@@ -292,7 +283,7 @@ export function createRoutines(options: {
   async function changeIn(tx: Tx, id: ConversationId, apply: Change) {
     const state = await tx.doc(Routines, id);
     const item = apply(state, (await tx.doc(Chat, id)).archived);
-    const result = item && await present(tx, item, await waitingInputs(tx, id));
+    const result = item && await present(tx, id, item);
     await rearm(tx, id, state);
     return result;
   }
@@ -394,8 +385,7 @@ export function createRoutines(options: {
         return api.commit(async tx => {
           await authorize(tx, api.conversationId);
           if (!state?.items.length) return output('[]');
-          const waiting = await waitingInputs(tx, api.conversationId);
-          return output(JSON.stringify(await Promise.all(state.items.map(item => present(tx, item, waiting)))));
+          return output(JSON.stringify(await Promise.all(state.items.map(item => present(tx, api.conversationId, item)))));
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
@@ -428,7 +418,7 @@ export function createRoutines(options: {
         if (item.lastRun?.submissionId !== undefined && inputs.includes(item.lastRun.submissionId)) item.lastRun.timeLimit = true;
       }
     },
-    async create(chat: string, input: RoutineInput, id: string = randomUUID()) {
+    async create(chat: string, input: RoutineInput, id?: string) {
       return (await change(chat, createChange(input, id)))!;
     },
     /** Replace a routine's definition. With `revision`, only the routine at that revision: an editor's copy that is not current is refused. */

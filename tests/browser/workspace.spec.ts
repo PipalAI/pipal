@@ -1,3 +1,4 @@
+import { openWorkspace, send, streamSnapshot } from './actions.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -18,17 +19,6 @@ function workspaceTools() {
   })] });
   const agent = { model: 'faux/faux-1', instructions: '' };
   return { extension, agent, workspaceApproval: { scope: 'fixture', extensions: [extension.name] }, executions: () => executions };
-}
-
-async function signIn(page: Page, url: string, token: string) {
-  await page.goto(url);
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button', { name: 'Open workspace' }).click();
-}
-
-async function send(page: Page, text: string) {
-  await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
-  await page.getByRole('button', { name: 'Send' }).click();
 }
 
 test('shows the purpose and actual outcome of each Bash call during a run and after reload', async ({ page }) => {
@@ -55,7 +45,7 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Checks finished.')
       : fauxAssistantMessage([fauxToolCall('bash', { command: 'node --version', description: 'Check Node version' }),
         fauxToolCall('bash', { command })], { stopReason: 'toolUse' })
-  }, async ({ url, token }) => {
+  }, async host => {
     const group = page.locator('.tool-group');
     const toggle = group.locator(':scope > summary');
     const rows = group.locator('.tool-activity');
@@ -64,7 +54,7 @@ test('shows the purpose and actual outcome of each Bash call during a run and af
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     const approve = approval.getByRole('button', { name: 'Approve', exact: true });
     try {
-      await signIn(page, url, token);
+      await openWorkspace(page, host);
       await send(page, 'Run both checks.');
       await expect(approval.locator('pre')).toContainText('"command": "node --version"');
       await approve.click();
@@ -105,8 +95,8 @@ test('resumes a timed-out reply after reload and keeps the composer draft', asyn
     clock, runTimeoutMs: 120_000,
     mockResponse: ctx => fauxAssistantMessage(ctx.messages.filter(message => message.role === 'user').length === 1
       ? 'The patch begins here.\n' + 'patch line\n'.repeat(2000) : 'The rest of the patch.')
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     await send(page, 'Show the patch.');
     await expect(page.getByText('Pipal · generating', { exact: true })).toBeVisible();
     await clock.advance(210_000);
@@ -132,8 +122,8 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Command finished.')
       : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     const approve = approval.getByRole('button', { name: 'Approve', exact: true });
     const notice = page.getByRole('status').filter({ hasText: /^Approval needed for bash\.$/ });
@@ -168,7 +158,7 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
     await expect(approval).toHaveCount(0);
 
     const endpoint = page.url().replace('/chats/', '/api/v1/conversations/');
-    const headers = { Origin: new URL(url).origin };
+    const headers = { Origin: new URL(host.url).origin };
     await expect(await page.request.patch(endpoint, { headers, data: { yolo: false } })).toBeOK();
     await expect(badge).toHaveCount(0);
     await page.route(endpoint, async route => {
@@ -193,8 +183,8 @@ test('flags hidden characters and content below the fold in an approval', async 
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Command denied.')
       : fauxAssistantMessage(fauxToolCall('bash', { command }), { stopReason: 'toolUse' })
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     await send(page, 'Run the tests.');
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     const args = approval.locator('pre');
@@ -215,17 +205,15 @@ test('flags hidden characters and content below the fold in an approval', async 
 
 test('explains a stale approval and accepts a fresh decision when it asks again', async ({ page }) => {
   const { extension, agent, workspaceApproval } = workspaceTools();
-  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async ({ url, token }) => {
-    await signIn(page, url, token);
-    const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Stale approval' } });
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async host => {
+    await openWorkspace(page, host);
+    const created = await page.request.post(host.url + 'api/v1/conversations', { headers: { Origin: new URL(host.url).origin }, data: { title: 'Stale approval' } });
     await expect(created).toBeOK();
     const snapshot: ConversationSnapshot = await created.json();
     snapshot.status = 'running';
     snapshot.liveTools = [{ name: 'bash', status: 'sleeping', output: '',
       approval: { taskId: '7', park: 1, arguments: '{\n  "command": "pwd"\n}', stale: true } }];
-    await page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => route.fulfill({
-      contentType: 'text/event-stream', body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
-    }));
+    await streamSnapshot(page, snapshot);
     const decisions: unknown[] = [];
     const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
     await page.route('**/workspace-approvals/7', async route => {
@@ -238,7 +226,7 @@ test('explains a stale approval and accepts a fresh decision when it asks again'
       await second.promise;
       return route.fulfill({ json: { ok: true } });
     });
-    await page.goto(url + 'chats/' + snapshot.id);
+    await page.goto(host.url + 'chats/' + snapshot.id);
     const approval = page.getByRole('region', { name: 'Workspace approval' });
     const approve = approval.getByRole('button', { name: 'Approve', exact: true });
     await expect(approval).toContainText('This request was made under a previous workspace configuration. Deny ends it. '
@@ -276,10 +264,10 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
       return answered ? fauxAssistantMessage('Developer checked it.')
         : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Check the directory.' }), { stopReason: 'toolUse' });
     }
-  }, async ({ url, token }) => {
+  }, async host => {
     const streams = new Set<string>();
     page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/events')) streams.add(new URL(request.url()).pathname); });
-    await signIn(page, url, token);
+    await openWorkspace(page, host);
     await send(page, 'Ask Developer to check the directory.');
     const toggle = page.getByRole('button', { name: /^Check the directory. transcript/ });
     const approval = page.getByRole('region', { name: 'Workspace approval' });
@@ -291,7 +279,7 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
     await expect(page.getByRole('status').filter({ hasText: /^Check the directory. needs approval for bash\.$/ })).toBeAttached();
     // The request arrives with the parent chat's own stream.
     expect(streams.size).toBe(1);
-    await page.goto(new URL('chats/new', url).href);
+    await page.goto(new URL('chats/new', host.url).href);
     if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
     const waiting = page.getByRole('link', { name: /Ask Developer to check the directory.*Needs approval/ });
     await expect(waiting).toBeVisible();
@@ -325,9 +313,9 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
 test('shows one card for a delegated task request whether or not its transcript is open', async ({ page }) => {
   // The specialist's request stays visible after a restart that leaves the host without project tools.
   const { agent } = workspaceTools();
-  await withBrowserHost({ agent }, async ({ url, token }) => {
-    await signIn(page, url, token);
-    const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Delegated check' } });
+  await withBrowserHost({ agent }, async host => {
+    await openWorkspace(page, host);
+    const created = await page.request.post(host.url + 'api/v1/conversations', { headers: { Origin: new URL(host.url).origin }, data: { title: 'Delegated check' } });
     await expect(created).toBeOK();
     const parent: ConversationSnapshot = await created.json();
     const approval = { taskId: '27', park: 3, arguments: '{\n  "command": "pwd"\n}', stale: true as const };
@@ -353,7 +341,7 @@ test('shows one card for a delegated task request whether or not its transcript 
       decisions.push(new URL(route.request().url()).pathname.replace(/^.*\/conversations\//, '') + ' ' + route.request().postData());
       return route.fulfill({ json: { ok: true } });
     });
-    await page.goto(url + 'chats/' + parent.id);
+    await page.goto(host.url + 'chats/' + parent.id);
     const cards = page.getByRole('region', { name: 'Workspace approval' });
     const toggle = page.getByRole('button', { name: /^Check the directory. transcript/ });
     await expect(toggle).toContainText('· waiting for approval');
@@ -378,9 +366,9 @@ test('shows one card for a delegated task request whether or not its transcript 
 
 test('offers the YOLO setting when the host comes back with project access', async ({ page }) => {
   const { extension, agent, workspaceApproval } = workspaceTools();
-  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async ({ url, token }) => {
-    await signIn(page, url, token);
-    const created = await page.request.post(url + 'api/v1/conversations', { headers: { Origin: new URL(url).origin }, data: { title: 'Restarted host' } });
+  await withBrowserHost({ extensions: [extension], agent, workspaceApproval }, async host => {
+    await openWorkspace(page, host);
+    const created = await page.request.post(host.url + 'api/v1/conversations', { headers: { Origin: new URL(host.url).origin }, data: { title: 'Restarted host' } });
     await expect(created).toBeOK();
     const snapshot: ConversationSnapshot = await created.json();
     // Until the restart, the host reports no project access.
@@ -388,10 +376,8 @@ test('offers the YOLO setting when the host comes back with project access', asy
     await page.route('**/api/v1/agent', route => restarted ? route.fallback()
       : route.fulfill({ json: { model: agent.model } }));
     // Each stream ends at once, so the browser keeps reconnecting, as it does while the host restarts.
-    await page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => route.fulfill({
-      contentType: 'text/event-stream', body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
-    }));
-    await page.goto(url + 'chats/' + snapshot.id);
+    await streamSnapshot(page, snapshot);
+    await page.goto(host.url + 'chats/' + snapshot.id);
     await page.getByRole('button', { name: /^Runtime settings/ }).click();
     const panel = page.getByRole('dialog', { name: 'Runtime settings' });
     await expect(panel.getByLabel('Model')).toBeVisible();
@@ -407,8 +393,8 @@ test('remembers the development project in a new chat and pins the original sele
     workspaceApproval: { ...workspaceApproval, projects: [
       { id: 'source', directory: '/srv/source', scope: 'source' }, { id: 'second', directory: '/srv/second', scope: 'second' }
     ] }
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     const settings = page.getByRole('button', { name: /Runtime settings/ });
     await settings.click();
     const project = page.getByRole('combobox', { name: 'Project', exact: true });
@@ -434,16 +420,22 @@ test('remembers the development project in a new chat and pins the original sele
   });
 });
 
-test('suggests scratch and lets a user name a project before sending the first message', async ({ page }) => {
+function projectPicker(page: Page) {
   const { extension, agent, workspaceApproval } = workspaceTools();
   const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
-  await withBrowserHost({ extensions: [extension], agent, workspaceApproval: {
-    ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
-  } }, async ({ url, token }) => {
-    await signIn(page, url, token);
-    const settings = page.getByRole('button', { name: /^Runtime settings/ });
-    const close = page.getByRole('button', { name: 'Close runtime settings' });
-    const project = page.getByRole('combobox', { name: 'Project', exact: true });
+  const options = { extensions: [extension], agent, workspaceApproval: {
+    ...workspaceApproval, projects, async openProject(id: string) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
+  } };
+  const settings = page.getByRole('button', { name: /^Runtime settings/ });
+  const close = page.getByRole('button', { name: 'Close runtime settings' });
+  const project = page.getByRole('combobox', { name: 'Project', exact: true });
+  return { options, projects, settings, close, project };
+}
+
+test('suggests scratch and lets a user name a project before sending the first message', async ({ page }) => {
+  const { options, projects, settings, close, project } = projectPicker(page);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     const message = page.getByRole('textbox', { name: 'Message', exact: true });
     await settings.click();
     await expect(project).toHaveValue('pipal-scratch');
@@ -463,7 +455,7 @@ test('suggests scratch and lets a user name a project before sending the first m
     expect(projects.map(p => p.id)).toEqual(['source']);
     await close.click();
     await expect(message).toHaveValue('Use my project');
-    await expect(page).toHaveURL(url + 'chats/new');
+    await expect(page).toHaveURL(host.url + 'chats/new');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page).toHaveURL(/chats\/\d+/);
     await expect(settings).toBeEnabled();
@@ -482,15 +474,9 @@ test('suggests scratch and lets a user name a project before sending the first m
 });
 
 test('offers scratch directly alongside a remembered project before its directory exists', async ({ page }) => {
-  const { extension, agent, workspaceApproval } = workspaceTools();
-  const projects = [{ id: 'source', directory: '/srv/source', scope: 'source' }];
-  await withBrowserHost({ extensions: [extension], agent, workspaceApproval: {
-    ...workspaceApproval, projects, async openProject(id) { projects.push({ id, directory: '/srv/' + id, scope: id }); }
-  } }, async ({ url, token }) => {
-    await signIn(page, url, token);
-    const settings = page.getByRole('button', { name: /^Runtime settings/ });
-    const close = page.getByRole('button', { name: 'Close runtime settings' });
-    const project = page.getByRole('combobox', { name: 'Project', exact: true });
+  const { options, projects, settings, close, project } = projectPicker(page);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     const suggestions = page.getByRole('dialog', { name: 'Runtime settings' }).locator('datalist option');
     await settings.click();
     await project.fill('source');
@@ -551,8 +537,8 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
       ? fauxAssistantMessage('Command finished.')
       : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     const runtime = page.getByRole('button', { name: /^Runtime settings/ });
     const preference = page.getByRole('checkbox', { name: 'Start new chats in YOLO mode' });
     const approval = page.getByRole('region', { name: 'Workspace approval' });
@@ -610,8 +596,8 @@ test('labels Docker and explains shell network access in Settings and Runtime', 
   settings.locations.push({ id: 'docker', directory: '/workspace' });
   settings.enabled = ['docker', 'local'];
   settings.defaultLocation = 'docker';
-  await withBrowserHost(options, async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const preferences = page.getByRole('region', { name: 'Project workspace' });
@@ -630,8 +616,8 @@ test('labels Docker and explains shell network access in Settings and Runtime', 
 });
 
 test('keeps the Workspace tab available when an older server returns 404 and recovers on retry', async ({ page }) => {
-  await withBrowserHost(locationFixture(), async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(locationFixture(), async host => {
+    await openWorkspace(page, host);
     await page.route('**/api/v1/settings/workspace', route => route.fulfill({
       status: 404, json: { error: 'Unknown endpoint.' }
     }), { times: 1 });
@@ -649,8 +635,8 @@ test('keeps the Workspace tab available when an older server returns 404 and rec
 });
 
 test('pins the displayed location and project and keeps stale drafts on their original machine', async ({ page, context }) => {
-  await withBrowserHost(locationFixture(), async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(locationFixture(), async host => {
+    await openWorkspace(page, host);
     const chip = page.getByRole('button', { name: /^Runtime settings/ });
     await expect(chip).toContainText('No workspace');
     await send(page, '/settings');
@@ -686,13 +672,13 @@ test('pins the displayed location and project and keeps stale drafts on their or
     await expect(chip).toContainText('This machine · Discourse');
 
     const draft = await context.newPage();
-    await draft.goto(url + 'chats/new');
+    await draft.goto(host.url + 'chats/new');
     const text = draft.getByRole('textbox', { name: 'Message', exact: true });
     await text.fill('Use the same checkout');
     const destination = draft.getByRole('button', { name: /^Runtime settings/ });
     await expect(destination).toContainText('This machine · Discourse');
     const untouched = await context.newPage();
-    await untouched.goto(url + 'chats/new');
+    await untouched.goto(host.url + 'chats/new');
     const untouchedDestination = untouched.getByRole('button', { name: /^Runtime settings/ });
     await expect(untouchedDestination).toContainText('This machine · Discourse');
     await send(page, '/settings');
@@ -739,8 +725,8 @@ test('pins the displayed location and project and keeps stale drafts on their or
 test('an open chat sees its pinned workspace recover after a change outside the browser', async ({ page }) => {
   const options = locationFixture();
   const locations = options.workspaceApproval.locations;
-  await withBrowserHost(options, async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     await page.getByRole('checkbox', { name: 'This machine', exact: true }).check();
@@ -755,8 +741,8 @@ test('an open chat sees its pinned workspace recover after a change outside the 
     await send(page, 'Use this checkout');
     await expect(page).toHaveURL(/chats\/\d+$/);
     const warning = page.getByText(/This chat needs its original workspace/);
-    const update = (enabled: WorkspaceLocation[]) => page.request.put(url + 'api/v1/settings/workspace', {
-      headers: { Origin: new URL(url).origin },
+    const update = (enabled: WorkspaceLocation[]) => page.request.put(host.url + 'api/v1/settings/workspace', {
+      headers: { Origin: new URL(host.url).origin },
       data: { revision: locations.settings().revision, enabled, defaultLocation: enabled[0] ?? null }
     });
     await expect(await update([])).toBeOK();
@@ -770,8 +756,8 @@ test('an open chat sees its pinned workspace recover after a change outside the 
 });
 
 test('a competing settings save restores the winning selection and lets the owner try again', async ({ page }) => {
-  await withBrowserHost(locationFixture(), async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(locationFixture(), async host => {
+    await openWorkspace(page, host);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const panel = page.getByRole('tabpanel', { name: 'Workspace' });
@@ -779,8 +765,8 @@ test('a competing settings save restores the winning selection and lets the owne
     const ssh = panel.getByLabel('SSH machine', { exact: true });
     const save = panel.getByRole('button', { name: 'Save changes' });
     await local.check();
-    await expect(await page.request.put(url + 'api/v1/settings/workspace', {
-      headers: { Origin: new URL(url).origin }, data: { revision: 0, enabled: ['ssh'], defaultLocation: 'ssh' }
+    await expect(await page.request.put(host.url + 'api/v1/settings/workspace', {
+      headers: { Origin: new URL(host.url).origin }, data: { revision: 0, enabled: ['ssh'], defaultLocation: 'ssh' }
     })).toBeOK();
     await save.click();
     await expect(panel.getByRole('alert')).toContainText('Another session');
@@ -799,8 +785,8 @@ test('keeps SSH setup under Advanced and explicitly creates chats with the works
   const settings = options.workspaceApproval.locations.settings();
   const setup = 'Configure a pinned host key on the server and restart Pipal.';
   settings.locations = settings.locations.map(row => row.id === 'ssh' ? { id: 'ssh', setup } : row);
-  await withBrowserHost(options, async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     await send(page, '/settings');
     await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const preferences = page.getByRole('region', { name: 'Project workspace' });
@@ -827,8 +813,8 @@ test('retries an unavailable SSH workspace and retains the saved default after a
   prefs.enabled = ['ssh'];
   prefs.defaultLocation = 'ssh';
   prefs.locations.find(item => item.id === 'ssh')!.error = 'SSH connection timed out.';
-  await withBrowserHost(options, async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     const message = page.getByRole('textbox', { name: 'Message', exact: true });
     await message.fill('Keep this on the build machine');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
@@ -859,32 +845,32 @@ test('recovers an SSH draft and its lost create reply after the default changes'
   const prefs = options.workspaceApproval.locations.settings();
   prefs.enabled = ['local', 'ssh'];
   prefs.defaultLocation = 'ssh';
-  await withBrowserHost(options, async ({ url, token }) => {
-    await signIn(page, url, token);
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
     const chip = page.getByRole('button', { name: /^Runtime settings/ });
     await expect(chip).toContainText('SSH machine · pipal-scratch');
-    const headers = { Origin: new URL(url).origin };
+    const headers = { Origin: new URL(host.url).origin };
     const settings = { model: 'faux/faux-1', thinkingLevel: null, location: 'ssh' as const, project: 'Old checkout' };
     const attempt = { ...settings, title: 'Continue the original checkout', requestId: crypto.randomUUID() };
-    const created = await page.request.post(url + 'api/v1/conversations', { headers, data: attempt });
+    const created = await page.request.post(host.url + 'api/v1/conversations', { headers, data: attempt });
     await expect(created).toBeOK();
     const original: ConversationSnapshot = await created.json();
-    const chatApi = url + 'api/v1/conversations/' + original.id;
+    const chatApi = host.url + 'api/v1/conversations/' + original.id;
     await expect(await page.request.patch(chatApi, { headers, data: { yolo: true } })).toBeOK();
-    await expect(await page.request.put(url + 'api/v1/settings/workspace', {
+    await expect(await page.request.put(host.url + 'api/v1/settings/workspace', {
       headers, data: { revision: prefs.revision, enabled: prefs.enabled, defaultLocation: 'local' }
     })).toBeOK();
     await page.evaluate(({base, settings, attempt}) => {
       sessionStorage.setItem('pipal.draft:v2:' + base + ':', JSON.stringify({
         text: attempt.title, attachments: [], settings, creation: attempt
       }));
-    }, {base: new URL(url).pathname, settings, attempt});
+    }, {base: new URL(host.url).pathname, settings, attempt});
     await page.reload();
     await expect(chip).toContainText('SSH machine · Old checkout');
     const creation = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     expect((await creation).postDataJSON()).toMatchObject({ ...attempt, location: 'ssh' });
-    await expect(page).toHaveURL(url + 'chats/' + original.id);
+    await expect(page).toHaveURL(host.url + 'chats/' + original.id);
     await expect.poll(async () => (await (await page.request.get(chatApi)).json()).yolo).toBeUndefined();
   });
 });

@@ -41,19 +41,12 @@ const cases = {
 for (const [name, markdown] of Object.entries(cases)) {
   test('matches a full render while streaming ' + name, async ({ page }) => {
     const mismatches = await page.evaluate(markdown => {
-      const { update, full } = window.markdownFixture;
-      const root = document.querySelector('.markdown')!;
       const lead = 'An earlier **settled** paragraph.\n\nAnother earlier paragraph.\n\n';
       for (let shift = 0; shift < 64; shift++) {
-        update('');
         const reply = lead + 'x'.repeat(64 + shift) + '\n\n' + markdown + '\n\nClosing paragraph.\n\nThe end.';
-        for (let offset = 64; ; offset += 64) {
-          const prefix = reply.slice(0, offset);
-          update(prefix);
-          const expected = full(prefix);
-          if (root.innerHTML !== expected) return { shift, offset, prefix, actual: root.innerHTML, expected };
-          if (prefix.length === reply.length) break;
-        }
+        const offsets = Array.from({ length: Math.ceil(reply.length / 64) }, (_, i) => (i + 1) * 64);
+        const mismatch = window.markdownFixture.compareStream(reply, offsets);
+        if (mismatch) return { shift, ...mismatch };
       }
       return null;
     }, markdown);
@@ -188,42 +181,21 @@ test('sanitizes hostile content on append and on full fallback', async ({ page }
   expect(await root.innerHTML()).toBe(await page.evaluate(text => window.markdownFixture.full(text), hostile));
 });
 
-test('keeps settled DOM when angle brackets and definition punctuation are literal', async ({ page }) => {
-  const result = await page.evaluate(() => {
-    const { update, full } = window.markdownFixture;
-    const root = document.querySelector('.markdown')!;
-    const lead = 'First paragraph.\n\nSecond paragraph.\n';
-    update('First paragraph.\n\n');
-    update(lead);
-    const first = root.firstChild;
-    let reply = lead;
-    for (const chunk of [
-      '\n```ts\nconst value: Box<T> = a < b; // x[i]: y\n',
-      '```\n\nInline `<T> x[i]: y` and plain a < b or x[i]: y.\n',
-      '\nAnother paragraph.\n',
-      '\nLast paragraph.'
-    ]) {
-      reply += chunk;
-      update(reply);
-      if (root.firstChild !== first) return { replacedAt: reply };
-      if (root.innerHTML !== full(reply)) return { mismatchAt: reply };
-    }
-    return null;
-  });
-  expect(result).toBeNull();
-});
-
-for (const [name, chunks] of Object.entries({
-  'inline HTML in a list': ['\n- Inline <em>HTML</em>.\n'],
-  'inline HTML in a table': ['\n| Heading |\n| --- |\n| <em>HTML</em> |\n'],
-  'block HTML in a quote': ['\n> <div>HTML</div>\n'],
-  'unclosed inline HTML': ['\nInline <strong>\n'],
-  'definition before use': ['\n[ref]: https://example.com\n', '\n[Use][ref]\n'],
-  'definition after use': ['\n[Use][ref]\n', '\n[ref]: https://example.com\n'],
-  'CRLF': ['\nNew paragraph.\r\n']
-})) {
-  test('replaces settled DOM when streaming ' + name, async ({ page }) => {
-    const result = await page.evaluate(({ name, chunks }) => {
+for (const { name, chunks, replaceAt = 0 } of [
+  { name: 'inline HTML in a list', chunks: ['\n- Inline <em>HTML</em>.\n'] },
+  { name: 'inline HTML in a table', chunks: ['\n| Heading |\n| --- |\n| <em>HTML</em> |\n'] },
+  { name: 'block HTML in a quote', chunks: ['\n> <div>HTML</div>\n'] },
+  { name: 'unclosed inline HTML', chunks: ['\nInline <strong>\n'] },
+  { name: 'definition before use', chunks: ['\n[ref]: https://example.com\n', '\n[Use][ref]\n'] },
+  { name: 'definition after use', chunks: ['\n[Use][ref]\n', '\n[ref]: https://example.com\n'], replaceAt: 1 },
+  { name: 'CRLF', chunks: ['\nNew paragraph.\r\n'] },
+  { name: 'literal angle brackets and definition punctuation', replaceAt: null, chunks: [
+    '\n```ts\nconst value: Box<T> = a < b; // x[i]: y\n',
+    '```\n\nInline `<T> x[i]: y` and plain a < b or x[i]: y.\n'
+  ] }
+]) {
+  test((replaceAt === null ? 'keeps' : 'replaces') + ' settled DOM when streaming ' + name, async ({ page }) => {
+    const result = await page.evaluate(({ replaceAt, chunks }) => {
       const { update, full } = window.markdownFixture;
       const root = document.querySelector('.markdown')!;
       let reply = 'First paragraph.\n\nSecond paragraph.\n';
@@ -234,12 +206,13 @@ for (const [name, chunks] of Object.entries({
         reply += chunk;
         update(reply);
         if (root.innerHTML !== full(reply)) return { mismatchAt: reply };
-        if ((root.firstChild === first) !== (name === 'definition after use' && index === 0)) {
+        const shouldRetain = replaceAt === null || index < replaceAt;
+        if ((root.firstChild === first) !== shouldRetain) {
           return { unexpectedIdentityAt: reply };
         }
       }
       return null;
-    }, { name, chunks });
+    }, { replaceAt, chunks });
     expect(result).toBeNull();
   });
 }

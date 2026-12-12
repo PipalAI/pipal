@@ -1,5 +1,6 @@
+import { openWorkspace, send } from './actions.ts';
 import { readFile } from 'node:fs/promises';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
@@ -27,31 +28,20 @@ const html = `<!doctype html>
   fetch('./network-probe').then(() => show('network', 'Request succeeded')).catch(() => show('network', 'Network request blocked'));
 </script>`;
 
-async function signIn(page: Page, url: string, token: string) {
-  await page.goto(url);
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button', { name: 'Open workspace' }).click();
-}
-
-async function send(page: Page, text: string) {
-  await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
-  await page.getByRole('button', { name: 'Send' }).click();
-}
-
 test('publishes, previews and downloads an isolated web artifact', async ({ page, request }) => {
   await withBrowserHost({
     extensions: [webArtifactsExtension], agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => ctx.messages.some(message => message.role === 'toolResult')
       ? fauxAssistantMessage('The counter is ready.')
       : fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Interactive counter', html }), { stopReason: 'toolUse' })
-  }, async ({ url, token }) => {
+  }, async host => {
     const probes: string[] = [];
     page.on('request', request => {
       if (/\/(network|form)-probe/.test(request.url())) probes.push(request.url());
     });
     const dialogs: string[] = [];
     page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
-    await signIn(page, url, token);
+    await openWorkspace(page, host);
     await send(page, 'Make an interactive counter.');
 
     const card = page.getByRole('region', { name: 'Interactive counter' });
@@ -76,7 +66,7 @@ test('publishes, previews and downloads an isolated web artifact', async ({ page
     await preview.getByRole('button', { name: 'Leave' }).click();
     await expect(preview.getByRole('button', { name: 'Count 1' })).toBeVisible();
     expect(probes).toEqual([]);
-    const previewUrl = new URL((await iframe.getAttribute('src'))!, url).href;
+    const previewUrl = new URL((await iframe.getAttribute('src'))!, host.url).href;
     await card.getByRole('button', { name: 'Close preview' }).click();
     await expect(iframe).toHaveCount(0);
     expect((await page.request.get(previewUrl)).status()).toBe(403);
@@ -112,8 +102,8 @@ test('shows a child task’s artifact and revises it from the parent chat', asyn
             : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Build the counter.' }), { stopReason: 'toolUse' });
       }
     }
-  }, async ({ url, token }) => {
-    await signIn(page, url, token);
+  }, async host => {
+    await openWorkspace(page, host);
     await send(page, 'Ask Developer for a counter.');
     await expect(page.getByText('Developer built it.', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /^Build the counter. transcript/ })).toHaveAttribute('aria-expanded', 'false');

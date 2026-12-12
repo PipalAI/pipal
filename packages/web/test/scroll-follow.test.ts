@@ -11,12 +11,16 @@ describe('scroll following', () => {
     expect(follow(scroller(429))).toBe(true);
   });
 
-  it('pauses on upward movement within the slack and resumes when scrolling back', () => {
+  it('pauses on upward movement and resumes within the slack when still or scrolling down', () => {
     const follow = createScrollFollower(20);
     expect(follow(scroller(500))).toBe(true);
     expect(follow(scroller(490))).toBe(false);
     expect(follow(scroller(489))).toBe(false);
     expect(follow(scroller(490))).toBe(true);
+    expect(follow(scroller(489))).toBe(false);
+    expect(follow(scroller(489))).toBe(true);
+    expect(follow(scroller(480))).toBe(false);
+    expect(follow(scroller(480))).toBe(false);
   });
 
   it('keeps following when the browser clamps to the new end after content shrinks', () => {
@@ -25,15 +29,6 @@ describe('scroll following', () => {
     expect(follow(scroller(400, 902))).toBe(false);
     expect(follow(scroller(399.5, 901))).toBe(true);
     expect(follow(scroller(300, 800))).toBe(true);
-  });
-
-  it('uses the configured slack at stationary positions', () => {
-    const follow = createScrollFollower(20);
-    follow(scroller(500));
-    expect(follow(scroller(490))).toBe(false);
-    expect(follow(scroller(490))).toBe(true);
-    expect(follow(scroller(480))).toBe(false);
-    expect(follow(scroller(480))).toBe(false);
   });
 
   it('keeps separate history for each scroller', () => {

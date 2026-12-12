@@ -24,7 +24,7 @@ export class Transcript {
   // with an orphan result, and providers can reuse call IDs in a later round.
   #toolHistory = $derived.by(() => {
     const round = new Map<string, ToolCall>();
-    const results = new Map<ToolCall, ChatMessage>();
+    const results = new Map<ToolCall, Pick<LiveTool, 'status' | 'output'>>();
     const rows: Row[] = [];
     for (const message of this.messages) {
       if (message.role !== 'tool') {
@@ -33,7 +33,7 @@ export class Transcript {
       } else if (message.callId && !message.artifact) {
         const call = round.get(message.callId);
         if (call && call.name === message.name && !results.has(call)) {
-          results.set(call, message);
+          results.set(call, { status: message.failed ? 'failed' : 'completed', output: message.text });
           // The result updates its call, but a delegated task also has a transcript of its own.
           if (!message.delegation) continue;
         }
@@ -59,9 +59,7 @@ export class Transcript {
   }
 
   activity(call: ToolCall) {
-    const result = this.#toolHistory.results.get(call);
-    if (result) return { status: result.failed ? 'failed' : 'completed', output: result.text };
-    return this.snapshot?.liveTools.find(tool => this.liveCall(tool) === call);
+    return this.#toolHistory.results.get(call) ?? this.snapshot?.liveTools.find(tool => this.liveCall(tool) === call);
   }
 
   liveToolKey(index: number) {
@@ -77,29 +75,25 @@ export class Transcript {
 
   apply(next: ConversationSnapshot, retainDisplaced = false) {
     // Persisted messages are immutable. Stream updates usually change only live output.
-    const changed = next.messages !== this.snapshot?.messages;
-    const recent = this.#recent;
-    let messages = next.messages;
-    if (changed && recent.length) {
-      if (recent.length === next.messages.length && recent.every((msg, i) => msg.id === next.messages[i].id)) {
-        messages = recent;
-      } else {
-        const previous = new Map(recent.map(message => [message.id, message]));
-        const overlap = next.messages.some(message => previous.has(message.id));
-        if (!overlap) {
-          // After a long disconnect the two windows may have a gap. Page from the new cursor.
-          this.#history = undefined;
-        } else {
-          messages = next.messages.map(message => previous.get(message.id) ?? message);
-          if ((this.#history || retainDisplaced) && this.snapshot && next.before !== this.snapshot.before) {
-            const before = this.before;
-            this.#history = { before, messages: outsideWindow(this.messages, messages) };
-          }
-        }
-      }
-    }
-    if (changed) this.#recent = messages;
+    if (next.messages !== this.snapshot?.messages) this.#recent = this.#mergeWindow(next, retainDisplaced);
     this.snapshot = next;
+  }
+
+  #mergeWindow(next: ConversationSnapshot, retainDisplaced: boolean) {
+    const recent = this.#recent;
+    const incoming = next.messages;
+    if (!recent.length) return incoming;
+    if (recent.length === incoming.length && recent.every((msg, i) => msg.id === incoming[i].id)) return recent;
+    const previous = new Map(recent.map(message => [message.id, message]));
+    if (!incoming.some(message => previous.has(message.id))) {
+      // After a long disconnect the two windows may have a gap. Page from the new cursor.
+      this.#history = undefined;
+      return incoming;
+    }
+    if ((this.#history || retainDisplaced) && next.before !== this.snapshot?.before) {
+      this.#history = { before: this.before, messages: outsideWindow(this.messages, incoming) };
+    }
+    return incoming.map(message => previous.get(message.id) ?? message);
   }
 
   fetchEarlier(id: string, before: number) {

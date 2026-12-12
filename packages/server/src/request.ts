@@ -1,7 +1,6 @@
-import { compile, str, type JsonSchema, type Validator } from '@earendil-works/pi-schema';
+import { compile, obj, str, type JsonSchema, type Validator } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import type { Context } from 'hono';
-import { defineMiddleware } from 'hono/handler';
 import { HTTPException } from 'hono/http-exception';
 
 // The shared UUID format checks the shape. Keep the RFC variants and special values accepted by the API.
@@ -29,6 +28,8 @@ export function compileRequest<S extends JsonSchema>(schema: S) {
   return compile(schema, { formats: requestFormats });
 }
 
+export const emptyBody = compileRequest(obj({}));
+
 export async function body<T>(c: Context, schema: Validator<T>): Promise<T> {
   if (c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
     throw new HTTPException(415, { message: 'Use application/json.' });
@@ -36,11 +37,4 @@ export async function body<T>(c: Context, schema: Validator<T>): Promise<T> {
   const value: unknown = await c.req.json().catch(() => { throw new HTTPException(400, { message: 'Invalid JSON.' }); });
   if (!schema.check(value)) throw new HTTPException(400, { message: 'Invalid request fields.' });
   return value;
-}
-
-export function validatedBody<T>(schema: Validator<T>) {
-  return defineMiddleware<{ Variables: { body: T } }>(async (c, next) => {
-    c.set('body', await body(c, schema));
-    await next();
-  });
 }

@@ -14,7 +14,7 @@
   import type { AccessMode } from './lib/passkey';
   import Mark from './lib/Mark.svelte';
   import ExtensionSlot from './lib/ExtensionSlot.svelte';
-  import { installedModules, loadUiExtensions, type UiRegistry } from './lib/load-ui-extensions';
+  import { installedModules, loadUiExtensions, UiRegistry } from './lib/load-ui-extensions';
   import { readDisabledExtensions } from './lib/extension-preferences';
   import { isUiCommandAvailable, type UiContext } from './lib/ui-extensions';
   import WorkspaceApproval from './lib/WorkspaceApproval.svelte';
@@ -26,10 +26,10 @@
   import DelegateTranscript from './lib/DelegateTranscript.svelte';
   import { Transcript } from './lib/transcript.svelte';
   import { watchConversation } from './lib/watch-conversation';
-  import { api, ApiError, request } from './lib/api';
+  import { api, ApiError, request, setUnauthorizedHandler } from './lib/api';
   import { describeRunError } from './lib/status-text';
   import { createScrollFollower } from './lib/scroll-follow';
-  import { draftTextFiles, readAttachment, uploadAttachments, validateDraft, type Draft, type DraftSettings } from './lib/attachments';
+  import { addAttachment, draftTextFiles, readAttachment, uploadAttachments, type Draft, type DraftSettings } from './lib/attachments';
   import { Drafts, messageDigest } from './lib/drafts';
   import { lazyDialog } from './lib/lazy-dialog';
   import './workspace.css';
@@ -44,7 +44,8 @@
   let stage = $state<'loading'|'locked'|'ready'|'unavailable'>('loading');
   let error = $state('');
   let passkeyMode = $state(false);
-  let provider = $state<ProviderStatus>({enabled:false,connected:false,model:''});
+  let loginOptions = $state.raw<Promise<AccessMode>>();
+  let provider = $state<ProviderStatus>({ enabled: false, connected: false });
   let showLogin = $state(false);
   let panel = $state<'settings' | 'workspace-settings' | 'session' | 'switcher' | 'all-routines' | 'routines' | 'schedule' | null>(null);
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
@@ -58,13 +59,14 @@
   const cancellingDelegates = new SvelteSet<string>();
   let catalogRequest = 0;
   let agentRequest = 0;
-  async function refreshCatalog(next?:ProviderStatus) {
+  function catalogRequests(next?: ProviderStatus) {
+    return [api<ModelInfo[]>('models'), api<AgentInfo>('agent'), next ?? api<ProviderStatus>('providers/openai/status')] as const;
+  }
+  async function refreshCatalog(next?: ProviderStatus) {
     const requestId = ++catalogRequest;
     const metadataRequest = ++agentRequest;
     const currentRequest = () => requestId === catalogRequest && stage === 'ready';
-    const result = await Promise.all([
-      api<ModelInfo[]>('models'), api<AgentInfo>('agent'), next ?? api<ProviderStatus>('providers/openai/status')
-    ]).catch(error => { if (currentRequest()) throw error; });
+    const result = await Promise.all(catalogRequests(next)).catch(error => { if (currentRequest()) throw error; });
     if (!result || !currentRequest()) return;
     const wasDefault = model === (agent?.model ?? '');
     [catalog, , provider] = result;
@@ -81,6 +83,8 @@
   let catalog = $state.raw<ModelInfo[]>([]);
   let agent = $state.raw<AgentInfo>();
   let managedWorkspaces = $derived(!!agent?.locations);
+  // Pin the workspace choice, including no workspace, across create retries.
+  let defaultLocation = $derived<WorkspaceChoice | undefined>(managedWorkspaces ? agent?.defaultLocation ?? 'none' : undefined);
   let rows = $state<ConversationSummary[]>([]);
   let chat = $state.raw(new Transcript());
   let current = $derived(chat.snapshot);
@@ -89,13 +93,14 @@
     model: '', thinkingLevel: null
   });
   let rowsById = $derived(new Map(rows.map(row => [row.id, row])));
-  let { model, thinkingLevel, project, location: workspaceChoice } = $derived(rowsById.get(selected) ?? draftSettings);
+  let selectedRow = $derived(rowsById.get(selected));
+  let { model, thinkingLevel, project, location: workspaceChoice } = $derived(selectedRow ?? draftSettings);
   let activeProjects = $derived(projectAccess(agent, workspaceChoice));
   let locations = $derived(selected ? [] : locationOptions(agent?.locations, workspaceChoice));
   let unavailableReason = $derived.by(() => {
     if (!workspaceChoice || workspaceChoice === 'none') return '';
     // The stream verifies the pinned identity even when an open tab has older workspace settings.
-    if (selected && !rowsById.get(selected)?.workspaceUnavailable) return '';
+    if (selected && !selectedRow?.workspaceUnavailable) return '';
     const destination = agent?.locations?.find(item => item.id === workspaceChoice);
     if (!destination && (!selected || agent?.locations)) return 'disabled';
     if (selected || destination?.unavailable) return 'unavailable';
@@ -103,7 +108,7 @@
   });
   let draftYolo = $derived(!unavailableReason && (workspaceChoice ? !!activeProjects : !!agent?.workspace)
     && (draftSettings.yolo ?? agent?.defaultYolo ?? false));
-  let yolo = $derived(selected ? rowsById.get(selected)?.yolo : draftYolo);
+  let yolo = $derived(selected ? selectedRow?.yolo : draftYolo);
   let activeModel = $derived(catalog.find(item => item.id === model));
   let archived = $state(false);
   let chatSearch = $state('');
@@ -118,11 +123,15 @@
   let draft: Draft = $derived(drafts.get(selected) ?? { text: '', attachments: [] });
   let loadingFiles = $state(false);
   let uploading = $state(false);
-  let hasBinary = $derived(draft.attachments.some(file => file.kind === 'upload'));
-  let needsVision = $derived(!activeModel?.supportsImages && draft.attachments.some(file =>
+  let attachments = $derived(draft.attachments);
+  let hasBinary = $derived(attachments.some(file => file.kind === 'upload'));
+  let needsVision = $derived(!activeModel?.supportsImages && attachments.some(file =>
     file.kind === 'upload' && file.mimeType.startsWith('image/')));
-  let textFiles = $derived(draftTextFiles(draft));
-  let outgoing = $derived(formatMessageText(draft.text.trim(), textFiles));
+  let textFiles = $derived(draftTextFiles(attachments));
+  let fileLength = $derived(formatMessageText('', textFiles).length);
+  let prompt = $derived(draft.text.trim());
+  // The prompt and the first file are separated by a blank line when both are present.
+  let messageLength = $derived(prompt.length + fileLength + (prompt && fileLength ? 2 : 0));
   let busy = $state(false);
   let connection = $state('Connecting');
   let follow = $state(true);
@@ -169,7 +178,7 @@
           if (!rowsById.has(row.id)) remember(row);
         }
       } catch (e) {
-        if (!signal.aborted && e instanceof ApiError && e.status === 401) report(e);
+        if (!signal.aborted) handleUnauthorized(e);
       }
       if (!signal.aborted) timer = window.setTimeout(refresh, conversationHeartbeatMs);
     }
@@ -203,7 +212,7 @@
       } catch (e) {
         if (signal.aborted) return;
         searchStatus = 'error';
-        if (e instanceof ApiError && e.status === 401) report(e);
+        handleUnauthorized(e);
       }
     }, 180);
     return () => clearTimeout(timer);
@@ -224,9 +233,9 @@
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
   let controlsDisabled = $derived(busy || running || (!!selected && !current));
-  let missingFiles = $derived(draft.attachments.some(file => file.kind === 'missing'));
+  let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
   let invalidProject = $derived(!selected && activeProjects?.canCreateProjects && !developmentProjectName.test(project ?? ''));
-  let canSend = $derived(!controlsDisabled && !current?.archived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason) && (!!outgoing || hasBinary) && outgoing.length <= messageLimit);
+  let canSend = $derived(!controlsDisabled && !chatArchived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason) && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
 
   type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
   let uiContext: UiContext = $derived.by(() => {
@@ -265,7 +274,7 @@
   const extensionsLoading = loadUiExtensions(
     untrack(() => builtInActions.flatMap(action => action.command ? [action.command] : [])), uiModules, disabledAtLoad
   );
-  let uiRegistry = $state.raw<UiRegistry>({ ids: [], search: [], sidebar: [], headerActions: [], appearance: [], commands: [], newConversation: [], composerActions: [], errors: [] });
+  let uiRegistry = $state.raw(new UiRegistry());
   let actions: Action[] = $derived([...builtInActions, ...uiRegistry.commands.map(entry => ({
     label: entry.label, command: entry.command, available: isUiCommandAvailable(entry, uiContext),
     run: async () => {
@@ -328,6 +337,7 @@
     stopWatching = undefined;
     chat = new Transcript();
     selected = '';
+    error = '';
     renaming = false;
     drawer = false;
     showLogin = false;
@@ -335,7 +345,8 @@
     follow = true;
     followsTranscript = createScrollFollower(72);
   }
-  function lock() {
+  function lock(options?: Promise<AccessMode>) {
+    loginOptions = options;
     ++catalogRequest;
     reset();
     chatSearch = '';
@@ -344,9 +355,17 @@
     rows = [];
     stage = 'locked';
   }
+  function isUnauthorized(e: unknown): e is ApiError & { status: 401 } {
+    return e instanceof ApiError && e.status === 401;
+  }
+  const handleUnauthorized = setUnauthorizedHandler(e => {
+    if (!isUnauthorized(e)) return false;
+    lock();
+    error = e.message;
+    return true;
+  });
   function report(e: unknown) {
-    if (e instanceof ApiError && e.status === 401) lock();
-    error = e instanceof Error ? e.message : 'Could not reach Pipal.';
+    if (!handleUnauthorized(e)) error = e instanceof Error ? e.message : 'Could not reach Pipal.';
   }
   function remember(s: ConversationSummary) {
     const {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable} = s;
@@ -357,12 +376,12 @@
   }
   async function bootstrap() {
     error = '';
+    const options = api<AccessMode>('access');
     try {
-      const [models, agentInfo, conversations, providerStatus, access] = await Promise.all([
-        api<ModelInfo[]>('models'), api<AgentInfo>('agent'), api<ConversationSummary[]>('conversations'),
-        api<ProviderStatus>('providers/openai/status'), api<AccessMode>('access')
+      let access: AccessMode;
+      [catalog, agent, provider, rows, access] = await Promise.all([
+        ...catalogRequests(), api<ConversationSummary[]>('conversations'), options
       ]);
-      [catalog, agent, rows, provider] = [models, agentInfo, conversations, providerStatus];
       passkeyMode = access.mode === 'passkey';
       uiRegistry = await extensionsLoading;
       drafts.restore();
@@ -374,8 +393,8 @@
       if ('requestIdleCallback' in window) window.requestIdleCallback(prefetch);
       else setTimeout(prefetch, 0);
     } catch (e) {
-      stage = 'unavailable'; report(e);
-      if (e instanceof ApiError && e.status === 401) error = '';
+      if (isUnauthorized(e)) lock(options);
+      else { stage = 'unavailable'; report(e); }
     }
   }
   onMount(() => {
@@ -394,19 +413,14 @@
     try {
       await api('session','DELETE');
     } catch(e) {
-      if (!(e instanceof ApiError && e.status === 401)) throw e;
+      if (!isUnauthorized(e)) throw e;
     }
-    lock(); error = '';
+    lock();
   }
-  async function openDrawer() {
-    drawer = true;
+  async function setDrawer(open: boolean) {
+    drawer = open;
     await tick();
-    closeButton?.focus();
-  }
-  async function closeDrawer() {
-    drawer = false;
-    await tick();
-    menuButton?.focus();
+    (open ? closeButton : menuButton)?.focus();
   }
   function workspaceKeys(event: KeyboardEvent) {
     if (stage !== 'ready' || showLogin || (panel && panel !== 'switcher') || event.isComposing || event.keyCode === 229) return;
@@ -439,7 +453,7 @@
     if (event.key === 'Escape') {
       if (sidebar.querySelector(':popover-open')) return;
       event.preventDefault();
-      void closeDrawer();
+      void setDrawer(false);
     } else if (event.key === 'Tab') {
       const stops = Array.from(sidebar.querySelectorAll<HTMLElement>('button:enabled, input:enabled, a[href]:not([aria-disabled="true"])'))
         .filter(el => el.getClientRects().length);
@@ -475,8 +489,7 @@
     let path = chatPath(id);
     if (view !== defaultView) path += view ? '?view=archived' : '?view=recent';
     if (location.pathname + location.search === path) return;
-    if (replace) window.history.replaceState(null, '', path);
-    else window.history.pushState(null, '', path);
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', path);
   }
   function restoreLocation(initial = false) {
     if (stage !== 'ready') return;
@@ -505,9 +518,9 @@
     writeLocation(id, filter, true);
     if (missing) error = 'Conversation not found.';
   }
-  function setFilter(view: boolean) {
-    archived = view;
-    writeLocation(selected, view);
+  function toggleArchiveFilter() {
+    archived = !archived;
+    writeLocation(selected, archived);
   }
   async function choose(row: Pick<ConversationSummary, 'id' | 'archived'>) {
     const fromDrawer = drawer;
@@ -534,18 +547,20 @@
   function compatibleLevel(modelId: string, level?: ThinkingLevel | null) {
     return level && catalog.find(item => item.id === modelId)?.thinkingLevels?.includes(level) ? level : null;
   }
-  function draftLocation(available?: AgentInfo) {
-    // Managed chats pin their workspace choice, including no workspace on a create retry.
-    return managedWorkspaces ? available?.defaultLocation ?? 'none' : undefined;
-  }
-  function restoreDraftSettings(saved?: DraftSettings) {
+  function openDraft(refresh = true) {
+    reset();
+    archived = false;
+    chatSearch = '';
+    const saved = drafts.get('')?.settings;
     const model = agent?.model ?? '';
     const settings: DraftSettings = saved ?? { model, thinkingLevel: compatibleLevel(model, agent?.thinkingLevel) };
-    const location = settings.location ?? draftLocation(agent);
+    const location = settings.location ?? defaultLocation;
     draftSettings = { ...settings, location, project: settings.project ?? preferredProject(agent, location) };
+    if (refresh && managedWorkspaces) void refreshAgent(epoch, true);
+    try { sessionStorage.removeItem('pipal.current:v2'); } catch { /* Storage is optional. */ }
   }
   function changeLocation(location: WorkspaceChoice) {
-    if (selected || location === workspaceChoice) return;
+    if (location === workspaceChoice) return;
     if (workspaceChoice && activeProjects?.canCreateProjects && project && developmentProjectName.test(project)) {
       rememberProject(project, workspaceChoice);
     }
@@ -553,14 +568,6 @@
       yolo: draftSettings.yolo === false ? false : undefined };
     updateDraft(draft);
     error = '';
-  }
-  function openDraft(refresh = true) {
-    reset(); archived = false; error = '';
-    chatSearch = '';
-    const saved = drafts.get('')?.settings;
-    restoreDraftSettings(saved);
-    if (refresh && managedWorkspaces) void refreshAgent(epoch, true);
-    try { sessionStorage.removeItem('pipal.current:v2'); } catch { /* Storage is optional. */ }
   }
   function newChat() {
     writeLocation('', false);
@@ -580,7 +587,7 @@
   }
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
-    selected = id; error = ''; connection = 'Connecting';
+    selected = id; connection = 'Connecting';
     try { sessionStorage.setItem('pipal.current:v2',id); } catch { /* Storage is optional. */ }
     const first = shown = Promise.withResolvers();
     function apply(s:ConversationSnapshot) {
@@ -608,20 +615,19 @@
       const list = await api<AgentInfo>('agent');
       if (stamp !== epoch || requestId !== agentRequest || stage !== 'ready') return;
       const previous = draftSettings.location;
-      const followDefault = !drafts.has('') && (applyDefault || (previous === draftLocation(agent) && !unavailableReason));
+      const followDefault = !drafts.has('') && (applyDefault || (previous === defaultLocation && !unavailableReason));
       agent = list;
       if (selected) return; // Pinned chats receive workspace changes on their existing stream.
-      const available = agent;
-      const location = followDefault ? draftLocation(available) : previous;
+      const location = followDefault ? defaultLocation : previous;
       const sameLocation = location === previous;
-      const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(available, location);
-      if (location !== previous || project !== draftSettings.project) {
+      const project = (sameLocation ? draftSettings.project : undefined) ?? preferredProject(agent, location);
+      if (!sameLocation || project !== draftSettings.project) {
         draftSettings = { ...draftSettings, location, project,
           yolo: sameLocation || draftSettings.yolo === false ? draftSettings.yolo : undefined };
         if (drafts.has('')) updateDraft(draft);
       }
     } catch (e) {
-      if (stamp === epoch && requestId === agentRequest && (applyDefault || (e instanceof ApiError && e.status === 401))) report(e);
+      if (stamp === epoch && requestId === agentRequest && (applyDefault || isUnauthorized(e))) report(e);
     }
   }
   async function workspaceChanged() {
@@ -643,20 +649,17 @@
     drafts.set(selected, selected ? next : { ...next, settings: { ...draftSettings } });
   }
   async function attachFiles(files: File[]) {
-    if (!files.length || loadingFiles || busy || current?.archived) return;
+    if (!files.length || loadingFiles || busy || chatArchived) return;
     const stamp = epoch;
     loadingFiles = true; error = '';
-    const attachments = [...draft.attachments];
+    const staged = [...attachments];
     try {
       for (const file of files) {
         const added = await readAttachment(file);
         if (stamp !== epoch) return;
-        const missing = attachments.findIndex(item => item.kind === 'missing' && item.name === file.name);
-        if (missing >= 0) attachments[missing] = added;
-        else attachments.push(added);
-        validateDraft({ ...draft, attachments });
+        addAttachment(staged, added, draft.text);
       }
-      updateDraft({ ...draft, attachments });
+      updateDraft({ ...draft, attachments: staged });
     } catch (e) { if (stamp === epoch) report(e); }
     finally { if (stamp === epoch) loadingFiles = false; }
   }
@@ -668,9 +671,10 @@
     event?.preventDefault();
     if (loadingFiles) return;
     let pending = draft;
-    const text = pending.text.trim();
+    const text = prompt;
     const files = textFiles;
-    const action = !draft.attachments.length && actions.find(item => item.command === text);
+    const upload = hasBinary;
+    const action = !attachments.length && actions.find(item => item.command === text);
     if (action) return executeCommand(action);
     if (!canSend) return;
     busy = true; error = '';
@@ -684,24 +688,22 @@
         const settings = { ...draftSettings, yolo: draftYolo };
         const attempt = pending.creation;
         const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
-        const creation = sameBinding ? { ...attempt, location: settings.location } : { ...settings, title, requestId: crypto.randomUUID() };
+        const creation = sameBinding ? attempt : { ...settings, title, requestId: crypto.randomUUID() };
         pending = { ...pending, creation };
         drafts.set('', pending);
         let result = await api<ConversationSnapshot>('conversations','POST',creation);
         const opened = result.project;
         // Managed locations refresh their project list on opening a draft. Older hosts expose one shared list.
-        if (opened && !result.location) {
-          if (agent?.canCreateProjects && agent.projects && !agent.projects.includes(opened)) {
-            agent = { ...agent, projects: [...agent.projects, opened] };
-          }
+        if (opened && !result.location && agent?.canCreateProjects && agent.projects && !agent.projects.includes(opened)) {
+          agent = { ...agent, projects: [...agent.projects, opened] };
         }
         if (drafts.get('') !== pending) return;
         id = result.id;
         // A lost create reply still names the original chat if the user changes their selections before retrying.
         const changed = creation.model !== settings.model ||
-          creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== !!settings.yolo;
+          creation.thinkingLevel !== settings.thinkingLevel || !!creation.yolo !== settings.yolo;
         if (changed || (result.yolo && !settings.yolo)) {
-          const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: !!settings.yolo }
+          const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
             : { yolo: false };
           result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
           if (drafts.get('') !== pending) return;
@@ -715,7 +717,7 @@
         } else remember(result);
       }
       let ids: string[] = [];
-      if (pending.attachments.some(file => file.kind === 'upload')) {
+      if (upload) {
         uploading = true;
         ids = await uploadAttachments(pending.attachments, () => {
           if (drafts.get(id) === pending) drafts.set(id, pending);
@@ -744,6 +746,7 @@
   }
   async function change(patch:ConversationPatch) {
     if (!selected) {
+      if (patch.location !== undefined) return changeLocation(patch.location);
       if (patch.model) {
         draftSettings.model = patch.model;
         draftSettings.thinkingLevel = compatibleLevel(patch.model, thinkingLevel);
@@ -888,28 +891,32 @@
   }
 </script>
 
-{#snippet delegateActivity(child: Delegation, status: string, live: boolean, result: string)}
-  {@const name = child.title}
-  {@const expanded = expandedDelegates.has(child.conversationId)}
+{#snippet dialogLoadError()}
+  <p role="alert">Pipal was updated. Reload to continue.</p>
+{/snippet}
+
+{#snippet delegateActivity(child: Delegation, live: boolean, result?: string)}
+  {@const { title: name, conversationId, status } = child}
+  {@const expanded = expandedDelegates.has(conversationId)}
   {@const waiting = live && !!child.approvals?.length}
   <div class="delegation">
     <div class="delegation-head">
       <button type="button" aria-expanded={expanded} onclick={() => {
-        if (expanded) expandedDelegates.delete(child.conversationId);
-        else expandedDelegates.add(child.conversationId);
+        if (expanded) expandedDelegates.delete(conversationId);
+        else expandedDelegates.add(conversationId);
       }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
       {#if live}
-        <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(child.conversationId)} onclick={() => cancelDelegation(child.conversationId)}>Cancel</button>
+        <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(conversationId)} onclick={() => cancelDelegation(conversationId)}>Cancel</button>
       {/if}
     </div>
     {#if expanded}
-      {#key child.conversationId}
-        <DelegateTranscript id={child.conversationId} {name} {live} {result} failed={status === 'failed'} unauthorized={report}/>
+      {#key conversationId}
+        <DelegateTranscript id={conversationId} {name} {live} failure={status === 'failed' ? result : undefined}/>
       {/key}
     {:else if waiting}
       <div class="delegate-approvals">
         {#each child.approvals ?? [] as { name, approval } (approval.taskId)}
-          <WorkspaceApproval id={child.conversationId} {name} {approval} unauthorized={report}/>
+          <WorkspaceApproval id={conversationId} {name} {approval}/>
         {/each}
       </div>
     {/if}
@@ -925,22 +932,20 @@
 
 {#if stage === 'locked'}
   {#await loadAccess() then Access}
-    <Access {login} unlocked={bootstrap} {error} />
-  {:catch}
-    <p role="alert">Pipal was updated. Reload to continue.</p>
-  {/await}
+    <Access initial={loginOptions} {login} unlocked={bootstrap} {error} />
+  {:catch}{@render dialogLoadError()}{/await}
 {:else if stage !== 'ready'}
   <main class="waiting"><Mark /><p>{stage === 'loading' ? 'Opening workspace…' : error}</p>
   {#if stage === 'unavailable'}<button onclick={bootstrap}>Retry connection</button>{/if}</main>
 {:else}
   <div class="shell" style:--sidebar-width={sidebarWidth + 'px'}>
-    {#if drawer}<button class="scrim" aria-hidden="true" tabindex="-1" onclick={closeDrawer}></button>{/if}
+    {#if drawer}<button class="scrim" aria-hidden="true" tabindex="-1" onclick={() => setDrawer(false)}></button>{/if}
     <aside data-pipal-region="sidebar" id="workspace-navigation" bind:this={sidebar} class:open={drawer}
       role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label="Workspace navigation">
       <div class="sidebar-head">
         <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
         <button class="sidebar-new" onclick={newChat} disabled={busy}><Icon name="plus" /> New chat</button>
-        <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={closeDrawer}><Icon name="close" /></button>
+        <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={() => setDrawer(false)}><Icon name="close" /></button>
       </div>
       <button class="sidebar-routines" aria-label="All routines" aria-haspopup="dialog" disabled={busy}
         onclick={() => { drawer = false; panel = 'all-routines'; }}><Icon name="calendar"/> Routines</button>
@@ -987,7 +992,7 @@
       </nav>
       <ExtensionSlot extensions={uiRegistry.sidebar} context={uiContext} />
       <div class="sidebar-foot">
-        <button aria-controls="sidebar-conversations" onclick={() => setFilter(!archived)}>{archived ? 'Back to recent' : 'Archived'}</button>
+        <button aria-controls="sidebar-conversations" onclick={toggleArchiveFilter}>{archived ? 'Back to recent' : 'Archived'}</button>
         <button aria-haspopup="dialog" onclick={() => panel = 'settings'}>Settings</button>
         <button class="sidebar-switcher" aria-haspopup="dialog" aria-label="Open quick switcher" title={'Quick switcher (' + shortcut + ')'}
           aria-keyshortcuts="Meta+K Control+K" onclick={() => panel = 'switcher'}><kbd>{shortcut}</kbd></button>
@@ -996,7 +1001,7 @@
     </aside>
     <main class="work" class:new-conversation={!selected} inert={drawer}>
       <header data-pipal-region="header">
-        <button class="menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={drawer} bind:this={menuButton} onclick={openDrawer}><Icon name="menu" /></button>
+        <button class="menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={drawer} bind:this={menuButton} onclick={() => setDrawer(true)}><Icon name="menu" /></button>
         {#if renaming}
           <form class="rename" onsubmit={(e) => { e.preventDefault(); void change({title}); }}>
             <input aria-label="Conversation title" maxlength="160" required bind:this={titleInput} bind:value={title} readonly={busy}/>
@@ -1020,7 +1025,7 @@
           {:else}
             <div class="thread transcript-flow">
               {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
-              <TranscriptView transcript={chat} unauthorized={report} {delegateActivity} connected={connection === 'Connected'} anchor/>
+              <TranscriptView transcript={chat} {delegateActivity} connected={connection === 'Connected'} anchor/>
             </div>
           {/if}
         </div>
@@ -1043,7 +1048,7 @@
         </div>
         {#if !busy && !error && draft.attempt}<p role="status">Delivery is unconfirmed. Check this chat before retrying.</p>{/if}
         {#if drafts.unsaved.has(selected)}<p role="status">This browser could not save your draft for reload.</p>{/if}
-        {#if outgoing.length > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
+        {#if messageLength > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
         {#if unavailableReason && workspaceChoice}
           <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
@@ -1059,17 +1064,12 @@
             event.preventDefault();
             void attachFiles(Array.from(event.dataTransfer.files));
           }}>
-          <ComposerInput bind:element={composer} value={draft.text} update={text => updateDraft({ ...draft, text })}
-            attachments={draft.attachments} {loadingFiles} {uploading} supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles}
-            onremovefile={index => updateDraft({ ...draft, attachments: draft.attachments.filter((_, i) => i !== index) })}
-            commands={slashCommands} {send} {busy} archived={!!current?.archived}>
-            <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {model} {thinkingLevel} disabled={controlsDisabled}
+          <ComposerInput bind:element={composer} {draft} update={updateDraft} {loadingFiles} {uploading}
+            supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} commands={slashCommands} {send} {busy} archived={chatArchived}>
+            <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
-              location={workspaceChoice === 'none' && !agent?.locations ? undefined : workspaceChoice} {locations} onlocation={changeLocation} workspaceUnavailable={!!unavailableReason}
-              {project} projectLocked={!!selected} onproject={project => change({project})}
-              {yolo} onyolo={(yolo) => change({yolo})}
-              usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}
-              onmodel={(model) => change({model})} onthinking={(thinkingLevel) => change({thinkingLevel})}/>
+              location={workspaceChoice === 'none' && !managedWorkspaces ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
+              {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">
               {#if current?.contextWindow}
@@ -1094,41 +1094,31 @@
       <Settings initialSection={panel === 'workspace-settings' ? 'Workspace' : 'Account'}
         {installedExtensions} {disabledAtLoad} extensionErrors={uiRegistry.errors} unsavedDrafts={drafts.unsaved.size > 0}
         reattachFiles={[...drafts.values()].some(item => item.attachments.some(file => file.kind === 'text' || (file.kind === 'upload' && !file.uploadId)))}
-        {workspaceChanged} {provider} {busy} {passkeyMode} unauthorized={report}
+        {workspaceChanged} {provider} {busy} {passkeyMode}
         {logout} {openProvider} close={() => panel = null}/>
-    {:catch}
-      <p role="alert">Pipal was updated. Reload to continue.</p>
-    {/await}
+    {:catch}{@render dialogLoadError()}{/await}
   {:else if panel === 'switcher'}
     {#await loadCommandSwitcher() then CommandSwitcher}
       <CommandSwitcher bind:this={switcher} items={switcherItems} {searchExtensions} {shortcut} select={launch} close={() => panel = null}/>
-    {:catch}
-      <p role="alert">Pipal was updated. Reload to continue.</p>
-    {/await}
+    {:catch}{@render dialogLoadError()}{/await}
   {:else if panel === 'session'}
     {#await loadSessionDetails() then SessionDetails}
-      <SessionDetails id={selected} window={current?.contextWindow} {model} unauthorized={report} close={() => panel = null}/>
-    {:catch}
-      <p role="alert">Pipal was updated. Reload to continue.</p>
-    {/await}
+      <SessionDetails id={selected} window={current?.contextWindow} {model} close={() => panel = null}/>
+    {:catch}{@render dialogLoadError()}{/await}
   {:else if panel === 'all-routines' || ((panel === 'routines' || panel === 'schedule') && selected)}
     {#key panel}
       {#await loadRoutines() then Routines}
-        <Routines id={panel === 'all-routines' ? '' : selected} title={rowsById.get(selected)?.title ?? ''} archived={!!rowsById.get(selected)?.archived}
+        <Routines id={panel === 'all-routines' ? '' : selected} title={selectedRow?.title ?? ''} archived={!!selectedRow?.archived}
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
           once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
-          unauthorized={report} viewMessage={viewRoutineMessage} close={() => panel = null}/>
-      {:catch}
-        <p role="alert">Pipal was updated. Reload to continue.</p>
-      {/await}
+          viewMessage={viewRoutineMessage} close={() => panel = null}/>
+      {:catch}{@render dialogLoadError()}{/await}
     {/key}
   {/if}
   {#if showLogin}
     {#await loadChatGPTLogin() then ChatGPTLogin}
-      <ChatGPTLogin initial={provider} updated={refreshCatalog} unauthorized={report} close={() => showLogin = false}/>
-    {:catch}
-      <p role="alert">Pipal was updated. Reload to continue.</p>
-    {/await}
+      <ChatGPTLogin initial={provider} updated={refreshCatalog} close={() => showLogin = false}/>
+    {:catch}{@render dialogLoadError()}{/await}
   {/if}
 {/if}

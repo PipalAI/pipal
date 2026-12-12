@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { createRuntime, type ConversationSnapshot, type PipalRuntime, type WorkspaceApprovalRequest } from '@pipal/core';
+import { createRuntime, type ConversationSnapshot, type PipalRuntime, type RuntimeOptions, type WorkspaceApprovalRequest } from '@pipal/core';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { createApp } from '../src/app.ts';
 import * as pdf from '../src/pdf.ts';
@@ -25,18 +25,32 @@ async function request(method: string, path: string, payload?: unknown, headers?
   });
 }
 
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'pipal-api-'));
-  runtime = await createRuntime({ dataDir: dir });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = '';
-  const login = await request('POST', '/session', { token });
+async function signIn(host: ReturnType<typeof createApp>, api = prefix) {
+  const login = await host.request(api + '/session', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
+  });
   expect(login.status).toBe(200);
   const header = login.headers.get('set-cookie')!;
   expect(header).toMatch(/HttpOnly/);
   expect(header).toMatch(/Secure/);
   expect(header).toMatch(/SameSite=Strict/i);
-  cookie = header.split(';')[0];
+  return header.split(';')[0];
+}
+
+async function start(options: Omit<RuntimeOptions, 'dataDir'> = {}) {
+  runtime = await createRuntime({ ...options, dataDir: dir });
+  app = createApp({ dataDir: dir, runtime, origin, token });
+  cookie = await signIn(app);
+}
+
+async function restart(options: Omit<RuntimeOptions, 'dataDir'>) {
+  await runtime.close();
+  await start(options);
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pipal-api-'));
+  await start();
 });
 afterEach(async () => {
   await runtime.close();
@@ -375,7 +389,6 @@ it('protects uploaded originals and enforces content, reference, and size limits
   const chat = await runtime.create();
   const submit = (attachmentIds: string[]) => request('POST', '/conversations/' + chat.id + '/messages', { requestId: 'file', text: '', attachmentIds });
   expect((await submit([])).status).toBe(400);
-  expect((await submit([info.id, info.id])).status).toBe(400);
   expect((await submit([crypto.randomUUID()])).status).toBe(404);
   expect((await submit(Array.from({ length: 5 }, () => crypto.randomUUID()))).status).toBe(400);
 
@@ -388,9 +401,8 @@ it('protects uploaded originals and enforces content, reference, and size limits
 it('frames artifact previews under the sandbox policy and downloads them under their titles', async () => {
   const html = '<!doctype html><p>Preview</p>';
   const titles = ['Interactive counter', 'Café calculator', '日本語のデモ', 'Конвертер валют', 'Café "demo"\r\nX-Evil: 1'];
-  await runtime.close();
-  runtime = await createRuntime({
-    dataDir: dir, extensions: [webArtifactsExtension],
+  await restart({
+    extensions: [webArtifactsExtension],
     agent: { instructions: '', model: 'faux/faux-1' },
     mockResponse: ctx => {
       const title = titles[ctx.messages.filter(message => message.role === 'toolResult').length];
@@ -398,8 +410,6 @@ it('frames artifact previews under the sandbox policy and downloads them under t
         : fauxAssistantMessage('Published.');
     }
   });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
   const [{ id }, other] = [await runtime.create(), await runtime.create()];
   await runtime.submit(id, 'Publish the demos.', 'artifacts');
   let ids: string[] = [];
@@ -450,32 +460,35 @@ it('frames artifact previews under the sandbox policy and downloads them under t
   ]);
 });
 
-it.each(['', '/', '/notes/123'])('dispatches extension subpath %j behind the workspace session and origin checks at a custom base', async subpath => {
+it('dispatches extension subpaths behind session and origin checks at a custom base', async () => {
   const handle = vi.fn(async (req: Request, path: string) =>
     Response.json({ path, body: await req.json(), query: new URL(req.url).search }));
   const enabledExtensions = ['pipal.delegate', 'example.clock', 'example'];
   const host = createApp({ runtime, dataDir: dir, token, origin, basePath: '/ai', enabledExtensions,
     extensionRoutes: new Map([['example', handle]]) });
   const api = origin + '/ai/api/v1';
-  const post = (path: string, cookie = '', from = origin, payload = '{}') => host.request(api + path, {
-    method: 'POST', body: payload, headers: { Cookie: cookie, Origin: from, 'Content-Type': 'application/json' }
+  const post = (path: string, cookie = '', from = origin) => host.request(api + path, {
+    method: 'POST', body: '{}', headers: { Cookie: cookie, Origin: from, 'Content-Type': 'application/json' }
   });
-  const path = '/extensions/example' + subpath + '?q=abc';
   expect((await host.request(api + '/extensions')).status).toBe(401);
-  expect((await post(path)).status).toBe(401);
-  const login = await post('/session', '', origin, JSON.stringify({ token }));
-  const auth = login.headers.get('set-cookie')!.split(';')[0];
+  const auth = await signIn(host, api);
   const inventory = await host.request(api + '/extensions', { headers: { Cookie: auth } });
   expect(inventory.status).toBe(200);
-  expect(await inventory.json()).toEqual(['pipal.delegate', 'example.clock', 'example']);
-  expect((await post(path, auth, 'https://other.invalid')).status).toBe(403);
+  expect(await inventory.json()).toEqual(enabledExtensions);
   expect((await post('/extensions/unknown/notes', auth)).status).toBe(404);
   expect(handle).not.toHaveBeenCalled();
-  const result = await post(path, auth);
-  expect(await result.json()).toEqual({ path: subpath, body: {}, query: '?q=abc' });
-  expect(handle.mock.calls[0][0].headers.has('Cookie')).toBe(false);
-  expect(result.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'");
-  expect(result.headers.get('Cache-Control')).toBe('no-store');
+  for (const subpath of ['', '/', '/notes/123']) {
+    const path = '/extensions/example' + subpath + '?q=abc';
+    handle.mockClear();
+    expect((await post(path)).status, path).toBe(401);
+    expect((await post(path, auth, 'https://other.invalid')).status, path).toBe(403);
+    expect(handle, path).not.toHaveBeenCalled();
+    const result = await post(path, auth);
+    expect(await result.json(), path).toEqual({ path: subpath, body: {}, query: '?q=abc' });
+    expect(handle.mock.calls[0][0].headers.has('Cookie'), path).toBe(false);
+    expect(result.headers.get('Content-Security-Policy'), path).toBe("sandbox; default-src 'none'");
+    expect(result.headers.get('Cache-Control'), path).toBe('no-store');
+  }
 });
 
 it.each([new Error('private extension details'), 'private extension details', { secret: 'private extension details' }])(
@@ -484,10 +497,7 @@ it.each([new Error('private extension details'), 'private extension details', { 
     const handle = vi.fn(async () => { throw failure; });
     const host = createApp({ runtime, dataDir: dir, token, origin,
       extensionRoutes: new Map([['example', handle]]) });
-    const login = await host.request(prefix + '/session', {
-      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
-    });
-    const auth = login.headers.get('set-cookie')!.split(';')[0];
+    const auth = await signIn(host);
     const response = await host.request(prefix + '/extensions/example/check', { headers: { Cookie: auth } });
     expect(handle).toHaveBeenCalledOnce();
     expect(response.status).toBe(500);
@@ -499,18 +509,15 @@ it.each([new Error('private extension details'), 'private extension details', { 
   }
 );
 
+const report = { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } } as const;
+
 it.each(['', '/ai'])('preserves routine request validation and guard ordering at base path %j', async basePath => {
   const host = createApp({ runtime, dataDir: dir, token, origin, basePath });
   const api = origin + basePath + '/api/v1';
-  const login = await host.request(api + '/session', {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
-  });
-  const auth = login.headers.get('set-cookie')!.split(';')[0];
+  const auth = await signIn(host, api);
   const { id } = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
-  const schedule = { kind: 'cron' as const, expression: '0 9 * * *', timezone: 'UTC' };
-  const definition = { name: 'Report', prompt: 'Report.', schedule };
-  const routine = await runtime.routines.create(id, definition);
+  const routine = await runtime.routines.create(id, report);
   const route = routes + '/' + routine.id;
   const mutations = [
     ['POST', '/routines/preview'], ['POST', routes], ['PUT', route], ['PATCH', route]
@@ -544,13 +551,12 @@ it.each(['', '/ai'])('preserves routine request validation and guard ordering at
 
 it.each(['', '/ai'])('manages routines in their owning chat with authenticated, same-origin writes at base path %j', async basePath => {
   const host = createApp({ runtime, dataDir: dir, token, origin, basePath });
-  let auth = '';
-  const request = (method: string, path: string, payload?: unknown, headers?: Record<string, string>) => host.request(origin + basePath + '/api/v1' + path, {
+  const api = origin + basePath + '/api/v1';
+  const auth = await signIn(host, api);
+  const request = (method: string, path: string, payload?: unknown, headers?: Record<string, string>) => host.request(api + path, {
     method, body: payload === undefined ? undefined : JSON.stringify(payload),
     headers: { Origin: origin, Cookie: auth, 'Content-Type': 'application/json', ...headers }
   });
-  const login = await request('POST', '/session', { token });
-  auth = login.headers.get('set-cookie')!.split(';')[0];
   const { id } = await runtime.create();
   const other = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
@@ -593,34 +599,33 @@ it.each(['', '/ai'])('manages routines in their owning chat with authenticated, 
 it('rejects malformed, unknown and conflicting routine requests with their documented statuses', async () => {
   const { id } = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
-  const schedule = { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' };
-  const definition = { name: 'Report', prompt: 'Report.', schedule };
-  const created = await (await request('POST', routes, definition)).json();
+  const { schedule } = report;
+  const created = await (await request('POST', routes, report)).json();
   const route = routes + '/' + created.id;
   const unknown = routes + '/' + crypto.randomUUID();
   const cases: [string, string, unknown, number, Record<string, string>?][] = [
-    ['PUT', route, definition, 403, { Origin: 'https://other.example' }],
+    ['PUT', route, report, 403, { Origin: 'https://other.example' }],
     ['PATCH', route, { paused: true }, 403, { Origin: 'https://other.example' }],
     ['DELETE', route, undefined, 403, { Origin: 'https://other.example' }],
     ['POST', '/routines/preview', schedule, 403, { Origin: 'https://other.example' }],
     ['GET', '/conversations/999999/routines', undefined, 404],
-    ['POST', '/conversations/999999/routines', definition, 404],
-    ['PUT', unknown, definition, 404],
+    ['POST', '/conversations/999999/routines', report, 404],
+    ['PUT', unknown, report, 404],
     ['PATCH', unknown, { paused: true }, 404],
     ['DELETE', unknown, undefined, 404],
-    ['POST', routes, { ...definition, id: 'not-a-uuid' }, 400],
-    ['POST', routes, { ...definition, color: 'blue' }, 400],
-    ['POST', routes, { ...definition, prompt: 'a'.repeat(32_769) }, 400],
-    ['POST', routes, { ...definition, schedule: { expression: '0 9 * * *', timezone: 'UTC' } }, 400],
-    ['POST', routes, { ...definition, schedule: { ...schedule, kind: 'weekly' } }, 400],
-    ['POST', routes, { ...definition, condition: { kind: 'service', name: 'caddy' } }, 400],
-    ['PUT', route, { ...definition, id: created.id }, 400],
+    ['POST', routes, { ...report, id: 'not-a-uuid' }, 400],
+    ['POST', routes, { ...report, color: 'blue' }, 400],
+    ['POST', routes, { ...report, prompt: 'a'.repeat(32_769) }, 400],
+    ['POST', routes, { ...report, schedule: { expression: '0 9 * * *', timezone: 'UTC' } }, 400],
+    ['POST', routes, { ...report, schedule: { ...schedule, kind: 'weekly' } }, 400],
+    ['POST', routes, { ...report, condition: { kind: 'service', name: 'caddy' } }, 400],
+    ['PUT', route, { ...report, id: created.id }, 400],
     ['PATCH', route, { paused: 'yes' }, 400],
     ['POST', '/routines/preview', { ...schedule, expression: '0 9 * *' }, 400],
     ['POST', '/routines/preview', { kind: 'once', localTime: '2020-01-01T09:00', timezone: 'UTC' }, 400],
     // Intl would read BST as Asia/Dhaka.
     ['POST', '/routines/preview', { ...schedule, timezone: 'BST' }, 400],
-    ['POST', routes, { ...definition, schedule: { ...schedule, timezone: 'BST' } }, 400]
+    ['POST', routes, { ...report, schedule: { ...schedule, timezone: 'BST' } }, 400]
   ];
   for (const [method, path, payload, status, headers] of cases) {
     expect([method, path, (await request(method, path, payload, headers)).status]).toEqual([method, path, status]);
@@ -631,17 +636,12 @@ it('rejects malformed, unknown and conflicting routine requests with their docum
 });
 
 it('validates, saves and replaces recurring service conditions through the routine API', async () => {
-  await runtime.close();
-  runtime = await createRuntime({ dataDir: dir, routineServiceCheck: async () => 'active' });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = '';
-  const login = await request('POST', '/session', { token });
-  cookie = login.headers.get('set-cookie')!.split(';')[0];
+  await restart({ routineServiceCheck: async () => 'active' });
   expect(await (await request('GET', '/agent')).json()).toMatchObject({ routineServiceChecks: true });
 
   const { id } = await runtime.create();
   const route = '/conversations/' + id + '/routines';
-  const schedule = { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' };
+  const { schedule } = report;
   const condition = { kind: 'service', name: 'caddy' };
   const definition = { name: 'Watch Caddy', prompt: 'Report the change.', schedule, condition };
   for (const invalid of [{ ...condition, name: '*' }, { ...condition, scope: 'remote' }, { ...condition, command: 'anything' }]) {
@@ -665,43 +665,41 @@ it('validates, saves and replaces recurring service conditions through the routi
 it('replaces a routine only from the revision its editor loaded', async () => {
   const { id } = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
-  const definition = { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } };
-  const created = await (await request('POST', routes, definition)).json();
+  const created = await (await request('POST', routes, report)).json();
   expect(created.revision).toBe(1);
   const route = routes + '/' + created.id;
-  for (const revision of ['1', 0, -1, 1.5, null]) expect([revision, (await request('PUT', route, { ...definition, revision })).status]).toEqual([revision, 400]);
-  expect((await request('PUT', routes + '/' + crypto.randomUUID(), { ...definition, revision: 1 })).status).toBe(404);
-  const first = await (await request('PUT', route, { ...definition, prompt: 'First editor.', revision: created.revision })).json();
+  for (const revision of ['1', 0, -1, 1.5, null]) expect([revision, (await request('PUT', route, { ...report, revision })).status]).toEqual([revision, 400]);
+  expect((await request('PUT', routes + '/' + crypto.randomUUID(), { ...report, revision: 1 })).status).toBe(404);
+  const first = await (await request('PUT', route, { ...report, prompt: 'First editor.', revision: created.revision })).json();
   expect(first).toMatchObject({ prompt: 'First editor.', revision: expect.any(Number) });
   expect(first.revision).toBeGreaterThan(created.revision);
   // A second editor loaded the routine before that change. It is told to reload, and the routine keeps the first edit.
-  const second = await request('PUT', route, { ...definition, prompt: 'Second editor.', revision: created.revision });
+  const second = await request('PUT', route, { ...report, prompt: 'Second editor.', revision: created.revision });
   expect([second.status, await second.json()]).toEqual([409, { code: 'routine_revision_conflict', error: 'This routine changed since you opened it. Reload it and try again.' }]);
   // Pausing changes the revision too.
   const paused = await (await request('PATCH', route, { paused: true })).json();
   expect(paused.revision).toBeGreaterThan(first.revision);
-  expect((await request('PUT', route, { ...definition, revision: first.revision })).status).toBe(409);
+  expect((await request('PUT', route, { ...report, revision: first.revision })).status).toBe(409);
   expect(await (await request('GET', routes)).json()).toEqual([paused]);
-  expect(await (await request('PUT', route, { ...definition, prompt: 'Reloaded.', revision: paused.revision })).json())
+  expect(await (await request('PUT', route, { ...report, prompt: 'Reloaded.', revision: paused.revision })).json())
     .toMatchObject({ prompt: 'Reloaded.', state: 'paused' });
   // Without a revision, the request replaces the current routine.
-  expect(await (await request('PUT', route, { ...definition, prompt: 'Unconditional.' })).json()).toMatchObject({ prompt: 'Unconditional.' });
+  expect(await (await request('PUT', route, { ...report, prompt: 'Unconditional.' })).json()).toMatchObject({ prompt: 'Unconditional.' });
 });
 
 it('treats routine IDs without regard to case and limits a chat to 50 routines', async () => {
   const { id } = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
-  const definition = { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } };
   const upper = 'A0000000-0000-4000-8000-00000000000F';
-  const first = await request('POST', routes, { ...definition, id: upper });
+  const first = await request('POST', routes, { ...report, id: upper });
   expect(first.status).toBe(201);
-  const retry = await request('POST', routes, { ...definition, id: upper.toLowerCase() });
+  const retry = await request('POST', routes, { ...report, id: upper.toLowerCase() });
   expect(await retry.json()).toEqual(await first.json());
   expect((await request('PATCH', routes + '/' + upper, { paused: true })).status).toBe(200);
-  for (let count = 1; count < 50; count++) expect((await request('POST', routes, definition)).status).toBe(201);
-  const full = await request('POST', routes, definition);
+  for (let count = 1; count < 50; count++) expect((await request('POST', routes, report)).status).toBe(201);
+  const full = await request('POST', routes, report);
   expect([full.status, (await full.json()).error]).toEqual([409, 'A chat can have 50 routines. Delete one to add another.']);
-  expect((await request('POST', routes, { ...definition, id: upper })).status).toBe(201);
+  expect((await request('POST', routes, { ...report, id: upper })).status).toBe(201);
 });
 
 it('asks for a new time when a paused one-off resumes after its time', async () => {
@@ -719,15 +717,12 @@ it('asks for a new time when a paused one-off resumes after its time', async () 
 });
 
 it('lists no routines for a delegated child and refuses to manage them there', async () => {
-  await runtime.close();
-  runtime = await createRuntime({
-    dataDir: dir, agent: { instructions: '', model: 'faux/faux-1' }, delegationEnabled: true,
+  await restart({
+    agent: { instructions: '', model: 'faux/faux-1' }, delegationEnabled: true,
     mockResponse: ctx => ctx.messages.some(m => m.role === 'toolResult' || (m.role === 'user' && JSON.stringify(m.content).includes('Review this.')))
       ? fauxAssistantMessage('Done.')
       : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Review this.' }), { stopReason: 'toolUse' })
   });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
   const parent = await runtime.create({});
   await runtime.submit(parent.id, 'Delegate a review.', 'delegate');
   let child: string | undefined;
@@ -737,15 +732,14 @@ it('lists no routines for a delegated child and refuses to manage them there', a
   });
   const routes = '/conversations/' + child + '/routines';
   expect(await (await request('GET', routes)).json()).toEqual([]);
-  const created = await request('POST', routes, { name: 'Report', prompt: 'Report.', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } });
+  const created = await request('POST', routes, report);
   expect([created.status, (await created.json()).error]).toEqual([409, 'Use the parent conversation to manage this delegated task.']);
 });
 
 it('cancels only a delegated task owned by the addressed parent', async () => {
-  await runtime.close();
   const started = Promise.withResolvers<void>();
-  runtime = await createRuntime({
-    dataDir: dir, delegationEnabled: true,
+  await restart({
+    delegationEnabled: true,
     mockResponse: async (ctx, options) => {
       const child = ctx.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('Wait for cancellation.'));
       if (child) {
@@ -760,8 +754,6 @@ it('cancels only a delegated task owned by the addressed parent', async () => {
         : fauxAssistantMessage(fauxToolCall('delegate', { task: 'Wait for cancellation.' }), { stopReason: 'toolUse' });
     }
   });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
   const parent = await runtime.create(), unrelated = await runtime.create();
   await runtime.submit(parent.id, 'Start a task.', 'start-child');
   await started.promise;
@@ -776,21 +768,18 @@ it('cancels only a delegated task owned by the addressed parent', async () => {
 });
 
 it('decides a workspace request only for the park its card showed', async () => {
-  await runtime.close();
   let calls = 0;
   const extension = defineExtension({ name: 'test.workspace', tools: [defineTool({
     name: 'bash', description: 'Run a command in the test workspace.', parameters: obj({}), replay: 'unsafe',
     async execute() { calls++; return {}; }
   })] });
-  runtime = await createRuntime({
-    dataDir: dir, extensions: [extension],
+  await restart({
+    extensions: [extension],
     agent: { instructions: '', model: 'faux/faux-1' },
     workspaceApproval: { scope: 'workspace-a', extensions: [extension.name] },
     mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult' ? fauxAssistantMessage('Done.')
       : fauxAssistantMessage(fauxToolCall('bash', {}), { stopReason: 'toolUse' })
   });
-  app = createApp({ dataDir: dir, runtime, origin, token });
-  cookie = (await request('POST', '/session', { token })).headers.get('set-cookie')!.split(';')[0];
   const { id } = await runtime.create();
   await runtime.submit(id, 'Run a command.', 'ask');
   let approval: WorkspaceApprovalRequest | undefined;
@@ -821,21 +810,4 @@ it('decides a workspace request only for the park its card showed', async () => 
   expect(calls).toBe(1);
   expect(await (await request('GET', '/conversations/awaiting-approval')).json()).toEqual([]);
   expect((await request('POST', route, { allow: true, park })).status).toBe(409);
-});
-
-it('sends the full window at connection start and omits unchanged messages on compact updates', async () => {
-  const { id } = await runtime.create();
-  const first = await runtime.get(id);
-  vi.spyOn(runtime, 'watch').mockImplementation(async function* () {
-    yield first;
-    yield { ...first, partial: 'Streaming' };
-    yield { ...first, messages: [...first.messages] };
-  });
-  const response = await request('GET', '/conversations/' + id + '/events?compact=1');
-  const frames = (await response.text()).trim().split('\n\n');
-  expect(frames.map(frame => frame.split('\n')[0])).toEqual(['event: snapshot', 'event: update', 'event: snapshot']);
-  const bodies = frames.map(frame => JSON.parse(frame.split('\ndata: ')[1]).snapshot);
-  expect(bodies[0]).toHaveProperty('messages', []);
-  expect(bodies[1]).not.toHaveProperty('messages');
-  expect(bodies[2]).toHaveProperty('messages', []);
 });

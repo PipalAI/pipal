@@ -1,17 +1,10 @@
-import { expect, test, type Page } from '@playwright/test';
+import { openWorkspace, send } from './actions.ts';
+import { expect, test } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai/utils/transcript';
 import { configure, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
-
-async function startChat(page: Page, url: string, token: string) {
-  await page.goto(url);
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button', { name: 'Open workspace' }).click();
-  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Continue.');
-  await page.getByRole('button', { name: 'Send' }).click();
-}
 
 for (const mode of ['blocking', 'background']) {
   test(`restores ${mode} summary activity on reload and clears it when the task ends`, async ({ page }) => {
@@ -36,9 +29,10 @@ for (const mode of ['blocking', 'background']) {
         return ctx.messages.some(msg => msg.role === 'toolResult') ? fauxAssistantMessage('Here is the answer.')
           : fauxAssistantMessage(fauxToolCall('prepare_summary', {}), { stopReason: 'toolUse' });
       }
-    }, async ({ url, token }) => {
+    }, async host => {
       try {
-        await startChat(page, url, token);
+        await openWorkspace(page, host);
+        await send(page, 'Continue.');
         const activity = page.getByText(blocking ? 'Summarizing earlier messages…' : 'Summarizing earlier messages in the background…', { exact: true });
         await expect(activity).toBeVisible();
         await page.reload();
@@ -76,9 +70,10 @@ test('shows the scheduled provider retry and clears it while the next attempt is
     }
     await finish.promise;
     return fauxAssistantMessage('Recovered.');
-  } }, async ({ url, token }) => {
+  } }, async host => {
     try {
-      await startChat(page, url, token);
+      await openWorkspace(page, host);
+      await send(page, 'Continue.');
       await expect(page.getByText('Waiting for response…')).toBeVisible();
       const retry = page.getByRole('status').filter({ hasText: 'Retrying the model request' });
       const backoff = expect(retry).toContainText('(attempt 2). The provider received too many requests.');

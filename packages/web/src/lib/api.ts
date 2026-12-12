@@ -1,4 +1,8 @@
+import { createContext } from 'svelte';
 import type { ApiErrorCode } from '@pipal/core/contracts';
+
+// Only active callers should lock the workspace. Stale requests and extension endpoints can also return 401.
+export const [getUnauthorizedHandler, setUnauthorizedHandler] = createContext<(error: unknown) => boolean>();
 
 export class ApiError extends Error {
   readonly status: number;
@@ -29,8 +33,8 @@ export async function request<T>(path: string, init: RequestInit, fallback = 'Re
   return response.json();
 }
 
-export function api<T>(path: string, method = 'GET', data?: unknown) {
-  return request<T>(path, data === undefined ? { method } : {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+export function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal) {
+  return request<T>(path, data === undefined ? { method, signal } : {
+    method, signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   });
 }

@@ -158,6 +158,13 @@ details { padding:.55rem .8rem; font-size:.78rem; }
 .thread details { padding:0; }
 .thread summary { padding:.45rem .7rem; color:var(--muted); }
 .thread details[open] summary { color:var(--pipal-foreground); }
+.transcript-flow .activity-heading { display:flex; align-items:center; list-style:none; }
+summary.activity-heading::-webkit-details-marker { display:none; }
+summary.activity-heading:focus-visible { outline-offset:-2px; }
+.activity-heading > .caret { display:inline-flex; }
+.activity-heading > .caret svg { width:12px; height:12px; }
+details[open] > .activity-heading > .caret { transform:rotate(90deg); }
+.activity-heading > :is(.statuses,.group-status) { display:flex; flex-wrap:wrap; justify-content:end; gap:.4rem; margin-inline-start:auto; font-size:.72rem; }
 .thread details pre { margin:0; border-width:1px 0 0; border-radius:0 0 var(--radius) var(--radius); }
 summary { cursor:pointer; }
 pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:var(--sidebar); overflow:auto; border-radius:var(--radius); }

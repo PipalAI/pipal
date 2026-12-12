@@ -1,4 +1,7 @@
+import type { Context } from '@earendil-works/chord/context';
+import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
+import { projectShellName } from './extension-names.ts';
 
 const bashArguments = {
   command: str({ minLength: 1 }),
@@ -16,6 +19,26 @@ export const bashDefinition = {
   replay: 'unsafe',
   outputLimits: { retain: 'tail' }
 } as const;
+
+export function checkBashCommand(command: string) {
+  if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
+}
+
+type RunBash = (input: { command: string; cwd?: string; timeout: number }, api: ToolExecutionApi, ctx: Context) => Promise<number>;
+
+export function projectShell(run: RunBash, extra: readonly ToolRegistration[] = []): Extension {
+  const bash = defineTool({
+    ...bashDefinition,
+    async execute({ command, working_dir: cwd, timeout = 60 }, api, ctx) {
+      checkBashCommand(command);
+      const code = await run({ command, cwd, timeout }, api, ctx);
+      return { isError: code !== 0, diagnostics: [{
+        severity: code === 0 ? 'info' : 'error', code: 'exit_code', message: `Project command exited with code ${code}.`
+      }] };
+    }
+  });
+  return defineExtension({ name: projectShellName, tools: [bash, ...extra] });
+}
 
 export const bashBackgroundDefinition = {
   name: 'bash_background',

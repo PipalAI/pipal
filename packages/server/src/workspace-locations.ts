@@ -14,7 +14,6 @@ import { backgroundJobsDefinition, bashBackgroundDefinition, bashDefinition, clo
 
 type Config = { dataDir: string; enabledExtensions: readonly string[]; developmentWorkspace?: DevelopmentConfig; projectShell?: ProjectShellConfig };
 type OpenLocation = { binding: WorkspaceBinding; tools: Map<string, ToolRegistration>; lifetime: AbortController };
-type Stored = WorkspacePreferences;
 
 function valid(input: WorkspacePreferences) {
   return input && Number.isSafeInteger(input.revision) && input.revision >= 0 && Array.isArray(input.enabled)
@@ -34,9 +33,8 @@ export async function loadWorkspaceLocations(config: Config) {
   const local = { ...localWorkspaceAccount(), host: hostname(), directory };
   const ssh = config.developmentWorkspace;
   const docker = config.projectShell;
-  let prefs: Stored;
-  let firstStart = false;
-  async function persist(next: Stored) {
+  let prefs: WorkspacePreferences;
+  async function persist(next: WorkspacePreferences) {
     const tmp = path + '.' + randomUUID() + '.tmp';
     try {
       await writeFile(tmp, JSON.stringify(next) + '\n', { mode: 0o600, flag: 'wx', flush: true });
@@ -52,7 +50,7 @@ export async function loadWorkspaceLocations(config: Config) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     prefs = { enabled: [], defaultLocation: null, revision: 0 };
-    firstStart = true;
+    await persist(prefs);
   }
 
   const open = new Map<WorkspaceLocation, OpenLocation>();
@@ -112,7 +110,6 @@ export async function loadWorkspaceLocations(config: Config) {
     try { open.set(id, await probe(id)); }
     catch (error) { console.warn(`Workspace ${id} unavailable: ${(error as Error).message}`); }
   }));
-  if (firstStart) await persist(prefs);
 
   function settings(): WorkspaceSettings {
     const ids = workspaceLocations.filter(id => id !== 'docker' || docker || prefs.enabled.includes(id));

@@ -1,6 +1,5 @@
-import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { link, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
@@ -10,40 +9,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createProjectTools } from '../src/project-shell.ts';
 import { animations, firstPixel, redBmp } from './image-fixtures.ts';
+import { attach, config, creates, docker, imageId, mockWorkspace } from './fixtures/docker.ts';
 
-const docker = vi.hoisted(() => vi.fn<(args: string[]) => Promise<{ stdout: string }>>());
-const attach = vi.hoisted(() => vi.fn<(args: string[]) => ChildProcess>());
-vi.mock('node:child_process', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  const { promisify } = await import('node:util');
-  return {
-    ...actual,
-    execFile: Object.assign(() => {}, { [promisify.custom]: (_program: string, args: string[]) => docker(args) }),
-    spawn: (program: string, args: string[], options: SpawnOptions) => program === 'docker' ? attach(args) : actual.spawn(program, args, options)
-  };
-});
+vi.mock('node:child_process', async () => (await import('./fixtures/docker.ts')).childProcess);
 
-const config = { image: 'test-image', volume: 'test-volume' };
-const imageId = 'sha256:' + 'a'.repeat(64);
-const creates = () => docker.mock.calls.flatMap(([args]) => args[0] === 'create' ? [args] : []);
 let root: string;
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'pipal-project-files-'));
-  const replies: Record<string, string> = { info: '12', image: `linux ${imageId}`, volume: JSON.stringify({
-    Name: config.volume, Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z'
-  }) };
-  docker.mockReset().mockImplementation(async ([kind]) => ({ stdout: replies[kind] ?? '' }));
-  // Run the exact worker from the container's command in a disposable directory. Its request arrives on stdin.
-  attach.mockReset().mockImplementation(args => {
-    const create = creates().findLast(create => create[2] === args.at(-1))!;
-    return spawn(process.execPath, create.slice(create.indexOf('node') + 1), { cwd: root });
-  });
-});
+beforeEach(async () => { root = await mockWorkspace(); });
 afterEach(() => rm(root, { recursive: true, force: true }));
 
 async function tools(signal?: AbortSignal) {
   const { coding } = await createProjectTools(config);
-  return (name: string, args: object) => coding.tools!.find(tool => tool.name === name)!.execute(args as never, {} as never, { abortSignal: signal } as never);
+  const api = { agent: async () => ({}) };
+  return (name: string, args: object) => coding.tools!.find(tool => tool.name === name)!.execute(args as never, api as never, { abortSignal: signal } as never);
 }
 
 async function run(...calls: ReturnType<typeof fauxToolCall>[]) {
@@ -148,7 +125,6 @@ it('delivers immutable workspace files, including an applicable Git patch, throu
       git(['init', '--quiet'], clean);
       await writeFile(join(clean, 'demo.txt'), 'before\n');
       await writeFile(join(clean, filename), downloaded);
-      git(['apply', '--check', filename], clean);
       git(['apply', filename], clean);
       expect(await readFile(join(clean, 'demo.txt'), 'utf8')).toBe(updated);
       return;
@@ -223,9 +199,8 @@ it('resizes a project PNG that exceeds the default model dimensions', async () =
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await writeFile(join(root, 'screenshot.png'), canvas.toBuffer('image/png'));
 
-  const { coding } = await createProjectTools(config);
-  const read = coding.tools!.find(tool => tool.name === 'read')!;
-  const result = await read.execute({ path: 'screenshot.png' } as never, { agent: async () => ({}) } as never, {} as never);
+  const call = await tools();
+  const result = await call('read', { path: 'screenshot.png' });
   const image = result.output?.[0];
   if (image?.type !== 'image') throw new Error('Expected a resized image.');
   const decoded = await loadImage(Buffer.from(image.data, 'base64'));
@@ -235,18 +210,16 @@ it('resizes a project PNG that exceeds the default model dimensions', async () =
 it.each(animations.filter(([ext]) => ext !== 'png'))('preserves Pi’s passthrough for a small project %s', async (ext, mimeType, data) => {
   const path = `animation.${ext}`;
   await writeFile(join(root, path), Buffer.from(data, 'base64'));
-  const { coding } = await createProjectTools(config);
-  const read = coding.tools!.find(tool => tool.name === 'read')!;
-  const result = await read.execute({ path } as never, { agent: async () => ({}) } as never, {} as never);
+  const call = await tools();
+  const result = await call('read', { path });
   expect(result.output).toEqual([{ type: 'image', mimeType, data }]);
 });
 
 it('converts a project BMP to PNG', async () => {
   await writeFile(join(root, 'dot.bmp'), redBmp);
 
-  const { coding } = await createProjectTools(config);
-  const read = coding.tools!.find(tool => tool.name === 'read')!;
-  const result = await read.execute({ path: 'dot.bmp' } as never, { agent: async () => ({}) } as never, {} as never);
+  const call = await tools();
+  const result = await call('read', { path: 'dot.bmp' });
   const image = result.output?.[0];
   if (image?.type !== 'image') throw new Error('Expected a converted BMP.');
   expect(image.mimeType).toBe('image/png');

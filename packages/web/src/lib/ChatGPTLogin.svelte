@@ -2,20 +2,19 @@
   export interface ProviderStatus {
     enabled: boolean;
     connected: boolean;
-    model: string;
     attempt?: { id:string; status:'pending'|'ready'|'failed'; url?:string; error?:string };
   }
 </script>
 <script lang="ts">
   import { onMount } from 'svelte';
   import { parseChatGPTCallback } from '@pipal/core/chatgpt-callback';
-  import { api, ApiError } from './api';
-  let { initial, close, updated, unauthorized }: {
+  import { api, getUnauthorizedHandler } from './api';
+  let { initial, close, updated }: {
     initial: ProviderStatus;
     close: () => void;
     updated: (state: ProviderStatus) => Promise<void>;
-    unauthorized: (e: ApiError) => void;
   } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   const base = 'providers/openai/';
   let status = $derived(initial);
   let pending = $derived(!status.connected && status.attempt && status.attempt.status !== 'failed');
@@ -77,8 +76,7 @@
       if (next.connected !== initial.connected) await updated(next);
       if (action === 'cancel' && version === generation) dialog.close();
     } catch (e) {
-      if (version !== generation) return;
-      if (e instanceof ApiError && e.status === 401) { unauthorized(e); return; }
+      if (version !== generation || handleUnauthorized(e)) return;
       const message = e instanceof Error ? e.message : 'Could not reach Pipal.';
       if (action === 'callback') callbackError = message;
       else error = message;

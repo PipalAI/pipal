@@ -1,26 +1,24 @@
 <script lang="ts">
   import { messageLimit } from '@pipal/core/contracts';
-  import type { DraftAttachment } from './attachments';
+  import type { Draft } from './attachments';
   import { tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { apiPath } from './api';
 
   let {
-    element = $bindable(), value, update, commands, send, busy, archived,
-    attachments, onfiles, onremovefile, loadingFiles, uploading, supportsImages, children
+    element = $bindable(), draft, update, commands, send, busy, archived,
+    onfiles, loadingFiles, uploading, supportsImages, children
   }: {
     element?: HTMLTextAreaElement;
-    value: string;
-    update: (value: string) => void;
+    draft: Draft;
+    update: (draft: Draft) => void;
     commands: { command: string; label: string; run: () => void }[];
     send: () => void;
     busy: boolean;
     archived: boolean;
-    attachments: DraftAttachment[];
     uploading: boolean;
     supportsImages: boolean;
     onfiles: (files: File[]) => void;
-    onremovefile: (index: number) => void;
     loadingFiles: boolean;
     children: Snippet;
   } = $props();
@@ -29,6 +27,7 @@
   const listId = $props.id();
   let picker: HTMLInputElement;
   let attachButton: HTMLButtonElement;
+  let { text: value, attachments } = $derived(draft);
   let filesDisabled = $derived(busy || archived || loadingFiles);
   let showSuggestions = $state(false);
   let composing = $state(false);
@@ -74,7 +73,7 @@
     } else if (event.key === 'Escape' || event.key === 'Tab') {
       event.preventDefault();
       if (event.key === 'Escape') event.stopPropagation();
-      else update(active.command);
+      else update({ ...draft, text: active.command });
       showSuggestions = false;
     }
   }
@@ -107,7 +106,7 @@
             <small>{supportsImages ? 'Page text and images' : 'Page text only'}</small>
           {/if}
           <button type="button" class="remove-file" aria-label={'Remove ' + file.name}
-            disabled={filesDisabled} onclick={() => { onremovefile(index); attachButton.focus(); }}>
+            disabled={filesDisabled} onclick={() => { update({ ...draft, attachments: attachments.filter((_, i) => i !== index) }); attachButton.focus(); }}>
             <Icon name="close"/>
           </button>
         </li>
@@ -117,7 +116,7 @@
   {#if loadingFiles || uploading}<div class="file-status" role="status">{uploading ? 'Uploading files…' : 'Reading files…'}</div>{/if}
   <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
     aria-controls={active ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
-    rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update(event.currentTarget.value); }}
+    rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
     placeholder={archived ? 'Restore this conversation to send a message.' : 'Write a message…'}
     readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
     onfocus={resetSuggestions} onblur={() => showSuggestions = false}

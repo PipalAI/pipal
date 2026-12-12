@@ -11,12 +11,17 @@ function cron(expression: string, timezone: string, now: number) {
   return CronExpressionParser.parse(expression, { currentDate: now, tz: timezone });
 }
 
-export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
+export function validateTimezone(timezone: string) {
   try {
     // Temporal takes only IANA names. Intl also accepts ICU's legacy IDs, such as BST for Asia/Dhaka.
-    if (/^[+-]/.test(schedule.timezone)) throw new RangeError();
-    new Temporal.ZonedDateTime(0n, schedule.timezone);
+    if (!timezone || timezone.length > 128 || /^[+-]/.test(timezone)) throw new RangeError();
+    new Temporal.ZonedDateTime(0n, timezone);
   } catch { throw new RuntimeError(400, 'Choose an IANA timezone such as Asia/Kolkata or UTC.'); }
+  return timezone;
+}
+
+export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
+  validateTimezone(schedule.timezone);
   if (schedule.kind === 'once') {
     let at: number;
     try {

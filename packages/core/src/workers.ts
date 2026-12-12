@@ -1,13 +1,15 @@
+import type { Context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   AssistantEntry, LiveDoc, SubmissionSettled, defineDoc, defineExtension, defineSignal, defineTask, defineTool,
   type Conversation, type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
-import { Chat } from './view.ts';
+import { Chat, type Metadata } from './view.ts';
+import { RuntimeError } from './errors.ts';
 import { messageLimit, timeLimitError, type WebArtifactRef } from './contracts.ts';
 import { approvalDetails } from './workspace-approval.ts';
-import { artifactMetadata } from './web-artifacts.ts';
+import { collectArtifactRefs } from './web-artifacts.ts';
 
 export type Worker = {
   child: ConversationId; owner: TaskId; generation: TaskId; title: string;
@@ -23,20 +25,19 @@ const Assignment = defineDoc<{ child?: ConversationId }>({
 });
 const handle = str({ description: 'Task ID returned by delegate.', pattern: '^[1-9][0-9]*$' });
 const assignment = str({ minLength: 1, maxLength: messageLimit, description: 'A self-contained task, relevant context, and expected result. The child does not see the parent transcript.' });
-type Context = Parameters<ToolExecutionApi['agent']>[0];
 
 export function createWorkers(options: {
   maxWorkers: number; now(): number;
   authorize(tx: Tx, parent: ConversationId): Promise<void>;
-  prepare(tx: Tx, parent: ConversationId, child: ConversationId, task: string): Promise<void>;
+  prepare(tx: Tx, parentId: ConversationId, parent: Metadata, child: ConversationId, title: string): Promise<void>;
   conversation(id: ConversationId): Promise<Conversation | undefined>;
   arm(child: Conversation, input: SubmissionId): Promise<void>;
-  beginBudget(tx: Tx, child: ConversationId): Promise<void>;
+  beginBudget(tx: Tx, child: ConversationId, parent: Metadata): Promise<void>;
   finishWait(parent: ConversationId): Promise<void>;
 }) {
   const key = (w: Worker) => String(w.generation);
-  async function record(tx: Tx, parent: ConversationId, owner: TaskId) {
-    const worker = (await tx.doc(Chat, parent)).delegations?.find(item => item.owner === owner);
+  function record(parent: Metadata | undefined, owner: TaskId) {
+    const worker = parent?.delegations?.find(item => item.owner === owner);
     if (!worker) throw new Error('Delegated task record is missing.');
     return worker;
   }
@@ -44,16 +45,7 @@ export function createWorkers(options: {
     w.status = status;
     delete w.prompt; delete w.stopping;
     if (error) w.error = error;
-    const refs: WebArtifactRef[] = [];
-    let cursor;
-    do {
-      const page = await tx.scanEntries({ conversationId: w.child, order: 'ascending' }, 100, cursor);
-      for (const entry of page.items) {
-        const ref = artifactMetadata(entry);
-        if (ref && entry.conversationId === w.child) refs.push(ref);
-      }
-      cursor = page.next;
-    } while (cursor);
+    const refs = await collectArtifactRefs(w.child, tx.scanEntries.bind(tx));
     if (refs.length) w.artifacts = refs;
     const slots = await tx.doc(Slots);
     slots.owners = slots.owners.filter(id => id !== w.owner);
@@ -67,17 +59,17 @@ export function createWorkers(options: {
     name: 'pipal.delegated-task', version: 1, initial: () => ({ phase: 'start' }),
     phases: {
       start: async (task, runtime, ctx) => {
-        const stored = (await runtime.snapshot(Chat, task.conversationId, ctx))?.delegations?.find(w => w.owner === task.id);
-        if (!stored) throw new Error('Delegated task record is missing.');
+        const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
         const child = await options.conversation(stored.child);
         let input: SubmissionId | undefined;
         await runtime.commit(async tx => {
-          const w = await record(tx, task.conversationId, task.id);
+          const parent = await tx.doc(Chat, task.conversationId);
+          const w = record(parent, task.id);
           if (w.stopping) return finish(tx, w, 'stopped');
           try {
             await options.authorize(tx, task.conversationId);
             if (!child || !w.prompt) throw new Error('Delegated task assignment is unavailable.');
-            await options.beginBudget(tx, w.child);
+            await options.beginBudget(tx, w.child, parent);
             input = await child.admit(tx, { type: 'input', content: w.prompt, requestId: 'delegate:' + key(w),
               whenBusy: 'reject', notify: { taskId: task.id, key: key(w) } });
           } catch (error) {
@@ -90,12 +82,12 @@ export function createWorkers(options: {
         if (input && child) await options.arm(child, input);
       },
       collect: async (task, runtime, ctx) => {
-        const stored = (await runtime.snapshot(Chat, task.conversationId, ctx))?.delegations?.find(w => w.owner === task.id);
+        const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
         // The durable cancellation marker and signal are committed together. A crash at any
         // point repeats the abort before collecting, including HTTP cancellations without a caller to retry.
-        if (stored?.stopping) await (await options.conversation(stored.child))?.abort(ctx);
+        if (stored.stopping) await (await options.conversation(stored.child))?.abort(ctx);
         return runtime.commit(async tx => {
-          const w = await record(tx, task.conversationId, task.id);
+          const w = record(await tx.doc(Chat, task.conversationId), task.id);
           const receipt = w.submission && await tx.submission(w.submission);
           const reason = receipt?.status === 'unanswered' ? receipt.reason : undefined;
           return finish(tx, w, receipt?.status === 'done' ? 'completed' : w.stopping ? 'stopped' : 'failed',
@@ -104,14 +96,14 @@ export function createWorkers(options: {
       }
     },
     abort: (task, runtime, ctx) => runtime.commit(async tx => {
-      const w = await record(tx, task.conversationId, task.id);
+      const w = record(await tx.doc(Chat, task.conversationId), task.id);
       await finish(tx, w, 'stopped');
       return { status: 'terminal', outcome: { status: 'aborted' } };
     }, ctx)
   });
-  async function owned(tx: Tx, parent: ConversationId, id: string) {
-    const w = (await tx.doc(Chat, parent)).delegations?.find(item => String(item.child) === id);
-    if (!w) throw new Error('Choose a delegated task from this chat.');
+  function owned(parent: Metadata, id: string) {
+    const w = parent.delegations?.find(item => String(item.child) === id);
+    if (!w) throw new RuntimeError(404, 'Choose a delegated task from this chat.');
     return w;
   }
   async function describe(tx: Tx, w: Worker) {
@@ -135,10 +127,10 @@ export function createWorkers(options: {
     if (!prompt.trim() || prompt.length > messageLimit) throw new Error('Supply a task of 1 to ' + messageLimit + ' characters.');
     return api.commit(async tx => {
       const receipt = await tx.doc(Assignment, api.taskId);
-      if (receipt.child) return describe(tx, await owned(tx, api.conversationId, String(receipt.child)));
-      await options.authorize(tx, api.conversationId);
       const parent = await tx.doc(Chat, api.conversationId);
-      const existing = id === undefined ? undefined : await owned(tx, api.conversationId, id);
+      if (receipt.child) return describe(tx, owned(parent, String(receipt.child)));
+      await options.authorize(tx, api.conversationId);
+      const existing = id === undefined ? undefined : owned(parent, id);
       if (existing?.status === 'running') throw new Error('Wait for the task before continuing its conversation.');
       const slots = await tx.doc(Slots);
       // Check the durable owner records before refusing a slot abandoned by an aborted supervisor.
@@ -157,8 +149,9 @@ export function createWorkers(options: {
       } else {
         const owner = await tx.createTask(Supervisor, null, { conversationId: api.conversationId, ownership: { kind: 'conversation' }, background: true });
         const { id: child } = await tx.createConversation({ ownership: { kind: 'task', taskId: owner } });
-        await options.prepare(tx, api.conversationId, child, prompt);
-        w = { owner, child, title: prompt.trim().slice(0, 160), generation: api.taskId, status: 'running', prompt };
+        const title = prompt.trim().slice(0, 160);
+        await options.prepare(tx, api.conversationId, parent, child, title);
+        w = { owner, child, title, generation: api.taskId, status: 'running', prompt };
         if (!parent.delegations) parent.delegations = [];
         parent.delegations.push(w);
       }
@@ -169,7 +162,7 @@ export function createWorkers(options: {
     }, ctx);
   }
   async function markCancelled(tx: Tx, parent: ConversationId, id: string) {
-    const w = await owned(tx, parent, id);
+    const w = owned(await tx.doc(Chat, parent), id);
     if (w.status === 'running') {
       w.stopping = true;
       await tx.signal(w.owner, Changed, 'cancel-' + key(w), {});
@@ -184,14 +177,14 @@ export function createWorkers(options: {
       parameters: obj({ id: handle, task: assignment }), execute: ({ id, task }, api, ctx) => assign(api, ctx, task, id) }),
     defineTool({ name: 'delegation_status', replay: 'safe', callers: ['model'],
       description: 'Inspect a delegated task’s state, current tools, recent output or final answer.',
-      parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => api.commit(async tx => describe(tx, await owned(tx, api.conversationId, id)), ctx) }),
+      parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => api.commit(async tx => describe(tx, owned(await tx.doc(Chat, api.conversationId), id)), ctx) }),
     defineTool({ name: 'wait_delegate', replay: 'safe', callers: ['model'],
       description: 'Wait for a delegated task for up to five minutes. Completion wakes immediately. A timeout leaves it running. Prefer waiting to repeated status polling.',
       parameters: obj({ id: handle, seconds: opt(int({ minimum: 1, maximum: 300 })) }),
       async execute({ id, seconds = 300 }, api, ctx) {
         const result = await api.commit(async tx => {
           const parent = await tx.doc(Chat, api.conversationId);
-          const w = await owned(tx, api.conversationId, id);
+          const w = owned(parent, id);
           if (api.wake || w.status !== 'running') {
             w.waiters = w.waiters?.filter(id => id !== api.taskId);
             const wait = parent.delegationWait;

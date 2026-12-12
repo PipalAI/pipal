@@ -1,3 +1,4 @@
+import { openWorkspace, send } from './actions.ts';
 import { expect, test } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -32,12 +33,9 @@ test('runs two tasks without a workspace while the parent continues, and cancels
           fauxToolCall('delegate', { task: 'Compare pricing' }),
           fauxToolCall('delegate', { task: 'Check availability' })
         ], { stopReason: 'toolUse' });
-    } }, async ({ url, token }) => {
-      await page.goto(url);
-      await page.getByLabel('Access token').fill(token);
-      await page.getByRole('button', { name: 'Open workspace' }).click();
-      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Research both options.');
-      await page.getByRole('button', { name: 'Send', exact: true }).click();
+    } }, async host => {
+      await openWorkspace(page, host);
+      await send(page, 'Research both options.');
       await expect(page.getByText('I can keep working while both tasks run.', { exact: true })).toBeVisible();
       await expect.poll(() => started.size).toBe(2);
       const first = page.getByRole('button', { name: /Compare pricing transcript/ });

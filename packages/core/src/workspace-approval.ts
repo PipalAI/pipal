@@ -1,6 +1,6 @@
-import { defineSignal, type ConversationId, type ToolSlot } from '@earendil-works/pi-durable';
+import { LiveDoc, defineSignal, type ConversationId, type ToolSlot, type Tx } from '@earendil-works/pi-durable';
 import { bool, obj } from '@earendil-works/pi-schema';
-import { delegatedConversation } from './view.ts';
+import { Chat, delegatedConversation } from './view.ts';
 
 export const WorkspaceDecision = defineSignal({
   name: 'pipal.workspace-decision', version: 1, schema: obj({ allow: bool() })
@@ -10,7 +10,7 @@ export const WorkspaceDecision = defineSignal({
  * What a parked workspace call keeps in its tool details until the user decides. `park` numbers the park the call
  * sleeps on. An earlier build stored no `park`: its call sleeps on the key that names it.
  */
-export type ApprovalDetails = { workspaceScope: string; arguments: string; requestedAt?: number; park?: number };
+type ApprovalDetails = { workspaceScope: string; arguments: string; requestedAt?: number; park?: number };
 
 export function approvalDetails(details: unknown): ApprovalDetails | undefined {
   if (!details || typeof details !== 'object' || !('workspaceScope' in details) || typeof details.workspaceScope !== 'string' ||
@@ -25,7 +25,7 @@ export function approvalDetails(details: unknown): ApprovalDetails | undefined {
 }
 
 /** What a call that waits for a workspace decision parks with: the workspace it asked under and how many times it asked. */
-export type ApprovalPark = { workspaceScope: string; parks: number };
+type ApprovalPark = { workspaceScope: string; parks: number };
 
 export function approvalPark(checkpoint: unknown): ApprovalPark | undefined {
   if (!checkpoint || typeof checkpoint !== 'object' || !('workspaceScope' in checkpoint) || typeof checkpoint.workspaceScope !== 'string'
@@ -49,15 +49,23 @@ export function decisionPark(key: string, workspaceScope: string): number | unde
   return /^[1-9]\d*$/.test(park) && Number.isSafeInteger(Number(park)) ? Number(park) : undefined;
 }
 
-type LiveReader = (id: ConversationId) => Promise<{ readonly tools?: readonly ToolSlot[] } | undefined>;
-/** Whether a call of a chat's run, or of the specialist that its sleeping delegate call runs, waits for a workspace decision. */
-export async function awaitingApproval(read: LiveReader, id: ConversationId): Promise<boolean> {
-  for (const slot of (await read(id))?.tools ?? []) {
+async function awaitingApproval(tx: Tx, tools: readonly ToolSlot[] = []): Promise<boolean> {
+  for (const slot of tools) {
     if (slot.status !== 'sleeping') continue;
+    if (approvalDetails(slot.details)) return true;
     const child = delegatedConversation(slot.name, slot.details);
-    if (approvalDetails(slot.details) || (child !== undefined && await awaitingApproval(read, child))) return true;
+    if (child !== undefined && await awaitingApproval(tx, (await tx.doc(LiveDoc, child)).tools)) return true;
   }
   return false;
 }
 
-export { visibleArguments } from './contracts.ts';
+/** A child's approval blocks the parent only while the parent is waiting for it. */
+export async function waitingForUser(tx: Tx, id: ConversationId, tools: readonly ToolSlot[] = []) {
+  if (!tools.length) return false;
+  if (await awaitingApproval(tx, tools)) return true;
+  for (const child of (await tx.doc(Chat, id)).delegations ?? []) {
+    if (child.waiters?.some(waiter => tools.some(tool => tool.taskId === waiter && tool.status === 'sleeping'))
+        && await awaitingApproval(tx, (await tx.doc(LiveDoc, child.child)).tools)) return true;
+  }
+  return false;
+}

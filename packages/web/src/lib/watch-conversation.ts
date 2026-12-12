@@ -26,6 +26,7 @@ const string: Check = value => typeof value === 'string';
 const boolean: Check = value => typeof value === 'boolean';
 const flag: Check = value => value === true;
 const optional = (check: Check): Check => value => value === undefined || check(value);
+const nullable = (check: Check): Check => value => value === null || check(value);
 const oneOf = (...choices: string[]): Check => value => typeof value === 'string' && choices.includes(value);
 
 // A delta copies only its edited paths. Already validated immutable subtrees
@@ -80,8 +81,15 @@ const liveTools = list(shape({
   name: string, callId: optional(string), status: string, output: string, approval: optional(approval), delegation: optional(delegation)
 }));
 const liveSearches = optional(list(search));
-const thinkingLevel = oneOf(...thinkingLevels);
-const workspaceChoice = optional(oneOf(...workspaceLocations, 'none'));
+const snapshotHeader = shape({
+  title: string, archived: boolean, model: string, createdAt: Number.isFinite,
+  thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
+  runId: optional(string), resumableRunId: optional(string), delegations: optional(list(delegation)),
+  project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
+  workspaceUnavailable: optional(flag), yolo: optional(flag),
+  contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),
+  partial: string, status: oneOf('idle', 'running', 'failed', 'stopped')
+});
 
 // Copy only the containers on the edited path. A bad edit cannot change a previously published view.
 function edit(value: unknown, path: unknown[], at: number, op: unknown[]): unknown {
@@ -144,22 +152,7 @@ export function conversationReplica(id: string) {
           next = edit(next, op[1], 0, op);
         }
       } else if (type !== 'snapshot') return invalid();
-      if (!object(next) || next.id !== id || typeof next.title !== 'string' || typeof next.archived !== 'boolean' ||
-        typeof next.model !== 'string' || !Number.isFinite(next.createdAt) ||
-        (next.thinkingLevel !== null && !thinkingLevel(next.thinkingLevel)) ||
-        (next.before !== undefined && !index(next.before)) ||
-        (next.error !== undefined && typeof next.error !== 'string') ||
-        (next.runId !== undefined && typeof next.runId !== 'string') ||
-        (next.resumableRunId !== undefined && typeof next.resumableRunId !== 'string') ||
-        (next.delegations !== undefined && !list(delegation)(next.delegations)) ||
-        (next.project !== undefined && typeof next.project !== 'string') || !workspaceChoice(next.location) ||
-        (next.workspaceUnavailable !== undefined && next.workspaceUnavailable !== true) ||
-        (next.yolo !== undefined && next.yolo !== true) ||
-        !object(next.contextWindow) || !Number.isFinite(next.contextWindow.used) ||
-        (next.contextWindow.limit !== null && !Number.isFinite(next.contextWindow.limit)) ||
-        (next.contextWindow.source !== 'estimated' && next.contextWindow.source !== 'reported') ||
-        typeof next.partial !== 'string' || typeof next.status !== 'string' ||
-        !['idle', 'running', 'failed', 'stopped'].includes(next.status)) return invalidShape();
+      if (!object(next) || next.id !== id || !snapshotHeader(next)) return invalidShape();
       freeze(next);
       if (!messages(next.messages) || !liveTools(next.liveTools) || !liveSearches(next.liveSearches)) return invalidShape();
       if (!retry(next.retry) || (next.retry !== undefined && next.status !== 'running') ||

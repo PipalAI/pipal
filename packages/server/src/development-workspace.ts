@@ -1,20 +1,18 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { locks } from 'node:worker_threads';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { bashDefinition } from './project-tool-definitions.ts';
+import { projectShell } from './project-tool-definitions.ts';
 import { developmentProject, RuntimeError, withWorkspaceToolTime } from '@pipal/core';
 import { developmentProjectName } from '@pipal/core/contracts';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { Context } from '@earendil-works/chord/context';
 import { projectCoding } from './project-coding.ts';
-import { projectShellName } from './extension-names.ts';
+import { waitForWorker } from './project-worker.ts';
 import { localBackgroundJobTools } from './local-background-jobs.ts';
 
-type Context = Parameters<ExecutionEnv['fileInfo']>[1];
 export type DevelopmentConfig = { host: string; user: string; ssh_config?: string; projects_root?: string; projects?: Record<string, string> };
 type RemoteProject = { id: string; directory: string; identity: string };
 
@@ -59,53 +57,48 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?: AbortSignal, output?: (text: string) => void) {
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
-    const result = await new Promise<{ code: number; stdout: string; stderr: string }>((done, fail) => {
-      // The service runs in production mode. Project commands choose their own build mode.
-      const child = local
-        ? spawn(process.execPath, ['--input-type=module', '-e', runner], { env: { ...process.env, NODE_ENV: undefined } })
-        : spawn('ssh', ssh, { windowsHide: true });
-      const abort = () => { child.stdin.destroy(); child.kill(); };
-      signal?.addEventListener('abort', abort, { once: true });
-      const timer = setTimeout(() => child.kill('SIGKILL'), (request.timeout + 12) * 1000);
-      let stdout = '', stderr = '', overflow = false;
-      child.stdout.setEncoding('utf8').on('data', (part: string) => {
-        if (signal?.aborted) return;
-        if (output) output(part);
-        else if (stdout.length + part.length <= 1024 * 1024) stdout += part;
-        else { overflow = true; child.kill(); }
-      });
-      child.stderr.setEncoding('utf8').on('data', (part: string) => {
-        stderr = (stderr + part).slice(-2048);
-        if (!signal?.aborted) output?.(part);
-      });
-      child.stdin.on('error', () => {}); // An early SSH failure is reported by close.
-      child.once('error', error => {
-        if (!signal?.aborted) lifecycle.unavailable?.(error);
-        fail(error);
-      });
-      child.once('close', (code, ended) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        if (signal?.aborted) fail(signal.reason);
-        else if (overflow || ended) {
-          const error = new Error(overflow ? 'Development tool output exceeded its limit.' : 'Development command was interrupted.');
-          if (!local && !overflow) lifecycle.unavailable?.(error);
-          fail(error);
-        } else done({ code: code ?? 1, stdout, stderr });
-      });
-      child.stdin.write(JSON.stringify({ ...request, user: config.user, localMachineId: local?.machine }) + '\n');
+    // The service runs in production mode. Project commands choose their own build mode.
+    const child = local
+      ? spawn(process.execPath, ['--input-type=module', '-e', runner], { env: { ...process.env, NODE_ENV: undefined } })
+      : spawn('ssh', ssh, { windowsHide: true });
+    let stdout = '', stderr = '', overflow = false;
+    child.stdout.setEncoding('utf8').on('data', (part: string) => {
+      if (signal?.aborted) return;
+      if (output) output(part);
+      else if (stdout.length + part.length <= 1024 * 1024) stdout += part;
+      else { overflow = true; child.kill(); }
     });
-    if (!local && result.code === 255) {
+    child.stderr.setEncoding('utf8').on('data', (part: string) => {
+      stderr = (stderr + part).slice(-2048);
+      if (!signal?.aborted) output?.(part);
+    });
+    // Close the runner's input lease to cancel the command, even over SSH.
+    const closed = waitForWorker(child, (request.timeout + 12) * 1000, signal, () => {
+      child.stdin.destroy();
+      child.kill();
+    });
+    child.stdin.write(JSON.stringify({ ...request, user: config.user, localMachineId: local?.machine }) + '\n');
+    const { code, ended } = await closed.catch(error => {
+      if (!signal?.aborted) lifecycle.unavailable?.(error);
+      throw error;
+    });
+    signal?.throwIfAborted();
+    if (overflow || ended) {
+      const error = new Error(overflow ? 'Development tool output exceeded its limit.' : 'Development command was interrupted.');
+      if (!local && !overflow) lifecycle.unavailable?.(error);
+      throw error;
+    }
+    if (!local && code === 255) {
       // OpenSSH and Bash can both exit 255. A read-only probe distinguishes a lost
       // connection without repeating the command.
       if (request.operation === 'bash') await inspect(request.directory, signal);
       else {
-        const error = new Error(result.stderr.trim() || 'The SSH connection closed.');
+        const error = new Error(stderr.trim() || 'The SSH connection closed.');
         lifecycle.unavailable?.(error);
         throw error;
       }
     }
-    if (result.code === 254 && request.identity) {
+    if (code === 254 && request.identity) {
       // The runner reserves 254 for changed directories. Bash can choose it too:
       // verify that rare command status against the directory, regardless of its output.
       const current = request.operation === 'bash' ? await inspect(request.directory, signal).catch(() => undefined) : undefined;
@@ -117,7 +110,7 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
         else if (index !== -1) lifecycle.projectsChanged?.();
       }
     }
-    return result;
+    return { code: code ?? 1, stdout, stderr };
   }
 
   const localMachine = local ? '' : await readFile('/etc/machine-id', 'utf8').catch(() => '');
@@ -131,7 +124,7 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     return identity;
   }
   function scoped(project: RemoteProject) {
-    const scope = createHash('sha256').update(JSON.stringify([local ? 'local' : 'ssh', config.host, config.user, project.id, project.identity])).digest('hex');
+    const scope = hash('sha256', JSON.stringify([local ? 'local' : 'ssh', config.host, config.user, project.id, project.identity]));
     return { ...project, scope };
   }
   const configured = new Map(Object.entries(config.projects ?? {}));
@@ -180,20 +173,13 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     if (!bound) throw new Error('Select a development project in a new chat.');
     return bound;
   }
-  const foreground = defineTool({
-    ...bashDefinition,
-    async execute({ command, working_dir, timeout = 60 }, api, ctx) {
-      if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
-      const { directory, identity } = binding(ctx);
-      const result = await withWorkspaceToolTime(ctx, timeout * 1000, () => invoke({
-        operation: 'bash', directory, identity, command, cwd: working_dir, timeout
-      }, ctx.abortSignal, text => api.output(text)));
-      return { isError: result.code !== 0, diagnostics: [{ code: 'exit_code', severity: result.code ? 'error' : 'info',
-        message: `Project command exited with code ${result.code}.` }] };
-    }
-  });
-  const shell = defineExtension({ name: projectShellName, tools: [foreground,
-    ...(local ? localBackgroundJobTools(local.jobsDirectory, binding, invoke) : [])] });
+  const shell = projectShell(async (input, api, ctx) => {
+    const { directory, identity } = binding(ctx);
+    const result = await withWorkspaceToolTime(ctx, input.timeout * 1000, () => invoke({
+      operation: 'bash', directory, identity, ...input
+    }, ctx.abortSignal, text => api.output(text)));
+    return result.code;
+  }, local ? localBackgroundJobTools(local.jobsDirectory, binding, invoke) : []);
   // Keep Pi read-modify-write edits ordered within each project. A foreground build
   // can run concurrently with a log or health check from another chat.
   const fileLock = randomUUID();

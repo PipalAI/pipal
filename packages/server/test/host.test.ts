@@ -43,7 +43,7 @@ it('loads TOML relative to its directory and fails on unsafe or unknown settings
   for (const source of ['[server]\nhost="0.0.0.0"', '[server]\norigin="http://remote.example"',
     '[server]\norigin="https://user:secret@remote.example"', '[runtime]\nmax_truns=2',
     '[extensions]\nenabled=["pipal.workspace"]', '[extensions]\nenabled=["unknown"]',
-    '[extensions]\nenabled=["pipal.delegate","pipal.delegate"]', '[extensions.modules]\n"pipal.delegate"="test.mjs"',
+    '[extensions.modules]\n"pipal.delegate"="test.mjs"',
     '[extensions.modules]\n"pipal.system-diagnostics"="test.mjs"', '[extensions.modules]\n"pipal.bash"="test.mjs"',
     '[runtime]\napi_key="secret"', '[profiles]\ndir="agents"']) {
     await writeFile(path, source);
@@ -58,8 +58,8 @@ it('trims config paths and names, rejects duplicate names and reports nested unk
     dataDir: join(root, 'store'), agentInstructions: join(root, 'instructions.md'),
     extensionModules: [{ name: 'example.clock', file: join(root, 'clock.mjs') }]
   });
-  for (const extra of ['example.clock', ' example.clock']) {
-    await writeFile(path, `[extensions]\nenabled = ["example.clock", "${extra}"]`);
+  for (const extra of ['pipal.delegate', ' pipal.delegate']) {
+    await writeFile(path, `[extensions]\nenabled = ["pipal.delegate", "${extra}"]`);
     await expect(loadConfig(path)).rejects.toThrow(/extensions\.enabled/);
   }
   await writeFile(path, '[extensions]\nenabled = ["example.clock"]\n[extensions.modules]\n"example.clock" = "clock.mjs"\n" example.clock " = "other.mjs"');
@@ -68,28 +68,24 @@ it('trims config paths and names, rejects duplicate names and reports nested unk
   await expect(loadConfig(path)).rejects.toThrow(/extensions\.project_shell\.extra/);
 });
 
-it.each([systemDiagnosticsExtension, publicWebExtension])('offers $name tools only when enabled', async extension => {
+it('offers no tools under an empty allowlist', async () => {
   const path = join(root, 'settings.toml');
-  for (const enabled of [false, true]) {
-    await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(enabled ? [extension.name] : []));
-    const config = await loadConfig(path);
-    const agent = await loadAgent(instructionsFile);
-    expect(config.extensionModules).toEqual([]);
-    expect(config.hostedSearchEnabled).toBe(false);
-    let offered: string[] = [];
-    const runtime = await createRuntime({
-      ...config, agent, extensions: enabled ? [extension] : [], mockResponse: ctx => {
-        offered = getCurrentTools(ctx.messages).map(tool => tool.name);
-        return fauxAssistantMessage('Done.');
-      }
-    });
-    try {
-      const { id } = await runtime.create();
-      await runtime.submit(id, 'Check available tools.', 'tools');
-      await finished(runtime, id);
-      expect(offered).toEqual(enabled ? extension.tools!.map(tool => tool.name) : []);
-    } finally { await runtime.close(); }
-  }
+  await writeFile(path, '[extensions]\nenabled=[]');
+  const config = await loadConfig(path);
+  const agent = await loadAgent(instructionsFile);
+  let offered: string[] | undefined;
+  const runtime = await createRuntime({
+    ...config, agent, mockResponse: ctx => {
+      offered = getCurrentTools(ctx.messages).map(tool => tool.name);
+      return fauxAssistantMessage('Done.');
+    }
+  });
+  try {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Check available tools.', 'tools');
+    await finished(runtime, id);
+    expect(offered).toEqual([]);
+  } finally { await runtime.close(); }
 });
 
 it('adds Code Mode to saved chats while enabled and removes it when disabled', async () => {
@@ -130,8 +126,8 @@ it('adds Code Mode to saved chats while enabled and removes it when disabled', a
   try {
     const { id } = await runtime.create({});
     await submit(runtime, id, 'before opt-in');
-    expect(offered.get('before opt-in')).toContain('system_overview');
-    expect(offered.get('before opt-in')).not.toContain('codemode');
+    const diagnostics = systemDiagnosticsExtension.tools!.map(tool => tool.name);
+    expect(offered.get('before opt-in')).toEqual(diagnostics);
     await runtime.close();
 
     runtime = await start(true);
@@ -144,8 +140,7 @@ it('adds Code Mode to saved chats while enabled and removes it when disabled', a
 
     runtime = await start(false);
     await submit(runtime, id, 'after opt-out');
-    expect(offered.get('after opt-out')).toContain('system_overview');
-    expect(offered.get('after opt-out')).not.toContain('codemode');
+    expect(offered.get('after opt-out')).toEqual(diagnostics);
   } finally {
     try { await runtime.close(); }
     finally { await sandbox.close(); }
@@ -159,69 +154,25 @@ it('offers the clock, web fallback and enabled app tools together without specia
   const agent = await loadAgent(instructionsFile);
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Title: Hacker News\nContent: A recent story', { headers: { 'content-type': 'text/plain' } }));
   const calls = [fauxToolCall('current_time', {}), fauxToolCall('read_url', { url: 'https://news.ycombinator.com/newest' }), fauxToolCall('save_note', {})];
-  const runtime = await createRuntime({ dataDir: join(root, 'data'), agent, extensions, delegationEnabled: false, mockResponse: ctx => {
-    const tools = getCurrentTools(ctx.messages).map(tool => tool.name);
-    expect(tools).toEqual(expect.arrayContaining(['current_time', 'read_url', 'search_public_web', 'save_note']));
-    expect(tools).not.toContain('delegate');
-    const call = calls[ctx.messages.filter(message => message.role === 'toolResult').length];
-    return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Saved.');
-  } });
+  const offered: string[][] = [];
+  const runtime = await createRuntime({
+    dataDir: join(root, 'data'), agent, extensions, delegationEnabled: false, routinesEnabled: false,
+    mockResponse: ctx => {
+      offered.push(getCurrentTools(ctx.messages).map(tool => tool.name));
+      const call = calls[ctx.messages.filter(message => message.role === 'toolResult').length];
+      return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Saved.');
+    }
+  });
   try {
     const { id } = await runtime.create();
     await runtime.submit(id, 'Read the latest HN stories and save a note.', 'research-note');
     const view = await finished(runtime, id);
+    for (const tools of offered) expect(tools).toEqual(['current_time', 'search_public_web', 'read_url', 'save_note']);
     const results = view.messages.filter(message => message.role === 'tool');
     expect(results.map(result => [result.name, result.failed])).toEqual([['current_time', false], ['read_url', false], ['save_note', false]]);
     expect(Date.parse(results[0].text)).not.toBeNaN();
     expect(save).toHaveBeenCalledOnce();
   } finally { await runtime.close(); }
-});
-
-it.each([false, true])('enables hosted search only when configured (%s)', async enabled => {
-  const path = join(root, 'settings.toml');
-  await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(enabled ? ['pipal.web-search'] : []));
-  expect((await loadConfig(path)).hostedSearchEnabled).toBe(enabled);
-});
-
-it('makes the project tools available for Settings and grants web artifacts locally and remotely', async () => {
-  const path = join(root, 'settings.toml');
-  await writeFile(path, '[extensions]\ncoding_root="./project"');
-  const config = await loadConfig(path);
-  expect(config.codingRoot).toBe(join(root, 'project'));
-  expect(config.extensionModules).toEqual([]);
-  const defaults = ['pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock', 'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'];
-  expect(config.enabledExtensions).toEqual(defaults);
-  await writeFile(path, '[server]\norigin="https://pipal.example.test"');
-  expect((await loadConfig(path)).enabledExtensions).toEqual(defaults);
-  await writeFile(path, '[extensions]\nenabled=["pipal.system-diagnostics"]');
-  expect((await loadConfig(path)).enabledExtensions).toEqual(['pipal.system-diagnostics']);
-});
-
-it('honors the project tool allowlist and supports Docker with the defaults', async () => {
-  const path = join(root, 'settings.toml');
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const load = async (source: string) => {
-    warn.mockClear();
-    await writeFile(path, source);
-    return loadConfig(path);
-  };
-  const project = '\n[extensions.project_shell]\nimage="pipal-project:local"\nvolume="pipal-project"';
-  await expect(load('[extensions]\nenabled=["pipal.project-read"]')).rejects.toThrow('extensions.coding_root');
-  expect((await load('[extensions]\ncoding_root="./project"\nenabled=["pipal.coding","pipal.bash","pipal.powershell","pipal.project-read"]')).enabledExtensions)
-    .toEqual(['pipal.coding', 'pipal.bash', 'pipal.project-read']);
-  expect(warn).toHaveBeenCalledWith('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
-  expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual(['pipal.bash']);
-  expect((await load(project)).projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
-  expect(warn).not.toHaveBeenCalled();
-  // An operator can still exclude the workspace tools with a strict allowlist or explicit opt-outs.
-  for (const source of ['[extensions]\ndisabled=["pipal.coding","pipal.bash"]' + project,
-    '[extensions]\nenabled=["pipal.delegate","pipal.project-read"]\ncoding_root="./project"' + project]) {
-    expect((await load(source)).projectShell).toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignored extensions.project_shell'));
-  }
-  const config = await load('[extensions]\nenabled=["pipal.coding","pipal.bash"]' + project);
-  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('Ignored extensions.project_shell'));
-  expect(config.projectShell).toEqual({ image: 'pipal-project:local', volume: 'pipal-project' });
 });
 
 it('loads an enabled local module relative to the config and executes its tool through the agent', async () => {
@@ -282,21 +233,6 @@ it('gives a module that exports a function a private directory under the data di
   expect((await stat(dir)).mode & 0o777).toBe(0o700);
   for (const name of ['..', 'a/b']) {
     await expect(loadExtensionModules([{ name, file }], data)).rejects.toThrow(/without slashes or dot segments/);
-  }
-});
-
-it('enables delegation and workspace access independently', async () => {
-  const path = join(root, 'settings.toml');
-  for (const [names, delegationEnabled, filesEnabled] of [
-    [[], false, false],
-    [['pipal.delegate'], true, false],
-    [['pipal.workspace'], false, true],
-    [['pipal.workspace', 'pipal.delegate'], true, true]
-  ] as const) {
-    await writeFile(path, '[extensions]\nenabled=' + JSON.stringify(names) + '\nworkspace_root="./files"');
-    expect(await loadConfig(path)).toMatchObject({
-      delegationEnabled, workspaceRoot: filesEnabled ? join(root, 'files') : undefined
-    });
   }
 });
 

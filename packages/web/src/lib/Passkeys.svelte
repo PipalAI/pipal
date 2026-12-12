@@ -4,10 +4,10 @@
     browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnAbortService,
     type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON
   } from '@simplewebauthn/browser';
-  import { api, ApiError } from './api';
+  import { api, ApiError, getUnauthorizedHandler } from './api';
   import { passkeyError } from './passkey';
 
-  let { unauthorized }: { unauthorized: (error: ApiError) => void } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   let keys = $state<{ id: string; name: string }[]>();
   let name = $state('');
   let registration = $state.raw<PublicKeyCredentialCreationOptionsJSON>();
@@ -23,9 +23,7 @@
   });
 
   function report(problem: unknown) {
-    if (closed) return;
-    if (problem instanceof ApiError && problem.status === 401) unauthorized(problem);
-    else error = passkeyError(problem);
+    if (!closed && !handleUnauthorized(problem)) error = passkeyError(problem);
   }
 
   async function load() {
@@ -45,7 +43,7 @@
         'passkeys/change/verify', 'POST', response
       );
       if ('options' in result) registration = result.options;
-      else if (result.signedOut) unauthorized(new ApiError(401, 'Passkey removed. Sign in with another passkey.'));
+      else if (result.signedOut) handleUnauthorized(new ApiError(401, 'Passkey removed. Sign in with another passkey.'));
       else await load();
     } catch (problem) { report(problem); }
     finally { busy = false; }

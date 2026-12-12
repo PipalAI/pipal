@@ -9,34 +9,22 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createRuntime } from '@pipal/core';
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { createProjectTools, projectShellName } from '../src/project-shell.ts';
+import { createProjectTools } from '../src/project-shell.ts';
+import { config, creates, docker, engine as defaultEngine, imageId } from './fixtures/docker.ts';
 
-type Options = { timeout?: number; signal?: AbortSignal };
-const docker = vi.hoisted(() => vi.fn<(args: string[], options?: Options) => Promise<{ stdout: string }>>());
-vi.mock('node:child_process', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  const { promisify } = await import('node:util');
-  const execFile = (_program: string, args: string[], options?: Options) => docker(args, options);
-  return { ...actual, execFile: Object.assign(() => {}, { [promisify.custom]: execFile }) };
-});
+vi.mock('node:child_process', async () => (await import('./fixtures/docker.ts')).childProcess);
 
-const config = { image: 'test-image', volume: 'test-volume' };
-const imageId = 'sha256:' + 'a'.repeat(64);
 const failure = (stderr: string) => Object.assign(new Error('Command failed'), { code: 1, stderr });
 function engine(replies: Record<string, string | Error> = {}) {
-  const defaults: Record<string, string> = { info: '12', image: `linux ${imageId}`, volume: JSON.stringify({
-    Name: config.volume, Driver: 'local', Scope: 'local', Options: null, CreatedAt: '2026-11-27T00:00:00Z'
-  }) };
-  docker.mockReset().mockImplementation(async ([kind]) => {
-    const reply = replies[kind] ?? defaults[kind] ?? '';
+  docker.mockReset().mockImplementation(async args => {
+    const reply = replies[args[0]];
     if (reply instanceof Error) throw reply;
-    return { stdout: reply };
+    return reply === undefined ? defaultEngine(args) : { stdout: reply };
   });
 }
 beforeEach(() => engine());
 afterEach(() => vi.restoreAllMocks());
 
-const creates = () => docker.mock.calls.flatMap(([args]) => args[0] === 'create' ? [args] : []);
 type Exec = NodeExecutionEnv['exec'];
 const attach = (implementation: (...args: Parameters<Exec>) => ReturnType<Exec>) =>
   vi.spyOn(NodeExecutionEnv.prototype, 'exec').mockImplementation(implementation);
@@ -88,17 +76,11 @@ it('rejects a volume with host driver options', async () => {
   await expect(createProjectTools(config)).rejects.toThrow(/without driver options/);
 });
 
-it('names the unavailable engine, volume or image at startup', async () => {
+it('reports a missing Docker CLI, timeout or unsupported image at startup', async () => {
   const cases: [Record<string, string | Error>, string][] = [
-    [{ info: failure('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n') },
-      'Could not reach the Docker engine: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'],
     [{ info: Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }) }, 'Could not reach the Docker engine: the docker command is not on PATH.'],
     [{ info: Object.assign(new Error('Command failed'), { killed: true, code: null }) },
       'Could not reach the Docker engine: Docker did not respond within 60 seconds.'],
-    [{ volume: failure('Error response from daemon: get test-volume: no such volume\n') },
-      'Could not inspect the Docker project volume test-volume: Error response from daemon: get test-volume: no such volume'],
-    [{ image: failure('Error response from daemon: No such image: test-image:latest\n') },
-      'Could not inspect the project image test-image: Error response from daemon: No such image: test-image:latest'],
     [{ image: `windows ${imageId}` }, 'The project image test-image is not a Linux image.']
   ];
   for (const [replies, message] of cases) {

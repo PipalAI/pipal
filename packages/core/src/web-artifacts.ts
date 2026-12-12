@@ -79,11 +79,11 @@ export async function publishProjectFile(api: ToolExecutionApi, ctx: Context, ti
 }
 
 /** The artifacts published in one conversation, in order. */
-export async function artifactRefs(api: ToolExecutionApi, conversationId: ConversationId, ctx: Context) {
+export async function collectArtifactRefs(conversationId: ConversationId, scan: Tx['scanEntries']) {
   const refs: WebArtifactRef[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await api.commit(tx => tx.scanEntries({ conversationId, order: 'ascending' }, 100, cursor), ctx);
+    const page = await scan({ conversationId, order: 'ascending' }, 100, cursor);
     for (const entry of page.items) {
       const ref = artifactMetadata(entry);
       if (ref && entry.conversationId === conversationId) refs.push(ref);
@@ -91,6 +91,10 @@ export async function artifactRefs(api: ToolExecutionApi, conversationId: Conver
     cursor = page.next;
   } while (cursor);
   return refs;
+}
+
+export function artifactRefs(api: ToolExecutionApi, conversationId: ConversationId, ctx: Context) {
+  return collectArtifactRefs(conversationId, (...args) => api.commit(tx => tx.scanEntries(...args), ctx));
 }
 
 export const webArtifactsExtension = defineExtension({

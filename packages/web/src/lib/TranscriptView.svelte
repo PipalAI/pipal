@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { Delegation } from '@pipal/core/contracts';
-  import type { ApiError } from './api';
   import type { Transcript } from './transcript.svelte';
   import { describeCompaction, describeRetry } from './status-text';
   import ChatEntry from './ChatEntry.svelte';
@@ -12,14 +11,16 @@
   import ToolGroup from './ToolGroup.svelte';
   import WorkspaceApproval from './WorkspaceApproval.svelte';
 
-  let { transcript, unauthorized, assistantName = 'Pipal', userName = 'You', anchor = false,
+  let { transcript, assistantName = 'Pipal', userName = 'You', anchor = false,
     waitingFor = 'response', connected, delegateActivity }: {
-    transcript: Transcript; unauthorized: (error: ApiError) => void;
+    transcript: Transcript;
     assistantName?: string; userName?: string; anchor?: boolean; waitingFor?: string | null; connected: boolean;
-    delegateActivity?: Snippet<[Delegation, string, boolean, string]>;
+    delegateActivity?: Snippet<[Delegation, boolean, string?]>;
   } = $props();
 
   let snapshot = $derived(transcript.snapshot);
+  let delegations = $derived(snapshot?.delegations);
+  let delegateIds = $derived(delegations && new Set(delegations.map(child => child.conversationId)));
   let waitingOnCompaction = $derived(snapshot?.compactions?.some(task => task.blocking));
   let scheduled = $derived(!!(snapshot?.retry || snapshot?.compactions?.some(task => task.retry)));
   let now = $state(Date.now());
@@ -37,8 +38,8 @@
   {#if row.kind === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
   {:else if delegateActivity && row.message.role === 'tool' && row.message.delegation}
-    {#if !snapshot?.delegations?.some(child => child.conversationId === row.message.delegation?.conversationId)}
-      {@render delegateActivity(row.message.delegation, row.message.delegation.status, false, row.message.text)}
+    {#if !delegateIds?.has(row.message.delegation.conversationId)}
+      {@render delegateActivity(row.message.delegation, false, row.message.text)}
     {/if}
   {:else}
     <ChatEntry msg={row.message} {assistantName} {userName} {anchor}/>
@@ -46,8 +47,8 @@
 {/each}
 {#if snapshot}
   {#if delegateActivity}
-    {#each snapshot.delegations ?? [] as child (child.conversationId)}
-      {@render delegateActivity(child, child.status, child.status === 'running' || child.status === 'waiting', '')}
+    {#each delegations ?? [] as child (child.conversationId)}
+      {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting')}
     {/each}
   {/if}
   {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
@@ -66,12 +67,12 @@
   {/if}
   {#each snapshot.liveTools as tool, index (transcript.liveToolKey(index))}
     {#if delegateActivity && tool.delegation}
-      {#if !snapshot.delegations?.some(child => child.conversationId === tool.delegation?.conversationId)}
-        {@render delegateActivity(tool.delegation, tool.delegation.status, true, '')}
+      {#if !delegateIds?.has(tool.delegation.conversationId)}
+        {@render delegateActivity(tool.delegation, true)}
       {/if}
     {:else if tool.approval}
       {#key tool.approval.taskId}
-        <WorkspaceApproval id={snapshot.id} name={tool.name} approval={tool.approval} {unauthorized}/>
+        <WorkspaceApproval id={snapshot.id} name={tool.name} approval={tool.approval}/>
       {/key}
     {:else if !transcript.liveCall(tool)}
       <ToolActivity name={tool.name} status={tool.status} output={tool.output}/>

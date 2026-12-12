@@ -1,22 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ConversationSnapshot, SessionInfo } from '@pipal/core/contracts';
-  import { api, ApiError } from './api';
+  import { api, getUnauthorizedHandler } from './api';
   import ContextUsage from './ContextUsage.svelte';
   import Icon from './Icon.svelte';
 
-  let { id, window: usage, model, close, unauthorized }: {
+  let { id, window: usage, model, close }: {
     id: string;
     window?: ConversationSnapshot['contextWindow'];
     model: string;
     close: () => void;
-    unauthorized: (error: ApiError) => void;
   } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   let dialog: HTMLDialogElement;
   let info = $state<SessionInfo>();
   let error = $state('');
   let loading = $state(false);
-  let mounted = false;
   const count = new Intl.NumberFormat();
   const percent = new Intl.NumberFormat(undefined, { style:'percent', maximumFractionDigits:1 });
   const dollars = new Intl.NumberFormat(undefined, { style:'currency', currency:'USD', minimumFractionDigits:3 });
@@ -30,18 +29,14 @@
     loading = true;
     try {
       const result = await api<SessionInfo>('conversations/' + id + '/session-info');
-      if (mounted) info = result;
+      if (dialog?.isConnected) info = result;
     } catch (e) {
-      if (!mounted) return;
-      if (e instanceof ApiError && e.status === 401) unauthorized(e);
-      else error = e instanceof Error ? e.message : 'Could not load session info.';
+      if (dialog?.isConnected && !handleUnauthorized(e)) error = e instanceof Error ? e.message : 'Could not load session info.';
     } finally { loading = false; }
   }
   onMount(() => {
     dialog.showModal();
-    mounted = true;
     void refresh();
-    return () => { mounted = false; };
   });
 </script>
 

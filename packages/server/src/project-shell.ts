@@ -1,16 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { locks } from 'node:worker_threads';
-import { defineExtension, defineTool, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import type { Context } from '@earendil-works/chord/context';
+import { defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import { bashDefinition, cloneDefinition } from './project-tool-definitions.ts';
+import { cloneDefinition, projectShell } from './project-tool-definitions.ts';
 import { withWorkspaceToolTime } from '@pipal/core';
 import { projectCoding } from './project-coding.ts';
-import { projectShellName } from './extension-names.ts';
+import { waitForWorker } from './project-worker.ts';
 
 const exec = promisify(execFile);
 const workspace = '/workspace';
@@ -20,9 +21,7 @@ const dockerTimeout = 60_000;
 const cloneTimeoutSeconds = 3600;
 // Bash checks the working directory, then runs the command exactly as `bash -c` would.
 const enter = `[ -d "$1" ] || { printf 'No such project directory: %s\\n' "$1" >&2; exit 2; }; cd -P -- "$1" || exit; unset OLDPWD; exec /bin/bash --noprofile --norc -c "$2"`;
-export { projectShellName };
 export type ProjectShellConfig = { image: string; volume: string; allow_git_clone?: boolean };
-type Context = Parameters<NodeExecutionEnv['exec']>[2];
 type Attached = { exitCode: number; timedOut?: boolean };
 
 async function docker(args: readonly string[], action: string, signal?: AbortSignal) {
@@ -46,28 +45,17 @@ function tooLong(args: readonly string[]) {
 }
 
 // `docker start --attach --interactive` with the request on stdin, keeping bounded output.
-function send(name: string, input: string, timeoutMs: number, signal?: AbortSignal) {
-  return new Promise<Attached & { stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn('docker', ['start', '--attach', '--interactive', name], { windowsHide: true });
-    let stdout = '', stderr = '', timedOut = false;
-    const kill = () => child.kill('SIGKILL');
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
-    signal?.addEventListener('abort', kill, { once: true });
-    if (signal?.aborted) kill();
-    const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', kill); };
-    child.stdout.setEncoding('utf8').on('data', (text: string) => { if (stdout.length <= 2 * 1024 * 1024) stdout += text; });
-    child.stderr.setEncoding('utf8').on('data', (text: string) => { if (stderr.length <= 16 * 1024) stderr += text; });
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-    child.on('error', error => {
-      settle();
-      reject(new Error(`Could not run the isolated project container: ${error.message}.`));
-    });
-    child.on('close', (code, exitSignal) => {
-      settle();
-      resolve({ exitCode: code ?? 128 + (exitSignal ? constants.signals[exitSignal] : 0), timedOut, stdout, stderr });
-    });
+async function send(name: string, input: string, timeoutMs: number, signal?: AbortSignal) {
+  const child = spawn('docker', ['start', '--attach', '--interactive', name], { windowsHide: true });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (text: string) => { if (stdout.length <= 2 * 1024 * 1024) stdout += text; });
+  child.stderr.setEncoding('utf8').on('data', (text: string) => { if (stderr.length <= 16 * 1024) stderr += text; });
+  const closed = waitForWorker(child, timeoutMs, signal);
+  child.stdin.end(input);
+  const { code, ended, timedOut } = await closed.catch(error => {
+    throw new Error(`Could not run the isolated project container: ${error.message}.`);
   });
+  return { exitCode: code ?? 128 + (ended ? constants.signals[ended] : 0), timedOut, stdout, stderr };
 }
 
 export async function createProjectTools({ image, volume, allow_git_clone: allowClone = false }: ProjectShellConfig,
@@ -114,7 +102,7 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   // Old approvals remain valid for offline projects. Enabling network clones requires a fresh grant.
   const identity = [imageId, volume, createdAt];
   if (allowClone) identity.push('git_clone');
-  const scope = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  const scope = hash('sha256', JSON.stringify(identity));
   const source = await readFile(new URL('./project-files.mjs', import.meta.url), 'utf8');
   const cloneStageSource = allowClone ? await readFile(new URL('./clone-stage.mjs', import.meta.url), 'utf8') : '';
   const environment = new NodeExecutionEnv({ cwd: process.cwd() });
@@ -222,25 +210,16 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
       });
     }
   });
-  const shell: Extension = defineExtension({
-    name: projectShellName,
-    tools: [defineTool({
-      ...bashDefinition,
-      async execute({ command, working_dir = '.', timeout = 60 }, api, ctx) {
-        if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
-        const cwd = posix.resolve(workspace, working_dir);
-        if (cwd.includes('\0') || (cwd !== workspace && !cwd.startsWith(workspace + '/'))) {
-          throw new Error('Use a working directory inside /workspace.');
-        }
-        const args = ['/bin/bash', '--noprofile', '--norc', '-c', enter, 'bash', cwd, command];
-        if (tooLong([...longest, ...args])) throw new Error('This command is too long to pass to Docker. Write it to a script with write, then run the script.');
-        const { exitCode } = await exclusive(ctx, () => streamCommand(args, timeout, api, ctx));
-        return { isError: exitCode !== 0, diagnostics: [{
-          severity: exitCode === 0 ? 'info' : 'error', code: 'exit_code', message: `Project command exited with code ${exitCode}.`
-        }] };
-      }
-    }), ...(allowClone ? [gitClone] : [])]
-  });
+  const shell = projectShell(async ({ command, cwd: directory = '.', timeout }, api, ctx) => {
+    const cwd = posix.resolve(workspace, directory);
+    if (cwd.includes('\0') || (cwd !== workspace && !cwd.startsWith(workspace + '/'))) {
+      throw new Error('Use a working directory inside /workspace.');
+    }
+    const args = ['/bin/bash', '--noprofile', '--norc', '-c', enter, 'bash', cwd, command];
+    if (tooLong([...longest, ...args])) throw new Error('This command is too long to pass to Docker. Write it to a script with write, then run the script.');
+    const { exitCode } = await exclusive(ctx, () => streamCommand(args, timeout, api, ctx));
+    return exitCode;
+  }, allowClone ? [gitClone] : []);
 
   const coding = projectCoding({
     exclusive,

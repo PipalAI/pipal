@@ -11,13 +11,12 @@ import { cookieName, sessions, sessionSeconds } from './auth.ts';
 import type { PasskeyStore } from './passkey-store.ts';
 import { mountPasskeys } from './passkeys.ts';
 import type { ExtensionFetch } from './extensions.ts';
-import { body, boundedText, compileRequest, uuid } from './request.ts';
+import { body, boundedText, compileRequest, emptyBody, uuid } from './request.ts';
 import { mountRoutines } from './routine-routes.ts';
 import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
-const emptyBody = compileRequest(obj({}));
 const resumeRun = compileRequest(obj({ runId: str({ pattern: '^[1-9][0-9]{0,15}$' }) }));
 // The sandbox gives the preview an opaque origin without storage, cookies, popups or top-level navigation.
 // default-src 'none' blocks fetches and external subresources. No directive stops WebRTC.
@@ -174,12 +173,13 @@ export function createApp(options: {
     if (archived !== 'true' && archived !== 'false') return c.json({ error: 'Invalid archive filter.' }, 400);
     return c.json({ results: await runtime.search(query, archived === 'true') });
   });
-  api.get('/conversations/:id', async c => c.json(await runtime.get(c.req.param('id'))));
+  const chat = api.basePath('/conversations/:id');
+  chat.get('/', async c => c.json(await runtime.get(c.req.param('id'))));
   mountRoutines(api, runtime);
-  api.get('/conversations/:id/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'))));
-  api.patch('/conversations/:id', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
-  api.get('/conversations/:id/history', async c => c.json(await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
-  api.get('/conversations/:id/artifacts/:artifactId/preview', async c => {
+  chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'))));
+  chat.patch('/', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
+  chat.get('/history', async c => c.json(await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
+  chat.get('/artifacts/:artifactId/preview', async c => {
     if (c.req.header('Sec-Fetch-Dest') !== 'iframe' || c.req.header('Sec-Fetch-Site') !== 'same-origin') {
       throw new HTTPException(403, { message: 'Open this preview from its Pipal conversation.' });
     }
@@ -189,7 +189,7 @@ export function createApp(options: {
     c.header('X-DNS-Prefetch-Control', 'off');
     return c.html(html);
   });
-  api.get('/conversations/:id/artifacts/:artifactId/download', async c => {
+  chat.get('/artifacts/:artifactId/download', async c => {
     const artifact = await runtime.downloadArtifact(c.req.param('id'), c.req.param('artifactId'));
     if ('base64' in artifact) {
       c.header('Content-Disposition', attachmentDisposition(artifact.title));
@@ -199,29 +199,29 @@ export function createApp(options: {
     c.header('Content-Disposition', webArtifactDisposition(artifact.title));
     return c.text(artifact.html);
   });
-  api.post('/conversations/:id/messages', async c => {
+  chat.post('/messages', async c => {
     const { text, requestId, attachmentIds, textFiles, timezone } = await body(c, message);
     const files = attachmentIds?.length ? { ids: attachmentIds, prepare: (vision: boolean) => uploads.prepare(attachmentIds, vision) } : undefined;
     return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim()), 202);
   });
-  api.post('/conversations/:id/workspace-approvals/:task', async c => {
+  chat.post('/workspace-approvals/:task', async c => {
     const { allow, park } = await body(c, workspaceDecision);
     await runtime.approveWorkspace(c.req.param('id'), c.req.param('task'), allow, park);
     return c.json({ ok: true });
   });
-  api.post('/conversations/:id/delegations/:child/cancel', async c => {
+  chat.post('/delegations/:child/cancel', async c => {
     await runtime.cancelDelegation(c.req.param('id'), c.req.param('child'));
     return c.json({ ok: true });
   });
-  api.post('/conversations/:id/stop', async c => {
+  chat.post('/stop', async c => {
     await runtime.stop(c.req.param('id'), c.req.query('runId'));
     return c.json({ ok: true }, 202);
   });
-  api.post('/conversations/:id/resume', async c => {
+  chat.post('/resume', async c => {
     const { runId } = await body(c, resumeRun);
     return c.json(await runtime.resume(c.req.param('id'), runId), 202);
   });
-  api.get('/conversations/:id/events', conversationEvents(runtime, session, shutdown));
+  chat.get('/events', conversationEvents(runtime, session, shutdown));
   routes.all('/api/*', c => c.json({ error: 'Unknown endpoint.' }, 404));
   if (options.webRoot) {
     if (basePath) app.get(basePath, c => c.redirect(basePath + '/' + new URL(c.req.url).search, 308));

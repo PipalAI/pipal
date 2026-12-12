@@ -5,9 +5,12 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { serviceNamePattern, type RoutineCheck, type RoutineCondition } from '@pipal/core/contracts';
 import { runDiagnosticCommand } from './diagnostics-command.ts';
+import { jsonToolResult } from './extensions.ts';
 
 const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const toMiB = (bytes: number) => Math.round(bytes / (1024 * 1024));
+const serviceUnit = (name: string) => name.endsWith('.service') ? name : name + '.service';
 
 async function hostOverview() {
   const os = platform();
@@ -42,7 +45,6 @@ async function topProcesses(sortBy: 'memory' | 'cpu', signal?: AbortSignal) {
     rows = await runDiagnosticCommand('/bin/ps', ['-A', '-o', 'pid=,rss=,pcpu=,comm='], signal);
     cpuMeasure = os === 'darwin' ? 'Recent decaying average (ps %cpu)' : 'Average over process lifetime (ps %cpu)';
   } else if (os === 'win32') {
-    const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     rows = await runDiagnosticCommand(powershell, ['-NoProfile', '-NonInteractive', '-Command', windowsProcessList], signal);
     cpuMeasure = 'Windows formatted process performance counter (% Processor Time)';
   } else {
@@ -93,13 +95,12 @@ async function listeningPort(port: number, signal?: AbortSignal) {
     }).slice(0, 50);
   }
   if (os === 'win32') {
-    const shell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = [
       "$ErrorActionPreference = 'Stop'",
       `Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq ${port}` +
         " | ForEach-Object { '{0} {1}' -f $_.LocalAddress, $_.OwningProcess }"
     ].join('\n');
-    const raw = await runDiagnosticCommand(shell, ['-NoProfile', '-NonInteractive', '-Command', script], signal);
+    const raw = await runDiagnosticCommand(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], signal);
     return raw.split(/\r?\n/).flatMap(line => {
       const match = /^(\S+) (\d+)$/.exec(line);
       if (!match) return [];
@@ -122,7 +123,7 @@ async function readServiceStatus(name: string, scope: 'system' | 'user', signal?
     return { manager: 'launchd' as const, domain, name, state: launchStates.has(state) ? state : 'unknown', ...(pid && { pid: Number(pid) }) };
   }
   if (os === 'linux') {
-    const unit = name.endsWith('.service') ? name : name + '.service';
+    const unit = serviceUnit(name);
     const raw = await runDiagnosticCommand('/usr/bin/systemctl', [
       '--' + scope, '--no-pager', 'show', '--property=LoadState,ActiveState,SubState,MainPID', '--', unit
     ], signal);
@@ -157,18 +158,10 @@ export async function checkRoutineService({ name, scope = 'system' }: RoutineCon
   return 'unavailable';
 }
 
-const serviceStatusTool = defineTool({
-  name: 'service_status',
-  description: 'Look up one service on the Pipal host. Supply a launchd label on macOS or a systemd service name on Linux. Scope defaults to system. User scope selects the current macOS GUI domain or Linux user manager.',
-  replay: 'safe',
-  parameters: obj({
-    name: str({ pattern: serviceNamePattern.source, maxLength: 255 }),
-    scope: opt(oneOf(['system', 'user']))
-  }),
-  async execute({ name, scope = 'system' }, _api, context) {
-    return { output: [{ type: 'text', text: JSON.stringify(await readServiceStatus(name, scope, context.abortSignal)) }] };
-  }
-});
+const serviceFields = {
+  name: str({ pattern: serviceNamePattern.source, maxLength: 255 }),
+  scope: opt(oneOf(['system', 'user']))
+};
 
 export const systemDiagnosticsExtension = defineExtension({
   name: 'pipal.system-diagnostics',
@@ -178,7 +171,7 @@ export const systemDiagnosticsExtension = defineExtension({
       description: 'Read the Pipal server host OS, CPU count, load averages, uptime, total and free physical RAM, and root disk capacity. Free RAM alone does not measure memory pressure.',
       parameters: obj({}), replay: 'safe',
       async execute() {
-        return { output: [{ type: 'text', text: JSON.stringify(await hostOverview()) }] };
+        return jsonToolResult(await hostOverview());
       }
     }),
     defineTool({
@@ -186,32 +179,37 @@ export const systemDiagnosticsExtension = defineExtension({
       description: 'Read the top ten processes visible on the Pipal server host by resident memory or CPU, with process names, PIDs, resident size in KiB, and CPU percentage. RSS can include shared pages.',
       parameters: obj({ sort_by: oneOf(['memory', 'cpu']) }), replay: 'safe',
       async execute({ sort_by }, _api, ctx) {
-        return { output: [{ type: 'text', text: JSON.stringify(await topProcesses(sort_by, ctx.abortSignal)) }] };
+        return jsonToolResult(await topProcesses(sort_by, ctx.abortSignal));
       }
     }),
-    serviceStatusTool,
+    defineTool({
+      name: 'service_status',
+      description: 'Look up one service on the Pipal host. Supply a launchd label on macOS or a systemd service name on Linux. Scope defaults to system. User scope selects the current macOS GUI domain or Linux user manager.',
+      parameters: obj(serviceFields), replay: 'safe',
+      async execute({ name, scope = 'system' }, _api, ctx) {
+        return jsonToolResult(await readServiceStatus(name, scope, ctx.abortSignal));
+      }
+    }),
     defineTool({
       name: 'listening_port',
       description: 'Look up local TCP listeners and their visible process owners for one port on the Pipal host.',
       parameters: obj({ port: int({ minimum: 1, maximum: 65535 }) }), replay: 'safe',
       async execute({ port }, _api, ctx) {
-        return { output: [{ type: 'text', text: JSON.stringify({ port, listeners: await listeningPort(port, ctx.abortSignal) }) }] };
+        return jsonToolResult({ port, listeners: await listeningPort(port, ctx.abortSignal) });
       }
     }),
     defineTool({
       name: 'service_logs',
       description: 'Read recent host logs for a systemd service on Linux or an executable name in the macOS unified log. User scope applies to Linux.',
       parameters: obj({
-        name: str({ pattern: serviceNamePattern.source, maxLength: 255 }),
-        scope: opt(oneOf(['system', 'user'])),
+        ...serviceFields,
         lines: opt(int({ minimum: 1, maximum: 100 }))
       }), replay: 'safe',
       async execute({ name, scope = 'system', lines = 30 }, _api, ctx) {
         let log: string;
         if (platform() === 'linux') {
-          const unit = name.endsWith('.service') ? name : name + '.service';
           log = await runDiagnosticCommand('/usr/bin/journalctl', [
-            '--' + scope, '--no-pager', '--output=short-iso', '--unit=' + unit, '--lines=' + lines
+            '--' + scope, '--no-pager', '--output=short-iso', '--unit=' + serviceUnit(name), '--lines=' + lines
           ], ctx.abortSignal);
         } else if (platform() === 'darwin') {
           log = await runDiagnosticCommand('/usr/bin/log', [
@@ -221,7 +219,7 @@ export const systemDiagnosticsExtension = defineExtension({
         } else {
           throw new Error('Service logs support macOS and Linux.');
         }
-        return { output: [{ type: 'text', text: JSON.stringify({ name, log: log.trim() }) }] };
+        return jsonToolResult({ name, log: log.trim() });
       }
     })
   ]

@@ -1,11 +1,11 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { tokenDigest } from './auth.ts';
 
 type StoredPasskey = { id: string; name: string; publicKey: Uint8Array<ArrayBuffer>; counter: number };
-export const codeSeconds = 10 * 60;
-export const codeDigest = (code: string) => createHash('sha256').update(code).digest();
+const codeSeconds = 10 * 60;
 
 // The runtime holds Pipal's data-directory lease for the lifetime of this store.
 export async function openPasskeyStore(dataDir: string, origin: string, recovery = false) {
@@ -59,7 +59,7 @@ export async function openPasskeyStore(dataDir: string, origin: string, recovery
       const code = randomBytes(32).toString('base64url');
       const codePath = join(directory, kind + '-code');
       await writeFile(codePath, code + '\n', { flag: 'wx', mode: 0o600 });
-      grant = { kind, digest: codeDigest(code), expires: Date.now() + codeSeconds * 1000, path: codePath };
+      grant = { kind, digest: tokenDigest(code), expires: Date.now() + codeSeconds * 1000, path: codePath };
     }
     return {
       origin, rpID, userID, grant, count,

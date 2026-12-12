@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { err, FileError, LineScanner, ok, type BinaryReader, type ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
@@ -7,7 +8,6 @@ import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
 import { projectCodingName } from './extension-names.ts';
 import { images } from './images.ts';
 
-type Context = Parameters<ExecutionEnv['fileInfo']>[1];
 type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
 type Workspace = {
   root?(ctx: Context): string;
@@ -58,11 +58,11 @@ export function projectCoding({ exclusive, file, root }: Workspace) {
             return file;
           };
           const info = (path: string, { size, mtimeMs }: ProjectFile) => ({ name: posix.basename(path), path, kind: 'file' as const, size, mtimeMs });
+          // The worker rejects symlink components. Lexical paths are the file queue's keys.
+          const absolutePath: ExecutionEnv['absolutePath'] = async path => ok(posix.resolve(root?.(context) ?? '/workspace', path));
           const env = {
             id: 'pipal.project',
-            // The worker rejects symlink components. Lexical paths are the file queue's keys.
-            async canonicalPath(path) { return ok(posix.resolve(root?.(context) ?? '/workspace', path)); },
-            async absolutePath(path) { return ok(posix.resolve(root?.(context) ?? '/workspace', path)); },
+            absolutePath, canonicalPath: absolutePath,
             async exists(path, ctx) {
               return ok(await load(path, ctx).then(() => true, error => {
                 if (error instanceof FileError && error.code === 'not_found') return false;

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { hash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,13 +22,13 @@ export async function loadAccessToken(dataDir: string) {
 
 export const sessionSeconds = 12 * 60 * 60;
 export const cookieName = 'pipal_session';
-const digest = (value: string) => createHash('sha256').update(value).digest();
+export const tokenDigest = (value: string) => hash('sha256', value, 'buffer');
 
 export function sessions(accessToken?: string) {
   const valid = new Map<string, {
     controller: AbortController; expires: number; timer: NodeJS.Timeout; credential?: string
   }>();
-  const key = accessToken === undefined ? undefined : digest(accessToken);
+  const key = accessToken === undefined ? undefined : tokenDigest(accessToken);
 
   function end(id?: string) {
     if (!id) return;
@@ -56,7 +56,7 @@ export function sessions(accessToken?: string) {
 
   return {
     login(token: string) {
-      if (key && timingSafeEqual(key, digest(token))) return issue();
+      if (key && timingSafeEqual(key, tokenDigest(token))) return issue();
     },
     revoke(credential?: string) {
       for (const [id, value] of valid) {

@@ -1,6 +1,7 @@
 import { opendir, stat } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Context } from '@earendil-works/chord/context';
 import { defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { contains } from '@pipal/core/workspace';
@@ -16,7 +17,7 @@ export function codingSearch(environment: CodingEnvironment) {
   const path = opt(str({ description: 'Project-relative file or directory. Defaults to the project root.' }));
 
   async function search(mode: 'find' | 'grep', target: string, pattern: string, glob: string,
-    api: ToolExecutionApi, ctx: Parameters<CodingEnvironment['exec']>[2]) {
+    api: ToolExecutionApi, ctx: Context) {
     const checked = await environment.projectPath(target);
     const base = (await stat(checked)).isDirectory() ? checked : dirname(checked);
     const result = await environment.exec([

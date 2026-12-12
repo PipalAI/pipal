@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, LiveState, ToolSlot } from '@earendil-works/pi-durable';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, LiveState, TaskId, ToolSlot } from '@earendil-works/pi-durable';
 import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -8,7 +8,6 @@ import type {
   TextFile, WebArtifactRef, WorkspaceApprovalRequest, WorkspaceChoice
 } from './contracts.ts';
 import type { Worker } from './workers.ts';
-import type { TaskId } from '@earendil-works/pi-durable';
 import { timeLimitError } from './contracts.ts';
 import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
@@ -34,7 +33,7 @@ function artifactRef(value: unknown): WebArtifactRef[] {
   return [{ id: value.id, conversationId: value.conversationId, title: value.title, ...('kind' in value && value.kind === 'file' && { kind: 'file' }), ...(revises !== undefined && { revises }) }];
 }
 
-/** The workspace requests that the specialists of a chat's sleeping delegate calls wait on, by specialist conversation. */
+/** Pending workspace requests by delegated conversation. */
 export type SpecialistRequests = ReadonlyMap<ConversationId, NonNullable<Delegation['approvals']>>;
 
 function delegateDetails(name: string, details: unknown, requests?: SpecialistRequests) {
@@ -96,10 +95,7 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
   return result;
 }
 
-/**
- * `timeLimit` records that the run deadline aborted the chat's newest run, also when it ended a specialist with the
- * chat that delegated. The chat's next accepted message clears it.
- */
+/** `timeLimit` marks a deadline abort until the conversation's next run. */
 export type Metadata = {
   project?: string; projectScope?: string; location?: WorkspaceChoice;
   /** Last browser timezone supplied with an accepted message; absent for older clients. */
@@ -107,7 +103,7 @@ export type Metadata = {
   delegations?: Worker[];
   delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
   title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;
-  /** A bounded workspace operation currently using its own timeout on this top-level run. */
+  /** A bounded workspace operation currently using its own timeout. */
   toolTime?: { startedAt: number; limitMs: number };
   /** One final window for a reply already streaming when the deadline arrives. */
   replyGraceMs?: number;

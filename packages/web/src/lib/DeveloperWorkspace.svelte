@@ -1,13 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { sameWorkspaceSelection, workspaceLocationLabels, type WorkspaceLocation, type WorkspaceSettings } from '@pipal/core/contracts';
-  import { api, ApiError } from './api';
+  import { api, ApiError, getUnauthorizedHandler } from './api';
   import { dockerShellHint, workspaceSettingsKey } from './workspace-choice';
 
-  let { unauthorized, changed }: {
-    unauthorized: (error: ApiError) => void;
-    changed: () => Promise<void>;
-  } = $props();
+  let { changed }: { changed: () => Promise<void> } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
 
   let saved = $state.raw<WorkspaceSettings>();
   let enabled = $derived(saved?.enabled ?? []);
@@ -23,8 +21,8 @@
   let locations = $derived(saved?.locations.filter(item => item !== sshSetup) ?? []);
 
   function report(problem: unknown) {
-    if (problem instanceof ApiError && problem.status === 401) unauthorized(problem);
-    else if (problem instanceof ApiError && problem.status === 404) {
+    if (handleUnauthorized(problem)) return;
+    if (problem instanceof ApiError && problem.status === 404) {
       saved = undefined;
       feedback = { role: 'alert', text: 'Workspace settings are unavailable on this server. Update or restart the Pipal server for this address, then retry.' };
     }

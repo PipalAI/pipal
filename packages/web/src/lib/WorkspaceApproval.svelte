@@ -1,11 +1,12 @@
 <script lang="ts">
   import { visibleArguments, type WorkspaceApprovalRequest } from '@pipal/core/contracts';
-  import { api, ApiError } from './api';
+  import { api, getUnauthorizedHandler } from './api';
   import { multilineArguments } from './approval-text';
 
-  let { id, name, approval, unauthorized }: {
-    id: string; name: string; approval: WorkspaceApprovalRequest; unauthorized: (error: ApiError) => void;
+  let { id, name, approval }: {
+    id: string; name: string; approval: WorkspaceApprovalRequest;
   } = $props();
+  const handleUnauthorized = getUnauthorizedHandler();
   // Each request of a task has its own park. Approving a stale request asks again under the current workspace,
   // with the same task ID and the next park.
   let request = $derived(approval.taskId + '#' + approval.park + (approval.stale ? ':stale' : ''));
@@ -37,8 +38,7 @@
     try {
       await api(`conversations/${id}/workspace-approvals/${taskId}`, 'POST', { allow, park });
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401) unauthorized(cause);
-      else if (key === request) error = (cause instanceof Error && cause.message) || 'Could not send the decision.';
+      if (!handleUnauthorized(cause) && key === request) error = (cause instanceof Error && cause.message) || 'Could not send the decision.';
     }
   }
 </script>
