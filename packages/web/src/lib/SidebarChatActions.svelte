@@ -15,8 +15,9 @@
   let panel: HTMLDivElement;
   let trigger: HTMLButtonElement;
   let titleInput = $state<HTMLInputElement>(null!);
-  let editing = $state(false);
-  let title = $state('');
+  let title = $state<string>();
+  let editing = $derived(title !== undefined);
+  let trimmedTitle = $derived(title?.trim());
   let open = $state(false);
 
   $effect(() => {
@@ -50,7 +51,6 @@
 
   async function rename() {
     title = row.title;
-    editing = true;
     await tick();
     titleInput.focus();
     titleInput.select();
@@ -81,16 +81,16 @@
 <div bind:this={panel} {id} popover="auto" class="actions" class:editing role="group" aria-label="Chat options"
   ontoggle={event => {
     open = event.newState === 'open';
-    if (open) editing = false;
+    if (open) title = undefined;
   }}>
   {#if open && editing}
-    <form onsubmit={event => { event.preventDefault(); if (!busy && title.trim()) void apply({title:title.trim()}); }}>
+    <form onsubmit={event => { event.preventDefault(); if (!busy && trimmedTitle) void apply({title:trimmedTitle}); }}>
       <label>Conversation title
         <input bind:this={titleInput} bind:value={title} required maxlength="160" readonly={busy} />
       </label>
       <div class="form-actions">
         <button type="button" onclick={dismiss} disabled={busy}>Cancel</button>
-        <button class="primary" disabled={busy || !title.trim()}>Save</button>
+        <button class="primary" disabled={busy || !trimmedTitle}>Save</button>
       </div>
     </form>
   {:else if open}

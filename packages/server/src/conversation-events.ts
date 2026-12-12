@@ -11,8 +11,7 @@ function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
   if (before === after) return;
   if (typeof before === 'string' && typeof after === 'string' && before.length >= 32) {
     // Try one suffix for a rolling output tail. Compare the entire overlap before reusing it.
-    const start = after.startsWith(before) ? 0
-      : before.indexOf(after.slice(0, 32), Math.max(0, before.length - after.length));
+    const start = before.indexOf(after.slice(0, 32), Math.max(0, before.length - after.length));
     if (start >= 0 && before.length - start >= 32 && after.startsWith(before.slice(start))) {
       edits.push(['slice', path, start, before.length, after.slice(before.length - start)]);
       return;
@@ -88,27 +87,25 @@ export function conversationEvents(
         let revision = 0;
         while (!update.done && !signal.aborted) {
           const reused = previousMessages === update.value.messages;
+          const snapshot = reused && (delta || compact) ? { ...update.value, messages: undefined } : update.value;
           let event = 'snapshot';
           let data: string | undefined;
-          if (delta) {
+          if (delta && previous) {
             // The watch yields the public projection, including approvals and artifact redaction.
             // Diff its JSON representation. A reused committed window is already serialized.
-            const snapshot: NonNullable<typeof previous> = JSON.parse(JSON.stringify(
-              reused ? { ...update.value, messages: undefined } : update.value));
-            if (previous && reused) snapshot.messages = previous.messages;
-            if (previous) {
-              const edits: Edit[] = [];
-              diff(previous, snapshot, edits);
-              if (edits.length) {
-                event = 'delta';
-                data = JSON.stringify({ version: 1, revision: ++revision, edits });
-              }
-            } else data = JSON.stringify({ version: 1, snapshot });
-            previous = snapshot;
+            const next: NonNullable<typeof previous> = JSON.parse(JSON.stringify(snapshot));
+            if (reused) next.messages = previous.messages;
+            const edits: Edit[] = [];
+            diff(previous, next, edits);
+            if (edits.length) {
+              event = 'delta';
+              data = JSON.stringify({ version: 1, revision: ++revision, edits });
+            }
+            previous = next;
           } else {
             if (compact && reused) event = 'update';
-            const snapshot = event === 'update' ? { ...update.value, messages: undefined } : update.value;
             data = JSON.stringify({ version: 1, snapshot });
+            if (delta) previous = JSON.parse(data).snapshot;
           }
           // JSON escapes CR and LF, so the frame fits on one SSE data line.
           if (data !== undefined) await stream.write('event: ' + event + '\ndata: ' + data + '\n\n');

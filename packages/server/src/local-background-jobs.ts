@@ -85,7 +85,7 @@ export function localBackgroundJobTools(root: string, binding: (ctx: Context) =>
           if (error.code === 'ENOENT') return [];
           throw error;
         });
-        const recent = entries.filter(name => jobId.test(name)).sort().reverse().slice(0, 20);
+        const recent = entries.filter(name => jobId.test(name)).sort().slice(-20).reverse();
         const jobs = await Promise.all(recent.map(name => readStatus(join(root, name))));
         return jsonToolResult({ jobs: jobs.flatMap(status => status ? [summary(status)] : []) });
       }

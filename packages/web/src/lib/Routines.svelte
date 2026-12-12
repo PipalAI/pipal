@@ -59,8 +59,10 @@
       }
       // Only an open list needs to observe runs settling or another tab's changes. The list of every chat has no
       // actions, so it refreshes slowly. A failed refresh tries again after a growing delay.
-      const running = groups?.some(group => group.routines.some(item => item.lastRun?.status === 'running'));
-      timer = setTimeout(refresh, failures ? Math.min(60_000, 1250 * 2 ** failures) : !chat.conversationId ? 30_000 : running ? 1500 : 5000);
+      const delay = failures ? Math.min(60_000, 1250 * 2 ** failures)
+        : !chat.conversationId ? 30_000
+        : groups?.[0]?.routines.some(item => item.lastRun?.status === 'running') ? 1500 : 5000;
+      timer = setTimeout(refresh, delay);
     }
     void refresh();
     return () => clearTimeout(timer);

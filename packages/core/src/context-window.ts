@@ -1,8 +1,8 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
-import type { Conversation, EntryRecord } from '@earendil-works/pi-durable';
+import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable';
 
-export async function measureContext(conv: Conversation, entries: readonly EntryRecord[]) {
+export async function measureContext(conv: Conversation, entries: readonly EntryRecord[], at: EntryId) {
   // In ordinary chat the latest completed response already measures the entire prefix.
   // Only the user messages that follow it need estimating, even in a very long chat.
   let trailing = 0;
@@ -15,18 +15,17 @@ export async function measureContext(conv: Conversation, entries: readonly Entry
       continue;
     }
     if (message.role === 'assistant' && (message.stopReason === 'stop' || message.stopReason === 'length')
-      && !message.content.some(block => block.type === 'toolCall') && calculateContextTokens(message.usage) > 0) {
-      return {
-        used: calculateContextTokens(message.usage) + trailing,
+      && !message.content.some(block => block.type === 'toolCall')) {
+      const measured = calculateContextTokens(message.usage);
+      if (measured > 0) return {
+        used: measured + trailing,
         reportedModel: i === entries.length - 1 ? `${message.provider}/${message.model}` : null
       };
     }
     break;
   }
 
-  const tail = entries.at(-1);
-  if (!tail) return { used: 0, reportedModel: null };
-  const active = await conv.context(BACKGROUND_CONTEXT, { at: tail.id });
+  const active = await conv.context(BACKGROUND_CONTEXT, { at });
   // Follow Durable's compaction estimator: only a response recorded after the
   // active head can measure this prefix. Include edits and reordered tool results.
   const after = active.head?.id ?? 0;

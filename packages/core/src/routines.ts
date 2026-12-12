@@ -77,6 +77,12 @@ function find(state: RoutineState, id: string) {
 function revise(item: StoredRoutine) {
   item.revision = (item.revision ?? 1) + 1;
 }
+function pause(item: StoredRoutine) {
+  if (item.state !== 'active') return;
+  item.state = 'paused';
+  item.nextRunAt = null;
+  revise(item);
+}
 function validate(input: RoutineInput): RoutineInput {
   if (!input.name.trim() || input.name.length > 160) throw new RuntimeError(400, 'Use a routine name of 1 to 160 characters.');
   if (!input.prompt.trim() || input.prompt.length > messageLimit) throw new RuntimeError(400, `Supply a prompt of 1 to ${messageLimit} characters.`);
@@ -339,8 +345,8 @@ export function createRoutines(options: {
   function pauseChange(id: string, paused: boolean): Change {
     return (state, archived) => {
       const item = find(state, id);
-      if (paused && item.state === 'active') { item.state = 'paused'; item.nextRunAt = null; revise(item); }
-      if (!paused && item.state === 'paused') {
+      if (paused) pause(item);
+      else if (item.state === 'paused') {
         checkActive(archived);
         // A saved one-off names a valid time, so only its passing can stop it from resuming.
         try { item.nextRunAt = nextOccurrence(item.schedule, Date.now()); }
@@ -404,9 +410,7 @@ export function createRoutines(options: {
     /** Pause the routines of an archived chat. Only for a chat with routines (`hasRoutines()`): this creates the document. */
     async archive(tx: Tx, id: ConversationId) {
       const state = await tx.doc(Routines, id);
-      for (const item of state.items) {
-        if (item.state === 'active') { item.state = 'paused'; item.nextRunAt = null; revise(item); }
-      }
+      for (const item of state.items) pause(item);
       await rearm(tx, id, state);
     },
     /**

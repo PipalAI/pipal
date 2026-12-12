@@ -39,7 +39,7 @@ async function request() {
     if (size > 2 * limit) throw new Error('The project file request is too large.');
     chunks.push(chunk);
   }
-  const { path, content } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const { path, content } = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
   if (typeof path !== 'string' || !['string', 'undefined'].includes(typeof content)) throw new Error('Invalid project file request.');
   return { path, content };
 }

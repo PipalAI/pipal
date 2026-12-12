@@ -72,7 +72,7 @@
     [catalog, , provider] = result;
     if (metadataRequest === agentRequest) agent = result[1];
     if (!selected) {
-      const nextModel = wasDefault || !catalog.some(m => m.id === model) ? (agent?.model ?? '') : model;
+      const nextModel = wasDefault || !activeModel ? (agent?.model ?? '') : model;
       const level = compatibleLevel(nextModel, thinkingLevel);
       if (nextModel !== model || level !== thinkingLevel) {
         draftSettings = { ...draftSettings, model: nextModel, thinkingLevel: level };
@@ -117,8 +117,8 @@
   let visibility = $state<DocumentVisibilityState>();
   const waiting = new SvelteSet<string>();
   let sidebarWidth = $state(260);
-  let renaming = $state(false);
-  let title = $state('');
+  let title = $state<string>();
+  let renaming = $derived(title !== undefined);
   const drafts = new Drafts();
   let draft: Draft = $derived(drafts.get(selected) ?? { text: '', attachments: [] });
   let loadingFiles = $state(false);
@@ -224,9 +224,12 @@
     const names = child.approvals?.map(item => item.name).join(', ');
     return names ? [`${child.title} needs approval for ${names}.`] : [];
   };
-  let approvalNotice = $derived((current?.liveTools ?? []).flatMap(({ name, approval }) =>
+  // Text-only deltas retain both arrays, so they need no new approval announcement.
+  let liveTools = $derived(current?.liveTools);
+  let delegations = $derived(current?.delegations);
+  let approvalNotice = $derived((liveTools ?? []).flatMap(({ name, approval }) =>
     approval ? [`Approval needed for ${name}.`] : [])
-    .concat((current?.delegations ?? []).flatMap(delegationNotice)).join(' '));
+    .concat((delegations ?? []).flatMap(delegationNotice)).join(' '));
   let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
     current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
@@ -338,7 +341,7 @@
     chat = new Transcript();
     selected = '';
     error = '';
-    renaming = false;
+    title = undefined;
     drawer = false;
     showLogin = false;
     panel = null;
@@ -360,7 +363,8 @@
   }
   const handleUnauthorized = setUnauthorizedHandler(e => {
     if (!isUnauthorized(e)) return false;
-    lock();
+    // A rejected token leaves the current sign-in form and its options in place.
+    if (stage !== 'locked') lock();
     error = e.message;
     return true;
   });
@@ -469,13 +473,12 @@
   async function startRename() {
     if (!current || busy) return;
     title = current.title;
-    renaming = true;
     await tick();
     titleInput.focus();
     titleInput.select();
   }
   async function cancelRename() {
-    renaming = false;
+    title = undefined;
     await tick();
     heading?.focus();
   }
@@ -773,7 +776,7 @@
           archived = result.archived;
           writeLocation(id, archived, true);
         }
-        if (editingHeader) renaming = false;
+        if (editingHeader) title = undefined;
       } else if (chatQuery) {
         searchRevision++;
       }
@@ -1005,7 +1008,7 @@
         {#if renaming}
           <form class="rename" onsubmit={(e) => { e.preventDefault(); void change({title}); }}>
             <input aria-label="Conversation title" maxlength="160" required bind:this={titleInput} bind:value={title} readonly={busy}/>
-            <button disabled={busy || !title.trim()}>Save</button><button type="button" disabled={busy} onclick={cancelRename}>Cancel</button>
+            <button disabled={busy || !title?.trim()}>Save</button><button type="button" disabled={busy} onclick={cancelRename}>Cancel</button>
           </form>
         {:else if selected}
           <h1 tabindex="-1" bind:this={heading} title={currentTitle === undefined ? undefined : currentTitle + ' · Double-click to rename'}

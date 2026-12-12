@@ -201,8 +201,9 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   await runtime.close();
   runtime = await open({ dataDir: roots[0], agent: { instructions: 'New instructions.' }, extensions: [capability('new_tool')], mockResponse });
   await runtime.submit(parent.id, 'follow', 'follow', undefined, [], 'Europe/London');
-  await finished(runtime, parent.id);
+  const result = await finished(runtime, parent.id);
   expect(child).toBe(original);
+  expect(result.messages.findLast(m => m.name === 'wait_delegate')?.text).toContain('second child turn');
   expect(offered).toEqual([['old_tool'], ['new_tool']]);
   expect(childPrompts[0]).toContain('browser timezone is Asia/Kolkata');
   expect(childPrompts[1]).toContain('browser timezone is Europe/London');

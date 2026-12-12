@@ -114,8 +114,12 @@ test('loads sign-in options once and retries a failed lookup', async ({page,harn
   await page.goto(harness.url);
   await expect(page.getByLabel('Access token')).toBeVisible();
   expect(lookups).toBe(1);
+  await signIn(page, 'wrong-token');
+  await expect(page.getByRole('alert')).toHaveText('Invalid access token.');
+  expect(lookups).toBe(1);
   await signIn(page, harness.token);
   await expect(page.getByLabel('Message', {exact:true})).toBeVisible();
+  expect(lookups).toBe(2);
   await page.route('**/api/v1/access', route => route.abort(), {times:1});
   await page.getByLabel('Message', {exact:true}).fill('/settings');
   await page.getByLabel('Message', {exact:true}).press('Enter');

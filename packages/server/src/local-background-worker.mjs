@@ -1,5 +1,6 @@
 // This detached supervisor inherits the working directory verified by the development runner.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -40,15 +41,12 @@ async function supervise() {
     killed = true;
     try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
   }
-  const completion = new Promise(resolve => {
-    child.once('error', error => resolve({ error }));
-    child.once('exit', () => {
-      killGroup();
-      // A process that deliberately leaves the group might still hold an output pipe open.
-      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 500).unref();
-    });
-    child.once('close', (exitCode, signal) => resolve({ exitCode, signal }));
+  child.once('exit', () => {
+    killGroup();
+    // A process that deliberately leaves the group might still hold an output pipe open.
+    setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 500).unref();
   });
+  const completion = once(child, 'close');
 
   let reason, failure;
   function stop(state) {
@@ -71,9 +69,9 @@ async function supervise() {
   const heartbeat = setInterval(update, 1000);
   try {
     update();
-    const { error, ...outcome } = await completion;
-    if (error || failure) throw error ?? failure;
-    record(reason ?? 'exited', outcome);
+    const [exitCode, signal] = await completion;
+    if (failure) throw failure;
+    record(reason ?? 'exited', { exitCode, signal });
   } finally {
     clearTimeout(timeout);
     clearInterval(heartbeat);

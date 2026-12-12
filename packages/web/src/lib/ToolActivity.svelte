@@ -16,7 +16,7 @@
     line.split('\r').reduce((shown, next) => next + shown.slice(next.length))).join('\n') : body);
   let preview = $derived(!open && status !== 'call' && text ? toolOutcome(name, text, status === 'failed') : '');
   let shown = $state(untrack(() => text));
-  let box = $state<HTMLPreElement>();
+  let box: HTMLPreElement;
   let follow = $state(true);
   const trackScroll = createScrollFollower(20);
 

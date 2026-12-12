@@ -450,7 +450,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const tail = view.entries.at(-1);
     let measured = tail && measurements.get(tail);
     if (tail && !measured) {
-      measured = await measureContext(conv, view.entries);
+      measured = await measureContext(conv, view.entries, tail.id);
       measurements.set(tail, measured);
     }
     const ref = (view.docs['pi.agent'] as AgentState).model;

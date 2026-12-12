@@ -48,7 +48,8 @@ export async function createLocalTools(directory: string, jobsDirectory: string,
 async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
   const [runner, fileWorker] = await Promise.all(['development-runner.mjs', 'project-files.mjs'].map(name =>
     readFile(new URL(name, import.meta.url), 'utf8')));
-  const ssh = ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
+  const runnerArgs = local ? ['--input-type=module', '-e', runner] : [
+    '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
     '-oForwardX11=no', '-oConnectTimeout=8', '-oServerAliveInterval=10', '-oServerAliveCountMax=3',
     ...(config.ssh_config ? ['-F', config.ssh_config] : []), '-l', config.user, '--', config.host,
     "exec node --input-type=module -e '" + runner.replaceAll("'", "'\\''") + "'"];
@@ -59,8 +60,8 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?.throwIfAborted();
     // The service runs in production mode. Project commands choose their own build mode.
     const child = local
-      ? spawn(process.execPath, ['--input-type=module', '-e', runner], { env: { ...process.env, NODE_ENV: undefined } })
-      : spawn('ssh', ssh, { windowsHide: true });
+      ? spawn(process.execPath, runnerArgs, { env: { ...process.env, NODE_ENV: undefined } })
+      : spawn('ssh', runnerArgs, { windowsHide: true });
     let stdout = '', stderr = '', overflow = false;
     child.stdout.setEncoding('utf8').on('data', (part: string) => {
       if (signal?.aborted) return;
