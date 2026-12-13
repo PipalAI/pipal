@@ -403,3 +403,33 @@ it.skipIf(!localSupported || !sshConfig)('pins chats and workers to identically 
     await execute('ssh', [...ssh, `rm -f -- ${directory}/Same/marker && rmdir -- ${directory}/Same; rmdir -- ${directory}`]);
   }
 }, 120_000);
+
+localTest('switches an existing chat through the API and confines file tools to the selected project', async () => {
+  await open();
+  const { id } = await runtime.create({ location: 'none' });
+  const path = '/conversations/' + id;
+  const change = (data: unknown) => request('PATCH', path, data);
+  expect((await change({ location: 'local' })).status).toBe(409);
+  expect((await save(['local'], 'local')).status).toBe(200);
+  expect((await change({ location: 'local', workspaceRevision: -1 })).status).toBe(400);
+  const first = await change({ location: 'local', project: 'First', workspaceRevision: 0 });
+  expect(first.status).toBe(200);
+  expect(await first.json()).toMatchObject({ location: 'local', project: 'First', workspaceRevision: 1 });
+  await start(id, 'write', { path: 'example.txt', content: 'original' });
+  const pending = await approval(id);
+  expect((await change({ location: 'none' })).status).toBe(409);
+  await runtime.approveWorkspace(id, pending.taskId, true, pending.park);
+  await settled(id);
+  expect((await change({ location: 'none', workspaceRevision: 1 })).status).toBe(200);
+  expect((await request('POST', path + '/messages', { text: 'list tools', requestId: randomUUID(), workspaceRevision: 1 })).status).toBe(409);
+  await runtime.submit(id, 'list tools', randomUUID());
+  expect(JSON.parse((await settled(id)).messages.at(-1)!.text)).not.toContain('read');
+  expect((await change({ location: 'local', project: 'Second', workspaceRevision: 2 })).status).toBe(200);
+  expect(existsSync(join(dataDir, 'projects', 'Second', 'example.txt'))).toBe(false);
+  await start(id, 'read', { path: 'example.txt' });
+  expect((await settled(id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({ name: 'read', failed: true });
+  expect((await change({ location: 'none' })).status).toBe(200);
+  expect((await change({ location: 'local', project: 'First' })).status).toBe(200);
+  expect(await run(id, 'read', { path: 'example.txt' })).toBe('original');
+  expect(runtime.workspaceSettings?.defaultLocation).toBe('local');
+}, 30_000);

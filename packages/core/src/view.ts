@@ -14,7 +14,8 @@ import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
 
 export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
-export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number }>('pipal.routine-message');
+export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number; workspaceName?: string }>('pipal.routine-message');
+export const WorkspaceChange = defineEntry<{ text: string }>('pipal.workspace-change');
 export const ResumeMessage = defineEntry('pipal.resume');
 export const resumeLabel = 'Resume response';
 
@@ -59,7 +60,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
     return { id, timestamp: message.timestamp, role: 'user', ...entry.data };
   }
   const base = { id, text: contentText(message.content), timestamp: message.timestamp };
-  if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name };
+  if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name, ...(entry.data.workspaceName && { workspaceName: entry.data.workspaceName }) };
   if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: resumeLabel };
   if (message.role === 'toolResult') {
     return { ...base, role: 'tool', callId: message.toolCallId, name: message.toolName, failed: message.isError,
@@ -86,6 +87,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
 export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
   const result: ChatMessage[] = [];
   for (const entry of entries) {
+    if (WorkspaceChange.is(entry)) result.push({ id: entry.id + '.0', role: 'system', workspaceChange: true, text: entry.data.text });
     const artifact = artifactMetadata(entry);
     if (artifact) result.push({ id: `${entry.id}.0`, role: 'tool', text: '', artifact });
     entry.model?.forEach((message, index) => {
@@ -95,9 +97,21 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
   return result;
 }
 
+export type WorkspacePin = {
+  project?: string; projectScope?: string; location?: WorkspaceChoice; workspaceRevision?: number;
+};
+
+// Only the binding crosses a workspace change. Approval grants belong to the interactive chat.
+export function workspacePin(meta: WorkspacePin): WorkspacePin {
+  return { location: meta.location ?? 'none', ...(meta.project && { project: meta.project }),
+    ...(meta.projectScope && { projectScope: meta.projectScope }), ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }) };
+}
+
 /** `timeLimit` marks a deadline abort until the conversation's next run. */
-export type Metadata = {
-  project?: string; projectScope?: string; location?: WorkspaceChoice;
+export type Metadata = WorkspacePin & {
+  /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
+  routineWorkspace?: WorkspacePin;
+  switchedSinceRun?: true;
   /** Last browser timezone supplied with an accepted message; absent for older clients. */
   timezone?: string;
   delegations?: Worker[];
@@ -132,13 +146,13 @@ export function summary(id: ConversationId, meta: Metadata, agent: AgentState, w
   return {
     id: String(id), title: meta.title, ...(meta.project && { project: meta.project }), archived: meta.archived,
     thinkingLevel: agent.thinkingLevel ?? null,
-    ...workspace,
+    ...workspace, ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }),
     model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
   };
 }
 
 export function resumableTask(meta: Metadata, live: LiveState) {
-  if (live.run) return;
+  if (live.run || meta.switchedSinceRun) return;
   if (!live.runFailure) return meta.closeoutRun;
   if (live.runFailure.reason === 'aborted' || live.runFailure.reason === 'turn_limit') return live.runFailure.taskId;
 }

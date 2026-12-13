@@ -56,8 +56,10 @@ const conversationFields = {
   model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
 const conversation = compileRequest(obj({ ...conversationFields, requestId: opt(uuid) }));
-const patch = compileRequest({ ...obj({ ...conversationFields, archived: opt(bool()) }), minProperties: 1 });
+const workspaceRevision = opt(int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
+  workspaceRevision,
   text: str(),
   textFiles: opt(arr(obj({ name: str({ minLength: 1 }), text: str() }))),
   attachmentIds: opt(arr(uuid, { maxItems: attachmentCount, uniqueItems: true })),
@@ -200,9 +202,9 @@ export function createApp(options: {
     return c.text(artifact.html);
   });
   chat.post('/messages', async c => {
-    const { text, requestId, attachmentIds, textFiles, timezone } = await body(c, message);
+    const { text, requestId, attachmentIds, textFiles, timezone, workspaceRevision } = await body(c, message);
     const files = attachmentIds?.length ? { ids: attachmentIds, prepare: (vision: boolean) => uploads.prepare(attachmentIds, vision) } : undefined;
-    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim()), 202);
+    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim(), workspaceRevision), 202);
   });
   chat.post('/workspace-approvals/:task', async c => {
     const { allow, park } = await body(c, workspaceDecision);

@@ -40,7 +40,7 @@
   let access = $derived(projectAccess(agent, location));
   let canName = $derived(!projectLocked && !!access?.canCreateProjects);
   let hasWorkspace = $derived(!!location && location !== 'none');
-  let destination = $derived(location && [workspaceLabel(location), project].filter(Boolean).join(' · '));
+  let destination = $derived(location && workspaceLabel(location, project));
   let projectNames = $derived.by(() => {
     if (projectLocked) return project ? [project] : [];
     const projects = access?.projects ?? [];
@@ -93,8 +93,8 @@
 
 <button bind:this={trigger} class="runtime-chip" type="button" {disabled} popovertarget={panelId}
   aria-haspopup="dialog" aria-label={runtimeLabel} title={runtimeLabel}>
-  <span class="model" class:secondary={hasWorkspace}>{modelName}</span>
-  {#if destination || project}
+  <span class="model">{modelName}</span>
+  {#if !agent?.locations && (destination || project)}
     <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
     <span class="detail" class:destination={!!destination} title={destination || project}>{destination || project}</span>
   {/if}

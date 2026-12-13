@@ -48,7 +48,7 @@ Default for new chats    [ This machine ▾ ]
 
 ### Starting a chat
 
-The composer shows the destination and project together, for example **This machine · pipal-scratch**. With multiple locations enabled, Runtime lets the owner pick another for this new chat before the first send. The browser remembers the last project separately for each location and suggests `pipal-scratch` on first use.
+The composer shows the destination and project together, for example **This machine · pipal-scratch**. Click the workspace name to select an enabled location or **No workspace**. The browser remembers the last project separately for each location and suggests `pipal-scratch` on first use.
 
 The first message pins the chat to the location and project shown in the composer. If that location was disabled in another browser, the composer asks the owner to pick an enabled one. Follow-up prompts and workers use the pinned location. **Settings → Workspace** sets the default approval mode for new chats. **Runtime → Workspace approvals** lets you choose the mode for each chat.
 
@@ -56,8 +56,9 @@ The first message pins the chat to the location and project shown in the compose
 
 | Owner action | Behavior |
 | --- | --- |
+| Select **Switch workspace** in an idle chat | Keep the transcript and model. Start with manual approvals. Files, existing schedules and detached services remain in the original location. |
 | Change the default from local to SSH | New chats open on SSH. An existing local Discourse chat and its worker keep using local while it is enabled. Identically named projects on the two machines have separate files. |
 | Disable a location | Block new tool calls there, cancel pending approvals and request cancellation of active calls. Chat history stays readable. The UI explains which location a chat needs. Detached Docker services keep running until explicitly stopped. |
-| Lose the SSH connection | Mark that location unavailable and keep the chat bound to it. Let the owner retry on the same destination when it returns. Running work locally requires an explicit choice in a new chat. |
+| Lose the SSH connection | Mark that location unavailable and keep the chat bound to it. Let the owner retry on the same destination when it returns. To continue locally, select **This machine** and confirm the switch. |
 
 With one location checked, new chats use it automatically. Unchecking every location turns workspace tools off. Re-enabling a location lets a chat use its original project again once its identity is verified. Interrupted commands require a fresh request.

@@ -141,6 +141,10 @@ export function createWorkers(options: {
       if (slots.owners.length >= options.maxWorkers) throw new Error('All delegated task slots are busy. Wait for a task to finish.');
       let w: Worker;
       if (existing) {
+        const child = await tx.doc(Chat, existing.child);
+        if (child.workspaceRevision !== (parent.routineWorkspace ?? parent).workspaceRevision) {
+          throw new Error('This task belongs to an earlier workspace. Start a new delegated task.');
+        }
         const next = 'next-' + key(existing);
         if (await tx.signal(existing.owner, Changed, next, {}) !== 'delivered') throw new Error('This delegated task can no longer accept a follow-up.');
         existing.generation = api.taskId; existing.prompt = prompt; existing.status = 'running';

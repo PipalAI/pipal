@@ -17,6 +17,7 @@
   import { installedModules, loadUiExtensions, UiRegistry } from './lib/load-ui-extensions';
   import { readDisabledExtensions } from './lib/extension-preferences';
   import { isUiCommandAvailable, type UiContext } from './lib/ui-extensions';
+  import WorkspacePicker from './lib/WorkspacePicker.svelte';
   import WorkspaceApproval from './lib/WorkspaceApproval.svelte';
   import WebArtifact from './lib/WebArtifact.svelte';
   import { locationOptions, workspaceLabel, workspaceSettingsKey, preferredProject, rememberProject, projectAccess } from './lib/workspace-choice';
@@ -372,9 +373,10 @@
     if (!handleUnauthorized(e)) error = e instanceof Error ? e.message : 'Could not reach Pipal.';
   }
   function remember(s: ConversationSummary) {
-    const {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable} = s;
-    const summary = {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable};
+    const {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable,workspaceRevision} = s;
+    const summary = {id,title,archived,model,thinkingLevel,createdAt,yolo,project,location,workspaceUnavailable,workspaceRevision};
     const row = rowsById.get(id);
+    if (row && (row.workspaceRevision ?? 0) > (workspaceRevision ?? 0)) return;
     if (row) Object.assign(row, summary);
     else rows = [summary, ...rows].sort((a,b) => b.createdAt - a.createdAt);
   }
@@ -428,6 +430,7 @@
   }
   function workspaceKeys(event: KeyboardEvent) {
     if (stage !== 'ready' || showLogin || (panel && panel !== 'switcher') || event.isComposing || event.keyCode === 229) return;
+    if (!panel && event.target instanceof Element && event.target.closest('dialog')) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       if (!event.repeat) {
@@ -562,12 +565,18 @@
     if (refresh && managedWorkspaces) void refreshAgent(epoch, true);
     try { sessionStorage.removeItem('pipal.current:v2'); } catch { /* Storage is optional. */ }
   }
-  function changeLocation(location: WorkspaceChoice) {
+  function chooseWorkspace(location: WorkspaceChoice, name?: string) {
+    if (selected) {
+      void saveConversation(selected, { location, project: name, workspaceRevision: selectedRow?.workspaceRevision ?? 0 });
+    } else if (location !== workspaceChoice) changeLocation(location, name);
+    else if (name !== undefined) void change({ project: name });
+  }
+  function changeLocation(location: WorkspaceChoice, name?: string) {
     if (location === workspaceChoice) return;
     if (workspaceChoice && activeProjects?.canCreateProjects && project && developmentProjectName.test(project)) {
       rememberProject(project, workspaceChoice);
     }
-    draftSettings = { ...draftSettings, location, project: preferredProject(agent, location),
+    draftSettings = { ...draftSettings, location, project: name ?? preferredProject(agent, location),
       yolo: draftSettings.yolo === false ? false : undefined };
     updateDraft(draft);
     error = '';
@@ -683,6 +692,7 @@
     busy = true; error = '';
     const trigger = document.activeElement;
     let id = selected;
+    const workspaceRevision = managedWorkspaces ? selectedRow?.workspaceRevision ?? 0 : undefined;
     const stamp = epoch;
     try {
       if (!id) {
@@ -695,6 +705,12 @@
         pending = { ...pending, creation };
         drafts.set('', pending);
         let result = await api<ConversationSnapshot>('conversations','POST',creation);
+        if (result.workspaceRevision) {
+          if (drafts.get('') !== pending) return;
+          remember(result);
+          drafts.set('', { ...pending, creation: undefined });
+          throw new Error('The original chat changed workspaces. Review it in the sidebar or send again to start a new chat.');
+        }
         const opened = result.project;
         // Managed locations refresh their project list on opening a draft. Older hosts expose one shared list.
         if (opened && !result.location && agent?.canCreateProjects && agent.projects && !agent.projects.includes(opened)) {
@@ -708,7 +724,7 @@
         if (changed || (result.yolo && !settings.yolo)) {
           const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
             : { yolo: false };
-          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
+          result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', { ...patch, workspaceRevision });
           if (drafts.get('') !== pending) return;
         }
         pending = { text: pending.text, attachments: pending.attachments };
@@ -735,7 +751,7 @@
         : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone() };
       pending = { ...pending, attempt };
       drafts.set(id, pending);
-      await api('conversations/'+id+'/messages','POST',{ ...message, requestId: attempt.requestId, timezone: attempt.timezone });
+      await api('conversations/'+id+'/messages','POST',{ ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone });
       if (drafts.get(id) === pending) drafts.delete(id);
       await tick();
       if (selected === id && transcript) scrollToLatest();
@@ -762,6 +778,7 @@
       if (patch.project !== undefined || patch.yolo !== undefined || drafts.has('')) updateDraft(draft);
       return;
     }
+    if (patch.yolo !== undefined && managedWorkspaces) patch.workspaceRevision = selectedRow?.workspaceRevision ?? 0;
     await saveConversation(selected, patch);
   }
   async function saveConversation(id: string, patch: ConversationPatch) {
@@ -770,7 +787,8 @@
     busy = true; error = '';
     try {
       const result = await api<ConversationSnapshot>('conversations/'+id,'PATCH',patch);
-      if (id !== selected || current === before) remember(result);
+      if (id !== selected || current === before || patch.location !== undefined) remember(result);
+      if (patch.location !== undefined && result.project) rememberProject(result.project, result.location);
       if (id === selected) {
         if (patch.archived !== undefined) {
           archived = result.archived;
@@ -1055,7 +1073,7 @@
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
         {#if unavailableReason && workspaceChoice}
           <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
-            {#if selected}This chat needs its original workspace.{:else if locations.length}Choose an available location in Runtime.{/if}
+            {#if selected}Restore access in Settings or switch workspaces below.{:else if locations.length}Choose an available location in Runtime.{/if}
             <button type="button" onclick={() => panel = 'workspace-settings'}>{selected ? 'Open' : 'Review'} workspace settings</button>
           </p>
         {/if}
@@ -1073,6 +1091,13 @@
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
               location={workspaceChoice === 'none' && !managedWorkspaces ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
+            {#if agent?.locations && workspaceChoice}
+              {#key [selected, workspaceChoice, selectedRow?.workspaceRevision].join('-')}
+                <WorkspacePicker {agent} location={workspaceChoice} {project} existing={!!selected}
+                  disabled={controlsDisabled || chatArchived} tasksRunning={!!delegations?.some(task => task.status === 'running' || task.status === 'waiting')}
+                  apply={chooseWorkspace} manage={() => panel = 'workspace-settings'} refresh={() => void refreshAgent(epoch)}/>
+              {/key}
+            {/if}
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">
               {#if current?.contextWindow}

@@ -182,6 +182,7 @@
                   {#if item.state !== 'active'}<span class="state">{item.state === 'paused' ? 'Paused' : 'Finished'}</span>{/if}
                 </div>
                 <p class="schedule">{describeSchedule(item.schedule)}</p>
+                {#if item.workspaceName}<p class="status">Workspace · {item.workspaceName}</p>{/if}
                 {#if item.condition}
                   <p class="status">Watching {item.condition.name} · {item.condition.scope === 'user' ? 'User service' : 'System service'}</p>
                   {#if item.lastCheck}

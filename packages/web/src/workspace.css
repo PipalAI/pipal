@@ -183,6 +183,11 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .composer textarea::placeholder { color:var(--muted); opacity:.9; }
 .controls,.extension-actions,.send-controls { display:flex; align-items:center; gap:6px; }
 .extension-actions { flex-wrap:wrap; }
+@container (max-width:32rem) {
+  .controls:has(.workspace-chip) { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; }
+  .controls .workspace-chip { grid-row:1; grid-column:1 / -1; justify-self:start; max-width:100%; }
+  .controls:has(.workspace-chip) .send-controls { grid-column:4; }
+}
 .extension-actions:empty { display:none; }
 .send-controls { margin-inline-start:auto; flex:none; }
 .send { height:var(--composer-control); width:var(--composer-control); flex:none; padding:0; display:inline-flex; align-items:center; justify-content:center; gap:5px; }

@@ -291,13 +291,13 @@ it('accepts an optional browser timezone, forwards it normalized, and rejects in
     expect((await request('POST', path, { requestId: 'bad-zone', text: 'Schedule a report.', timezone })).status).toBe(400);
   }
   expect((await runtime.get(id)).messages).toEqual([]);
-  const payload = { requestId: 'browser-zone', text: 'Every morning at 9 AM.', timezone: ' Asia/Kolkata ' };
+  const payload = { requestId: 'browser-zone', text: 'Every morning at 9 AM.', timezone: ' Asia/Kolkata ', workspaceRevision: 0 };
   const response = await request('POST', path, payload);
   expect(response.status).toBe(202);
-  expect(submit).toHaveBeenLastCalledWith(id, payload.text, payload.requestId, undefined, undefined, 'Asia/Kolkata');
+  expect(submit).toHaveBeenLastCalledWith(id, payload.text, payload.requestId, undefined, undefined, 'Asia/Kolkata', 0);
   await vi.waitFor(async () => expect((await runtime.get(id)).status).toBe('idle'));
   expect((await request('POST', path, { requestId: 'legacy-client', text: 'Hello.' })).status).toBe(202);
-  expect(submit).toHaveBeenLastCalledWith(id, 'Hello.', 'legacy-client', undefined, undefined, undefined);
+  expect(submit).toHaveBeenLastCalledWith(id, 'Hello.', 'legacy-client', undefined, undefined, undefined, undefined);
 });
 
 it('cancels explicitly and exposes the resulting run status', async () => {

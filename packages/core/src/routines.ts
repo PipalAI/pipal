@@ -6,18 +6,19 @@ import {
 } from '@earendil-works/pi-durable';
 import { bool, int, lit, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import {
-  messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, timeLimitError,
+  workspaceName, messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, timeLimitError,
   type Routine, type RoutineCheck, type RoutineCondition, type RoutineGroup, type RoutineInput, type RoutineRun
 } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, topLevelConversations } from './view.ts';
+import { Chat, topLevelConversations, workspacePin, type WorkspacePin } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
 // A routine stored before revisions has none, and reads as revision 1. `timeLimit` records that the run deadline ended the run.
 type StoredRoutine = Omit<Routine, 'lastRun' | 'revision'> & {
+  workspace?: WorkspacePin;
   revision?: number;
   serviceState?: Exclude<RoutineCheck['status'], 'unavailable'>;
   lastRun: { scheduledAt: number; submissionId?: SubmissionId; error?: string; timeLimit?: true } | null;
@@ -54,7 +55,7 @@ const definitionFields = {
   }, { description: 'With a cron schedule, check this local service on each occurrence. The first stable observation is the baseline. Run the prompt when the service becomes active or inactive.' }))
 };
 const handle = str({ format: 'uuid', description: 'Routine ID returned by list_routines or create_routine in this chat.' });
-type Change = (state: RoutineState, archived: boolean) => StoredRoutine | undefined;
+type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
 function earliest(state: RoutineState) {
@@ -121,8 +122,9 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise
       ...(failure && { failureReason: failure })
     };
   }
-  const { serviceState: _baseline, ...definition } = item;
+  const { serviceState: _baseline, workspace, ...definition } = item;
   return { ...definition, revision: item.revision ?? 1, schedule: { ...item.schedule }, lastRun,
+    ...(workspace?.location && { workspaceName: workspaceName(workspace.location, workspace.project) }),
     ...(item.condition && { condition: { ...item.condition } }), ...(item.lastCheck && { lastCheck: { ...item.lastCheck } }) };
 }
 
@@ -149,7 +151,12 @@ export async function listWorkspaceRoutines(harness: Harness) {
   return groups;
 }
 
-type Admit = (tx: Tx, item: Pick<Routine, 'id' | 'name' | 'prompt'>, scheduledAt: number) => Promise<SubmissionId>;
+// Older routines follow their chat until the first switch. Freeze them in the same transaction.
+export async function pinRoutines(tx: Tx, id: ConversationId, pin: WorkspacePin) {
+  for (const item of (await tx.doc(Routines, id)).items) item.workspace ??= { ...pin };
+}
+
+type Admit = (tx: Tx, item: Pick<StoredRoutine, 'id' | 'name' | 'prompt' | 'workspace'>, scheduledAt: number) => Promise<SubmissionId>;
 export function createRoutines(options: {
   enabled?: boolean;
   notifier?: RoutineNotifier;
@@ -215,7 +222,7 @@ export function createRoutines(options: {
                 }
                 if (shouldRun) {
                   try {
-                    submissionId = await admit(tx, { id: item.id, name: item.name, prompt }, scheduledAt);
+                    submissionId = await admit(tx, { id: item.id, name: item.name, prompt, workspace: item.workspace }, scheduledAt);
                     lastRun = { scheduledAt, submissionId };
                   } catch (error) {
                     // Keep an observed change while waiting for admission, without advancing its baseline.
@@ -286,9 +293,10 @@ export function createRoutines(options: {
       state.alarm = { id, at };
     }
   }
-  async function changeIn(tx: Tx, id: ConversationId, apply: Change) {
+  async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false) {
     const state = await tx.doc(Routines, id);
-    const item = apply(state, (await tx.doc(Chat, id)).archived);
+    const chat = await tx.doc(Chat, id);
+    const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat);
     const result = item && await present(tx, id, item);
     await rearm(tx, id, state);
     return result;
@@ -303,7 +311,7 @@ export function createRoutines(options: {
   function createChange(input: RoutineInput, id: string = randomUUID()): Change {
     const definition = validate(input);
     const key = id.toLowerCase();
-    return (state, archived) => {
+    return (state, archived, workspace) => {
       const existing = state.items.find(item => item.id === key);
       if (existing) {
         if (existing.name === definition.name && existing.prompt === definition.prompt && sameSchedule(existing.schedule, definition.schedule)
@@ -314,6 +322,7 @@ export function createRoutines(options: {
       checkActive(archived);
       if (state.items.length >= routineLimit) throw new RuntimeError(409, `A chat can have ${routineLimit} routines. Delete one to add another.`);
       const item: StoredRoutine = {
+        ...(workspace.location && { workspace: workspacePin(workspace) }),
         ...definition, id: key, revision: 1, state: 'active', nextRunAt: nextOccurrence(definition.schedule, Date.now()), lastRun: null
       };
       state.items.push(item);
@@ -375,14 +384,14 @@ export function createRoutines(options: {
       await authorize(tx, api.conversationId);
       const receipt = await tx.doc(ToolResult, api.taskId);
       if (receipt.text !== undefined) return output(receipt.text);
-      const result = await changeIn(tx, api.conversationId, apply);
+      const result = await changeIn(tx, api.conversationId, apply, true);
       receipt.text = JSON.stringify(result ?? { ok: true, id: removed });
       return output(receipt.text);
     }, ctx);
   }
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
-      description: 'Schedule a prompt to run in this chat, even with the browser closed. A recurring routine can check a named local service and run the prompt on a change of state. It runs with this chat’s current model, tools, and approval settings. Returns the saved routine and its next run or check time in Unix milliseconds. Only report success after this tool succeeds.',
+      description: 'Schedule a prompt to run in this chat, even with the browser closed. A recurring routine can check a named local service and run the prompt on a change of state. It uses the current model and keeps the workspace selected at creation. Switching workspaces resets automatic approvals. Returns the saved routine and its next run or check time in Unix milliseconds. Only report success after this tool succeeds.',
       parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
       description: 'List this chat’s routines, including IDs, revisions, schedules, states, nextRunAt in Unix milliseconds, and last run results. Read before changing an existing routine.',

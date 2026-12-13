@@ -8,7 +8,9 @@ On this machine the project is an ordinary directory under `<storage.data_dir>/p
 
 ## What belongs to a chat
 
-A new chat suggests `pipal-scratch` on first use and remembers the last selected project for each location in that browser. Before sending, the user can type a name or select an existing project. The first send creates the directory if needed and pins the chat to its identity. A delegated developer inherits that binding. A replacement directory or account requires a new chat. Existing approvals apply only to the workspace identity and chat in which they were granted. Changing the default affects future chats. Disabling a location revokes workspace calls there and cancels pending approvals. Re-enabling it restores access for chats whose directory identity still matches. Selecting a project and granting automatic approval are separate decisions.
+A new chat suggests `pipal-scratch` on first use and remembers the last selected project for each location in that browser. Before sending, the user can type a name or select an existing project. The first send creates the directory if needed and pins the chat to its identity. A delegated developer inherits that binding. Pipal refuses a replacement directory or account under the existing binding. A new chat or an explicit switch to another location establishes a fresh binding. Existing approvals apply only to the workspace identity and chat in which they were granted. Changing the default affects future chats. Disabling a location revokes workspace calls there and cancels pending approvals. Re-enabling it restores access for chats whose directory identity still matches. Selecting a project and granting automatic approval are separate decisions.
+
+An idle chat can change its location by explicit confirmation. Every switch advances the chat’s workspace revision and clears automatic approvals. A prior task cannot resume or accept follow-up work across that change. Existing routines retain the original binding and require manual approval for commands and edits. Project files remain in place.
 
 ## What keeps running
 

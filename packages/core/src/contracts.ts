@@ -9,6 +9,11 @@ export type WorkspaceLocation = typeof workspaceLocations[number];
 export type WorkspaceChoice = WorkspaceLocation | 'none';
 export const workspaceLocationLabels = { local: 'This machine', ssh: 'SSH machine', docker: 'Docker' } as const;
 
+export function workspaceName(location: WorkspaceChoice, project?: string) {
+  const name = location === 'none' ? 'No workspace' : workspaceLocationLabels[location];
+  return project ? name + ' · ' + project : name;
+}
+
 export interface WorkspacePreferences {
   revision: number;
   enabled: WorkspaceLocation[];
@@ -54,6 +59,7 @@ export type RoutineRun = {
   messageId?: string;
 };
 export type Routine = RoutineInput & {
+  workspaceName?: string;
   id: string;
   /** Increases with every change. Send it back when replacing the routine so a concurrent edit is refused. */
   revision: number;
@@ -119,6 +125,7 @@ export interface ConversationSummary {
   createdAt: number;
   project?: string;
   location?: WorkspaceChoice;
+  workspaceRevision?: number;
   workspaceUnavailable?: true;
   yolo?: true;
 }
@@ -153,6 +160,7 @@ export interface Delegation {
 }
 /** A workspace action waiting for the user's decision in the conversation that owns `taskId`. */
 export interface WorkspaceApprovalRequest {
+  workspaceName?: string;
   taskId: string;
   /** Which request of the task this is. A decision names it, so a request the user has not seen is never decided. */
   park: number;
@@ -181,7 +189,9 @@ export interface ChatMessage extends HostedSearchMetadata {
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   text: string;
+  workspaceChange?: true;
   routineName?: string;
+  workspaceName?: string;
   textFiles?: TextFile[];
   attachments?: AttachmentInfo[];
   timestamp?: number;
@@ -258,7 +268,7 @@ export interface ConversationInput {
   location?: WorkspaceChoice;
   yolo?: boolean;
 }
-export interface ConversationPatch extends ConversationInput { archived?: boolean }
+export interface ConversationPatch extends ConversationInput { archived?: boolean; workspaceRevision?: number }
 
 // Format characters (bidi controls, zero-width characters), line and paragraph separators,
 // non-ASCII whitespace, and controls other than newline and tab.

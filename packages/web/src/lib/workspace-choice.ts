@@ -1,11 +1,9 @@
-import { defaultDevelopmentProject, developmentProjectName, workspaceLocationLabels, type AgentInfo, type WorkspaceChoice } from '@pipal/core/contracts';
+import { defaultDevelopmentProject, developmentProjectName, workspaceName, type AgentInfo, type WorkspaceChoice } from '@pipal/core/contracts';
 
 export const workspaceSettingsKey = 'pipal.workspace:' + import.meta.env.BASE_URL;
 export const dockerShellHint = 'Shell commands run without network access.';
 
-export function workspaceLabel(location: WorkspaceChoice) {
-  return location === 'none' ? 'No workspace' : workspaceLocationLabels[location];
-}
+export const workspaceLabel = workspaceName;
 
 export function locationOptions(locations: AgentInfo['locations'] = [], current?: WorkspaceChoice) {
   const hasAlternative = locations.length ? locations.some(item => !item.unavailable && item.id !== current) : current !== 'none';
@@ -13,7 +11,7 @@ export function locationOptions(locations: AgentInfo['locations'] = [], current?
   const options: { id: WorkspaceChoice; name: string; disabled?: boolean }[] = locations.map(({ id, unavailable }) => ({
     id, name: workspaceLabel(id) + (unavailable ? ' (unavailable)' : ''), disabled: unavailable
   }));
-  if (!options.length || current === 'none') options.push({ id: 'none', name: workspaceLabel('none') });
+  options.push({ id: 'none', name: workspaceLabel('none') });
   if (!options.some(option => option.id === current)) options.unshift({ id: current, name: workspaceLabel(current) + ' (disabled)', disabled: true });
   return options;
 }

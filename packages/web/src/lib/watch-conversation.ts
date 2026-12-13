@@ -61,7 +61,7 @@ const search = shape({
   query: optional(string), queries: optional(list(string)), url: optional(string), pattern: optional(string)
 });
 const approval = shape({
-  taskId: string, park: index, arguments: string, hiddenCharacters: optional(flag), stale: optional(flag)
+  taskId: string, workspaceName: optional(string), park: index, arguments: string, hiddenCharacters: optional(flag), stale: optional(flag)
 });
 const artifact = shape({ id: string, conversationId: string, title: string, revises: optional(string) });
 const delegation = shape({
@@ -70,7 +70,7 @@ const delegation = shape({
 });
 const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
-  routineName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
+  workspaceChange: optional(flag), routineName: optional(string), workspaceName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
   textFiles: optional(list(shape({ name: string, text: string }))),
   attachments: optional(list(shape({ id: string, name: string, mimeType: string, mode: optional(string) }))),
   calls: optional(list(shape({ id: string, name: string, arguments: string }))),
@@ -86,7 +86,7 @@ const snapshotHeader = shape({
   thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
   runId: optional(string), resumableRunId: optional(string), delegations: optional(list(delegation)),
   project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
-  workspaceUnavailable: optional(flag), yolo: optional(flag),
+  workspaceRevision: optional(index), workspaceUnavailable: optional(flag), yolo: optional(flag),
   contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),
   partial: string, status: oneOf('idle', 'running', 'failed', 'stopped')
 });

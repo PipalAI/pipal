@@ -2062,3 +2062,158 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   await runtime.submit(parent.id, 'inspect', 'after-timeout');
   expect((await settled(runtime, parent.id)).messages.at(-1)?.text).toContain('failed.\ntime limit reached');
 }, 15_000);
+
+function switchingFixture() {
+  const { extension, agent, calls, workspaceApproval } = workspaceTool();
+  const projects: { id: string; directory: string; scope: string }[] = [];
+  const local = { scope: 'local', projects, async openProject(id: string) {
+    if (!projects.some(p => p.id === id)) projects.push({ id, directory: '/projects/' + id, scope: 'local-' + id });
+  } };
+  const locations: WorkspaceLocations = {
+    settings: () => ({ revision: 1, enabled: ['docker', 'local'], defaultLocation: 'docker', defaultYolo: true,
+      locations: [{ id: 'docker' }, { id: 'local' }] }),
+    binding: id => id === 'docker' ? workspaceApproval : id === 'local' ? local : undefined,
+    save: async () => { throw new Error('Unexpected settings write.'); }
+  };
+  return { options: { extensions: [extension], agent, mockResponse: runScript, workspaceApproval: { ...workspaceApproval, locations } }, calls, local };
+}
+
+it('switches an idle conversation without transferring YOLO, project access or stale settings', async () => {
+  const { options, calls } = switchingFixture();
+  let runtime = await open(options);
+  const original = await runtime.create({});
+  const { id } = original;
+  expect(original.yolo).toBe(true);
+  await runtime.submit(id, 'first', 'first');
+  const before = await settled(runtime, id);
+  await expect(runtime.configure(id, { location: 'ssh' })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.configure(id, { location: 'local', project: '../outside' })).rejects.toMatchObject({ status: 400 });
+  await expect(runtime.configure(id, { location: 'local', yolo: true })).rejects.toMatchObject({ status: 400 });
+  const after = await runtime.configure(id, { location: 'local', project: 'Example', workspaceRevision: 0 });
+  expect(after).toMatchObject({ id, location: 'local', project: 'Example', model: before.model, thinkingLevel: before.thinkingLevel, workspaceRevision: 1 });
+  expect(after.yolo).toBeUndefined();
+  expect(after.messages.slice(0, -1)).toEqual(before.messages);
+  expect(after.messages.at(-1)).toMatchObject({ role: 'system', text: 'Workspace changed from Docker to This machine · Example.' });
+  await expect(runtime.configure(id, { location: 'none', workspaceRevision: 0 })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.configure(id, { yolo: true, workspaceRevision: 0 })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.submit(id, 'stale', 'stale', undefined, [], undefined, 0)).rejects.toMatchObject({ status: 409 });
+  await runtime.submit(id, 'second', 'second');
+  const request = await approval(runtime, id);
+  expect(request.workspaceName).toBe('This machine · Example');
+  await expect(runtime.configure(id, { location: 'none' })).rejects.toMatchObject({ status: 409 });
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  await settled(runtime, id);
+  const off = await runtime.configure(id, { location: 'none' });
+  expect(off.project).toBeUndefined();
+  await runtime.submit(id, 'third', 'third');
+  await settled(runtime, id);
+  expect(calls).toEqual(['first', 'second']);
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await runtime.get(id)).toMatchObject({ location: 'none', workspaceRevision: 2 });
+  expect((await runtime.get(id)).messages.filter(m => m.role === 'system')).toHaveLength(2);
+  expect(await runtime.create({})).toMatchObject({ location: 'docker', yolo: true });
+  const back = await runtime.configure(id, { location: 'docker' });
+  expect(back.yolo).toBeUndefined();
+  expect(back.workspaceUnavailable).toBeUndefined();
+  await runtime.submit(id, 'fourth', 'fourth');
+  await decide(runtime, id, false);
+  await settled(runtime, id);
+  expect(calls).toEqual(['first', 'second']);
+});
+
+it('keeps a scheduled run in its original project and restores the interactive workspace afterwards', async () => {
+  const { options, calls } = switchingFixture();
+  const runtime = await open(options);
+  const { id } = await runtime.create({ location: 'local', project: 'Reports' });
+  await runtime.routines.create(id, { name: 'Report', prompt: 'report', schedule: onceIn(600) });
+  await runtime.configure(id, { location: 'docker' });
+  await runtime.configure(id, { location: 'none' });
+  expect(await runtime.routines.list(id)).toMatchObject([{ workspaceName: 'This machine · Reports' }]);
+  expect(JSON.stringify(await runtime.routines.list(id))).not.toContain('local-Reports');
+  const request = await approval(runtime, id);
+  expect(request.workspaceName).toBe('This machine · Reports');
+  expect(request.stale).toBeUndefined();
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  const finished = await settled(runtime, id);
+  expect(finished.location).toBe('none');
+  expect(finished.messages.find(message => message.routineName === 'Report')?.workspaceName).toBe('This machine · Reports');
+  await runtime.submit(id, 'manual', 'manual');
+  await settled(runtime, id);
+  expect(calls).toEqual(['report']);
+});
+
+it('rejects a competing workspace switch while a project is being opened', async () => {
+  const { options, local } = switchingFixture();
+  const runtime = await open(options);
+  const { id } = await runtime.create({});
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const openProject = local.openProject;
+  local.openProject = async name => { started.resolve(); await release.promise; await openProject(name); };
+  const pending = runtime.configure(id, { location: 'local' });
+  await started.promise;
+  try { await runtime.configure(id, { location: 'none' }); }
+  finally { release.resolve(); }
+  await expect(pending).rejects.toMatchObject({ status: 409 });
+  expect(await runtime.get(id)).toMatchObject({ location: 'none', workspaceRevision: 1 });
+});
+
+it('blocks switching during independent work and prevents continuing a child under a previous grant', async () => {
+  const { options, calls } = switchingFixture();
+  let childId = '';
+  const runtime = await open({ ...options, delegationEnabled: true, mockResponse: (ctx, ...rest) => {
+    if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+    if (!getCurrentTools(ctx.messages).some(tool => tool.name === 'delegate')) return runScript(ctx, ...rest);
+    const call = childId ? fauxToolCall('continue_delegate', { id: childId, task: 'again' }) : fauxToolCall('delegate', { task: 'first' });
+    return fauxAssistantMessage(call, { stopReason: 'toolUse' });
+  } });
+  const { id } = await runtime.create({ yolo: false });
+  await runtime.submit(id, 'start', 'start');
+  const child = await until(runtime, id, 'waiting child', state => state.status === 'idle'
+    ? state.delegations?.find(item => item.status === 'waiting') : undefined);
+  childId = child.conversationId;
+  await expect(runtime.configure(id, { location: 'local' })).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.configure(childId, { location: 'local' })).rejects.toMatchObject({ status: 409 });
+  await decide(runtime, childId, false);
+  await until(runtime, id, 'completed child', state => state.delegations?.find(item => item.status === 'completed'));
+  await runtime.configure(id, { location: 'none' });
+  await runtime.submit(id, 'continue', 'continue');
+  const result = await settled(runtime, id);
+  expect(result.messages.findLast(m => m.role === 'tool')).toMatchObject({ name: 'continue_delegate', failed: true });
+  expect(calls).toEqual([]);
+});
+
+it('invalidates interrupted work on a switch and refuses switches in the archive', async () => {
+  const { options, calls } = switchingFixture();
+  const runtime = await open(options);
+  const { id } = await runtime.create({ yolo: false });
+  await runtime.submit(id, 'stop me', 'before-switch');
+  const previous = await approval(runtime, id);
+  await runtime.stop(id);
+  const stopped = await settled(runtime, id);
+  expect(stopped.resumableRunId).toBeDefined();
+  await runtime.configure(id, { archived: true });
+  await expect(runtime.configure(id, { location: 'local' })).rejects.toMatchObject({ status: 409 });
+  await runtime.configure(id, { archived: false });
+  const switched = await runtime.configure(id, { location: 'local' });
+  expect(switched.resumableRunId).toBeUndefined();
+  await expect(runtime.resume(id, stopped.resumableRunId!)).rejects.toMatchObject({ status: 409 });
+  await expect(runtime.approveWorkspace(id, previous.taskId, true, previous.park)).rejects.toMatchObject({ status: 409 });
+  expect(calls).toEqual([]);
+});
+
+it('fails a routine if the original project was replaced instead of running it in the new workspace', async () => {
+  const { options, local, calls } = switchingFixture();
+  const runtime = await open(options);
+  const { id } = await runtime.create({ location: 'local', project: 'Reports' });
+  await runtime.routines.create(id, { name: 'Report', prompt: 'report', schedule: onceIn(600) });
+  await runtime.configure(id, { location: 'docker' });
+  await runtime.configure(id, { yolo: true });
+  local.projects[0].scope = 'replacement';
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{
+    lastRun: { status: 'failed', reason: 'The original routine workspace is unavailable.' }
+  }]), { timeout: 5000 });
+  expect(calls).toEqual([]);
+  expect((await runtime.get(id)).messages).toHaveLength(1);
+});

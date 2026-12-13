@@ -21,7 +21,9 @@
   <article id={anchor ? 'message-' + msg.id : undefined} data-message-id={anchor ? msg.id : undefined} class:user={msg.role === 'user'}>
     {#if msg.role === 'user'}
       <SentMessage text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments} textFiles={msg.textFiles}
-        speaker={msg.routineName ? 'Routine · ' + msg.routineName : userName}/>
+        speaker={msg.routineName ? ['Routine', msg.routineName, msg.workspaceName].filter(Boolean).join(' · ') : userName}/>
+    {:else if msg.workspaceChange}
+      <div class="workspace-change">{msg.text}</div>
     {:else if msg.role === 'system'}
       <div class="speaker">System</div>
       <div class="plain">{msg.text}</div>
@@ -44,3 +46,8 @@
     {/if}
   </article>
 {/if}
+
+<style>
+  .workspace-change { display:flex; align-items:center; gap:.75rem; text-align:center; font-size:.78rem; color:var(--muted); }
+  .workspace-change::before, .workspace-change::after { content:''; flex:1 0 1rem; height:1px; background:var(--line); }
+</style>
