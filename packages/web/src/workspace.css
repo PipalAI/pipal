@@ -186,6 +186,7 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 @container (max-width:32rem) {
   .controls:has(.workspace-chip) { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; }
   .controls .workspace-chip { grid-row:1; grid-column:1 / -1; justify-self:start; max-width:100%; }
+  .controls .runtime-chip { justify-self:start; }
   .controls:has(.workspace-chip) .send-controls { grid-column:4; }
 }
 .extension-actions:empty { display:none; }
