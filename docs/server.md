@@ -41,7 +41,7 @@ Keep `data/passkeys/` private and back it up with the data directory. Credential
 
 The model picker includes the visible chat models that your ChatGPT account and the installed [Pi](https://github.com/earendil-works/pi) catalog both support. [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-[Pi AI](https://github.com/earendil-works/pi/tree/1a6ac0bd5f435e21e35f1f9314ac24765664820d/packages/ai)’s OpenAI provider runs the browser authorization flow on the Pipal host and refreshes the saved credential as needed. For a browser on that machine, OpenAI redirects to Pi’s temporary listener at `http://127.0.0.1:1455/auth/callback`. If another application already owns port 1455, finish its login or release the port and retry. [Pi AI OAuth providers](https://github.com/earendil-works/pi/blob/1a6ac0bd5f435e21e35f1f9314ac24765664820d/packages/ai/README.md#oauth-providers)
+[Pi AI](https://github.com/earendil-works/pi/tree/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/ai)’s OpenAI provider runs the browser authorization flow on the Pipal host and refreshes the saved credential as needed. For a browser on that machine, OpenAI redirects to Pi’s temporary listener at `http://127.0.0.1:1455/auth/callback`. If another application already owns port 1455, finish its login or release the port and retry. [Pi AI OAuth providers](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/ai/README.md#oauth-providers)
 
 To remove the host’s saved credential, open the ChatGPT connection and choose **Disconnect from Pipal**. To revoke the grant at OpenAI, remove Pipal from the login connections in your ChatGPT settings.
 
@@ -180,7 +180,7 @@ Set `config = "mcp.json"` under `[mcp]` in `config.toml`. Pipal resolves the pat
 
 Set `DOCS_TOKEN` in the host environment. Headers and timeout are optional. Use literal header values or environment references. Pipal rejects `!command` values and manages the MCP protocol and routing headers, including `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`. Timeout is in seconds and defaults to 30, including connection setup. Add `"mcp.docs"` to `extensions.add`, then restart Pipal. Pipal receives enabled MCP tools automatically. MCP grants are off by default; defining `[mcp]` alone does not contact any servers. In strict mode, add the server to `extensions.enabled` instead.
 
-Set `"protocol": "2026-07-28"` on a server entry to use only the stateless revision, starting with `server/discover`. With `"auto"` or the field omitted, Pipal starts with `initialize` and tries stateless discovery if the server rejects it in a way Pi recognizes. The setting applies at startup and to each fresh client used for a tool call. [Pi 1.9 MCP protocol versions](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/docs/mcp.md#protocol-versions)
+Set `"protocol": "2026-07-28"` on a server entry to use only the stateless revision, starting with `server/discover`. With `"auto"` or the field omitted, Pipal starts with `initialize` and tries stateless discovery if the server rejects it in a way Pi recognizes. The setting applies at startup and to each fresh client used for a tool call. [Pi 1.10 MCP protocol versions](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/mcp.md#protocol-versions)
 
 Pipal discovers the complete tool catalog of each selected server at startup. Discovery has a five-second deadline per server, shortened by a lower configured timeout, and accepts catalogs of up to 128 tools. If discovery fails, the host logs a warning and that server offers zero tools until the next restart. A server entry with `"enabled": false` is skipped.
 
@@ -377,7 +377,7 @@ When introducing a connector that can write to an external service, account for 
 
 ## Quiesced backup and restore
 
-Pi Durable 1.9.0 opens an existing `durable.sqlite` at schema v3 and migrates an older store on first open. Take a quiesced backup before upgrading and use that backup if you need to return to the previous release.
+Pi Durable 1.10.0 opens an existing `durable.sqlite` at schema v3 and migrates an older store on first open. Take a quiesced backup before upgrading and use that backup if you need to return to the previous release.
 
 Use a clean shutdown and copy the entire data directory, including SQLite sidecars, the workspace token or passkey store, and the ChatGPT connection. Protect backups with the same permissions as the live store. A connected backup contains refresh credentials. A restored older copy may require a new ChatGPT sign-in if the provider has rotated the refresh token. The restore procedure uses a new private directory and preserves the original. [Backup and restore instructions](backup.md)
 

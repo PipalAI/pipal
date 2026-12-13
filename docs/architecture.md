@@ -443,7 +443,7 @@ Paths below are relative to `storage.data_dir`, which defaults to `./data` besid
 
 The host opens `chatgpt-auth.json`, `durable.sqlite`, the token or passkey store, and uploads only after it takes the lock. Agent instruction loading, module startup code, the coding and workspace root checks, and the Docker project’s startup steps also run under the lock, as [Host lifecycle](#host-lifecycle) shows. Exclusive ownership makes the in-process admission queue and the credential-file queue sufficient for a single host. It also ties each writable store to one process on a filesystem with SQLite-compatible locking. [Store lock](../packages/core/src/store-lock.ts) · [Credential store](../packages/core/src/credentials.ts)
 
-Pi Durable 1.9.0 opens stores at SQLite schema v3 and migrates an older store on first open. [Quiesced backup before upgrading](server.md#quiesced-backup-and-restore)
+Pi Durable 1.10.0 opens stores at SQLite schema v3 and migrates an older store on first open. [Quiesced backup before upgrading](server.md#quiesced-backup-and-restore)
 
 To back up or restore, stop the owner and copy the complete private directory, sidecars included. In passkey mode that includes `passkeys/`, and restored keys work only at the same hostname. Configuration, agent instructions, the coding project, the Docker project volume, and any shared workspace live separately, so restoring the store does not undo file changes that tools made. A restored store resumes unfinished work as soon as it opens, except runs whose saved deadline has passed, which startup aborts unless they wait for a workspace approval. With the default 120-second deadline, a run in an older backup is aborted rather than resumed. [Backup and restore](backup.md) · [Quiesced backup](server.md#quiesced-backup-and-restore)
 
@@ -612,7 +612,7 @@ Model and provider-status reads use the saved snapshot immediately. Once it is f
 
 New chats resolve the default to the first connected ChatGPT model, configured OpenAI model, configured DeepSeek model, or Local echo, in that order. An embedded host can supply a single agent model and thinking default. Delegated children inherit their parent’s actual selected settings. The agent endpoint returns resolved defaults to the browser.
 
-A saved chat keeps its model reference after the credential disappears, for example after a ChatGPT logout. Snapshots and statistics still resolve its context window and prices against the full pinned catalogs, but a submission returns 400 until the user selects a configured model. A thinking level of `null` means Auto, which leaves the level to Pi Durable, and version 1.9.0 resolves it as `off`. Changing the model keeps a compatible level and resets an unsupported one to Auto, and an explicitly unsupported level returns 400. [Model and thinking settings](server.md#http-interface)
+A saved chat keeps its model reference after the credential disappears, for example after a ChatGPT logout. Snapshots and statistics still resolve its context window and prices against the full pinned catalogs, but a submission returns 400 until the user selects a configured model. A thinking level of `null` means Auto, which leaves the level to Pi Durable, and version 1.10.0 resolves it as `off`. Changing the model keeps a compatible level and resets an unsupported one to Auto, and an explicitly unsupported level returns 400. [Model and thinking settings](server.md#http-interface)
 
 ### Agent instructions and host tools
 

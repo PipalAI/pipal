@@ -12,7 +12,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
              await classify(runtime, request, message, context);
          },
          /** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
-@@ -549,7 +549,10 @@
+@@ -551,7 +551,10 @@
   * text, not the strings' length.
   */
  async function streamResponse(runtime, model, messages, options, attempt, context) {
@@ -24,7 +24,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      let pending;
      let timer;
      let inFlight;
-@@ -593,6 +596,7 @@
+@@ -595,6 +598,7 @@
      try {
          const events = runtime.models.streamSimple(model, { messages: [...messages] }, options);
          for await (const event of events) {
@@ -32,7 +32,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
              // A partial without content, such as pi-ai's opening `start` event, shows nothing; a deferred response
              // never gets past it, so it never leaves a partial.
              if (event.type === "done" || event.type === "error" || event.partial.content.length === 0)
-@@ -602,7 +606,7 @@
+@@ -604,7 +608,7 @@
              if (timer === undefined && inFlight === undefined)
                  timer = runtime.setTimer(flush, interval);
          }
@@ -41,7 +41,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      }
      finally {
          stopped = true;
-@@ -648,7 +652,8 @@
+@@ -650,7 +654,8 @@
      }
      // The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
      const settings = runtime.settings;
@@ -51,7 +51,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      const compaction = overflow && compacted === undefined
          ? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction)
          : undefined;
-@@ -669,7 +674,7 @@
+@@ -671,7 +676,7 @@
      }
      const policy = settings.retry;
      // An overflow is never retried: only a compaction can make the next request fit.
@@ -72,7 +72,7 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
  import type { Static } from "@earendil-works/pi-schema";
  import type { TelemetryContext } from "@earendil-works/pi-telemetry";
  import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
-@@ -602,6 +602,10 @@
+@@ -628,6 +628,10 @@
      maxRetries: number;
      baseDelayMs: number;
      maxAgentDelayMs?: number;
@@ -83,7 +83,7 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
  };
  /** Automatic compaction thresholds (spec §8.7); manual compaction ignores `enabled`. */
  export type CompactionPolicy = {
-@@ -654,7 +658,7 @@
+@@ -680,7 +684,7 @@
      /** Default extension selection; absent: every installed extension, in install order. */
      readonly extensions?: readonly Extension[];
      readonly stream?: ConversationStreamOptions;
@@ -92,7 +92,7 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
      readonly compaction?: CompactionSettings;
      readonly progress?: Partial<ProgressPolicy>;
      readonly toolExecution?: ToolExecutionMode;
-@@ -699,7 +703,7 @@
+@@ -725,7 +729,7 @@
      /** Absent: every installed extension, in install order. */
      readonly extensions?: readonly Extension[];
      readonly stream: ConversationStreamOptions;
