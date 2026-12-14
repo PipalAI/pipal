@@ -150,7 +150,7 @@ export async function createRuntime(options: RuntimeOptions,
 async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof modelRegistry>, release: () => void) {
   const {
     delegationEnabled = true, routinesEnabled = true,
-    maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 120_000, clock = systemClock
+    maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 1_200_000, clock = systemClock
   } = options;
   const extensions = [...options.extensions ?? []];
   if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension());
@@ -334,9 +334,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (timezone) {
       instructions += '\n\nThe user’s browser timezone is ' + timezone + '. Use this as the default for dates and times without an explicit timezone, including routine schedules such as “every morning at 9 AM”. A timezone explicitly specified by the user takes precedence. Do not ask for a timezone when this default resolves the request. Request timestamps are UTC instants; interpret local dates and times in the chosen timezone.';
     }
-    if (!isChild && routinesEnabled) {
+    instructions += '\n\nA requested routine belongs in Pipal Routines. Do not substitute a Docker job, cron entry, timer, or background process unless the user explicitly requests an external scheduler.';
+    if (isChild) {
+      instructions += ' Leave scheduling to the parent chat.';
+    } else if (!routinesEnabled) {
+      instructions += ' Routine tools are disabled in this chat. For scheduling requests, explain that you cannot create a routine here. Provide a self-contained prompt and schedule for the user to enter in the chat’s options → Routines → New routine.';
+    } else {
       selected.push(routines.extension);
-      instructions += '\n\nUse the routine tools to schedule prompts in this chat when the user asks for recurring or future work. Routines run on the Pipal server even while the browser is closed, using the current model and the workspace in which the routine was scheduled. Switching workspaces leaves existing routines in their original workspace with manual approvals. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
+      instructions += '\n\nUse create_routine when asked to schedule recurring or future work in this chat. When resuming, check list_routines before retrying creation to avoid duplicates. Routines run on the Pipal server even while the browser is closed, using the current model and the workspace in which the routine was scheduled. Switching workspaces leaves existing routines in their original workspace with manual approvals. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
       if (options.routineServiceCheck) instructions += '\nFor requests to monitor a service on the Pipal host, use a recurring cron routine with a service condition. Confirm the service, check interval, and next check. Pipal runs the prompt only when it observes a change from the last known state.';
     }
     if (!isChild && delegationEnabled) {

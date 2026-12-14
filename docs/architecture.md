@@ -240,7 +240,7 @@ The bundled client saves draft text, new-chat settings, attachment names and ack
 | --- | --- | --- | --- |
 | `runtime.max_concurrent_runs` | 2 (1–16) | Checked only at admission, against unsettled submissions in top-level conversations. Independent child tasks have a separate host-wide pool bounded by this same limit. A top-level run holds no ordinary run slot while it waits for a workspace approval or parks in `wait_delegate`. | HTTP 429 |
 | `runtime.max_turns` | 50 for workspace-capable top-level chats, 20 otherwise (1–100) | An explicit setting overrides the default. Children have a separate `worker_max_turns` budget. Pi counts tool rounds; Pipal reserves the last model request for a final answer. | A final reply with **Resume response**, or a resumable turn-limit error |
-| `runtime.run_timeout_ms` | 120000 (1000–3600000) | Admission stores a wall-clock deadline in `pipal.chat`, and a wall-clock host timer aborts the run. Approval waits and time spent executing a project command extend it. A visible reply in progress can receive one finishing window. A new value applies only to later admissions. | Status `failed`, error `time limit reached` |
+| `runtime.run_timeout_ms` | 1200000 (1000–3600000) | Admission stores a wall-clock deadline in `pipal.chat`, and a wall-clock host timer aborts the run. Approval waits and time spent executing a project command extend it. A visible reply in progress can receive one finishing window. A new value applies only to later admissions. | Status `failed`, error `time limit reached` |
 
 With `max_turns = 1`, the first request can still use tools. If it does, Pi records a resumable turn-limit failure after those tools finish.
 

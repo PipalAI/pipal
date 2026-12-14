@@ -758,6 +758,32 @@ it.each(['parent', 'worker'] as const)('expires a recovered %s without ending th
   expect(mockResponse).toHaveBeenCalledTimes(1);
 });
 
+it('allows multi-round work past two minutes and gives a resumed run its own bounded budget', async () => {
+  const clock = manualClock();
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
+  const runtime = await open({
+    extensions: [extension], agent, workspaceApproval, clock,
+    mockResponse: ctx => fauxAssistantMessage(ctx.messages.some(message => message.role === 'toolResult')
+      ? fauxToolCall('bash', { command: 'slow' })
+      : fauxToolCall('read', { path: 'notes' }), { stopReason: 'toolUse' })
+  });
+  const { id } = await runtime.create({ yolo: true });
+  await runtime.submit(id, 'Check notes', 'notes');
+  await running(runtime, id);
+  await clock.advance(120_000);
+  expect((await runtime.get(id)).status).toBe('running');
+  await clock.advance(18 * 60_000);
+  const failed = await settled(runtime, id);
+  expect(failed).toMatchObject({ error: 'time limit reached', resumableRunId: expect.any(String) });
+  await runtime.resume(id, failed.resumableRunId!);
+  await running(runtime, id);
+  await clock.advance(20 * 60_000 - 1);
+  expect((await runtime.get(id)).status).toBe('running');
+  await clock.advance(1);
+  expect(await settled(runtime, id)).toMatchObject({ error: 'time limit reached' });
+  expect(calls).toEqual(['read notes', 'slow', 'slow']);
+});
+
 it('gives a streaming reply one finishing window and resumes from its saved text and completed tools after a restart', async () => {
   const clock = manualClock();
   const { extension, agent, workspaceApproval, calls } = workspaceTool();
@@ -1559,6 +1585,40 @@ it('rejects invalid schedules and keeps routine tools scoped to the calling chat
   }
   expect(await runtime.routines.list(stranger.id)).toEqual([]);
   expect(await runtime.routines.list(owner.id)).toEqual([saved]);
+});
+
+it('offers manual scheduling when disabled and restores native scheduling on resume after enabling routines', async () => {
+  const clock = manualClock();
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const options = { extensions: [extension], agent, workspaceApproval, clock, runTimeoutMs: 60_000 };
+  let prompt = '';
+  let runtime = await open({ ...options, routinesEnabled: false, mockResponse: ctx => {
+    prompt = getCurrentSystemPrompt(ctx.messages);
+    return fauxAssistantMessage(fauxToolCall('bash', { command: 'slow' }), { stopReason: 'toolUse' });
+  } });
+  const { id } = await runtime.create({ yolo: true });
+  await runtime.submit(id, 'Create a daily Hacker News routine.', 'news');
+  await running(runtime, id);
+  await clock.advance(60_000);
+  const failed = await settled(runtime, id);
+  expect(prompt).toContain('Routines → New routine');
+  expect(prompt).toContain('Do not substitute');
+  await runtime.close();
+
+  runtime = await open({ ...options, dataDir: roots[0], routinesEnabled: true, mockResponse: ctx => {
+    prompt = getCurrentSystemPrompt(ctx.messages);
+    const last = ctx.messages.at(-1);
+    if (last?.role !== 'toolResult') return fauxAssistantMessage(fauxToolCall('list_routines', {}), { stopReason: 'toolUse' });
+    if (last.toolName === 'list_routines' && contentText(last.content) === '[]') {
+      return fauxAssistantMessage(fauxToolCall('create_routine', morningRoutine), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('Scheduled.');
+  } });
+  await runtime.resume(id, failed.resumableRunId!);
+  expect((await settled(runtime, id)).status).toBe('idle');
+  expect(prompt).toContain('create_routine');
+  expect(prompt).not.toContain('Routines → New routine');
+  expect(await runtime.routines.listAll()).toMatchObject([{ conversationId: id, routines: [{ ...morningRoutine, state: 'active' }] }]);
 });
 
 it('revokes routine tools in saved chats when disabled while retaining UI scheduling', async () => {

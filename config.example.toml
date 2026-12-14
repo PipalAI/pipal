@@ -23,10 +23,10 @@ max_concurrent_runs = 2
 # Chats with project tools default to 50 tool rounds. Other chats default to 20.
 # Set a global limit to override those defaults.
 # max_turns = 50
-# The parent chat uses this budget; delegated tasks have independent budgets. Approval waits pause the clock. Git clones and Bash
+# New and resumed chats each get 20 minutes by default. Approval waits pause the clock. Git clones and Bash
 # use their own command timeouts. A reply already streaming gets one extra window of up to 90s.
 # After a timeout or Stop, choose Resume response to continue in the same chat.
-run_timeout_ms = 120000
+# run_timeout_ms = 1200000
 # Independent delegated tasks have their own time and turn budgets.
 # worker_timeout_ms = 1200000
 # worker_max_turns = 100
