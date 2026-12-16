@@ -229,6 +229,9 @@
     border: 0;
     background: transparent;
   }
+  @media (pointer:coarse), (max-width:760px) {
+    .markdown :global(.code-bar button) { min-width:44px; min-height:44px; }
+  }
   .markdown :global(.code-bar button[aria-pressed="true"]) { background: var(--tint); color: var(--pipal-accent); }
   .markdown :global(.code-bar + pre) { margin-top: 0; border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
   .markdown :global(.code-bar:has([aria-pressed="true"]) + pre) { white-space: pre-wrap; overflow-wrap: anywhere; }

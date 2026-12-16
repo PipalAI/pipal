@@ -189,7 +189,7 @@
   .panel-heading h2 { font-size:.8125rem; line-height:1.5; font-weight:700; }
   .panel-heading p { margin-top:2px; font-size:.72rem; line-height:1.45; color:var(--muted); }
   .panel-heading button {
-    flex:none; display:grid; place-items:center; width:32px; height:32px; padding:0;
+    flex:none; display:grid; place-items:center; width:var(--composer-control); height:var(--composer-control); padding:0;
     border:1px solid var(--control-border); background:var(--surface); color:var(--muted);
   }
   .runtime-panel label { display:grid; gap:3px; }
@@ -201,7 +201,7 @@
     border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); pointer-events:none;
   }
   .runtime-panel select, .runtime-panel input {
-    appearance:none; display:block; width:100%; min-height:34px; padding:6px 34px 6px 11px;
+    appearance:none; display:block; width:100%; min-height:max(34px,var(--composer-control)); padding:6px 34px 6px 11px;
     font:400 .78rem/1.4 var(--pipal-font); color:var(--pipal-foreground); cursor:pointer;
     background:color-mix(in srgb,var(--pipal-foreground) 4%,var(--pipal-background));
     border:1px solid var(--control-border); border-radius:var(--radius-sm);
@@ -217,9 +217,6 @@
     .runtime-panel {
       inset:auto .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:0; max-height:calc(100dvh - 1.5rem);
     }
-    .runtime-panel select, .runtime-panel input { min-height:44px; font-size:1rem; }
-  }
-  @media (pointer:coarse) {
-    .panel-heading button, .runtime-panel select { min-height:44px; }
+    .runtime-panel select, .runtime-panel input { font-size:1rem; }
   }
 </style>

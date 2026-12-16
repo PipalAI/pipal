@@ -1,5 +1,5 @@
 import { openWorkspace, send, streamSnapshot } from './actions.ts';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -870,6 +870,40 @@ test('recovers an SSH draft and its lost create reply after the default changes'
     expect((await creation).postDataJSON()).toMatchObject({ ...attempt, location: 'ssh' });
     await expect(page).toHaveURL(host.url + 'chats/' + original.id);
     await expect.poll(async () => (await (await page.request.get(chatApi)).json()).yolo).toBeUndefined();
+  });
+});
+
+test('keeps composer and picker controls touch-sized on narrow screens and wide touchscreens', async ({ page, isMobile }) => {
+  // Exercise each condition independently with a narrow desktop and a wide mobile viewport.
+  await page.setViewportSize({ width: isMobile ? 1024 : 540, height: 900 });
+  const options = locationFixture();
+  const settings = options.workspaceApproval.locations.settings();
+  settings.enabled = ['local'];
+  settings.defaultLocation = 'local';
+  async function checkTarget(control: Locator) {
+    const { width, height } = (await control.boundingBox())!;
+    expect(Math.min(width, height), control.toString()).toBeGreaterThanOrEqual(44);
+  }
+  await withBrowserHost(options, async host => {
+    await openWorkspace(page, host);
+    await checkTarget(page.getByRole('button', { name: 'Attach files' }));
+    await checkTarget(page.getByRole('button', { name: 'Send', exact: true }));
+    const runtime = page.getByRole('button', { name: /^Runtime settings/ });
+    await checkTarget(runtime);
+    await runtime.click();
+    const closeRuntime = page.getByRole('button', { name: 'Close runtime settings' });
+    await checkTarget(closeRuntime);
+    await checkTarget(page.getByRole('combobox', { name: 'Model', exact: true }));
+    await checkTarget(page.getByLabel('Project', { exact: true }));
+    await closeRuntime.click();
+
+    const workspace = page.getByRole('button', { name: /^Workspace, / });
+    await checkTarget(workspace);
+    await workspace.click();
+    const dialog = page.getByRole('dialog', { name: 'Workspace', exact: true });
+    await checkTarget(dialog.getByRole('button', { name: 'Close workspace' }));
+    await checkTarget(dialog.getByLabel('Project', { exact: true }));
+    await checkTarget(dialog.getByRole('button', { name: 'Use workspace' }));
   });
 });
 

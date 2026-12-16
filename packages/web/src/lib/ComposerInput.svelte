@@ -156,8 +156,8 @@
   .attachments small { color:var(--muted); font-size:.7rem; }
   .remove-file { width:28px; height:28px; }
   .file-status { padding:.25rem .5rem; color:var(--muted); font-size:.76rem; }
-  @media (pointer:coarse) {
-    .suggestions button { min-height:42px; align-items:center; }
-    .attach-files, .remove-file { width:44px; height:44px; }
+  @media (pointer:coarse), (max-width:760px) {
+    .suggestions button { min-height:var(--composer-control); align-items:center; }
+    .remove-file { width:var(--composer-control); height:var(--composer-control); }
   }
 </style>

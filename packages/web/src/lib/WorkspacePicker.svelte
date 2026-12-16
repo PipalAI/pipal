@@ -115,13 +115,15 @@
     padding:0 .4rem; border:0; background:transparent; color:var(--muted); font:500 .8rem/1.2 var(--pipal-font);
   }
   .workspace-chip > span { max-width:32ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .workspace-chip:has(+ dialog[open]) { background:var(--tint); color:var(--pipal-accent); }
+  .workspace-chip:has(+ dialog[open]) svg { transform:rotate(180deg); }
   svg { flex:none; }
   @container (32rem < width <= 38rem) { .project { display:none; } }
   dialog { padding:1.1rem 1.1rem max(1.1rem, var(--dialog-bottom, 0px)); overflow-wrap:anywhere; font-size:.84rem; }
   header,footer { display:flex; gap:.5rem; align-items:center; }
   header { justify-content:space-between; }
   h2 { font-size:1rem; }
-  .close { display:grid; place-items:center; width:2rem; height:2rem; padding:0; }
+  .close { display:grid; place-items:center; width:max(2rem,var(--composer-control)); aspect-ratio:1; padding:0; }
   p, small { display:block; font-size:.78rem; line-height:1.45; color:var(--muted); margin:.2rem 0 0; font-weight:400; }
   .choices { display:grid; gap:.4rem; margin:1rem 0; }
   .choices label { display:flex; align-items:baseline; gap:.65rem; border:1px solid var(--line); border-radius:var(--radius-sm); padding:.65rem; cursor:pointer; font-weight:600; }
@@ -129,13 +131,12 @@
   .choices input { accent-color:var(--pipal-accent); }
   .choices .chosen { border-color:var(--pipal-accent); background:var(--tint); }
   .project-field { display:grid; gap:.25rem; font-weight:600; }
-  .project-field input, select { width:100%; padding:.5rem; color:inherit; background:var(--pipal-background); border:1px solid var(--control-border); border-radius:var(--radius-sm); font-size:1rem; }
+  .project-field input, select { width:100%; min-height:var(--composer-control); padding:.5rem; color:inherit; background:var(--pipal-background); border:1px solid var(--control-border); border-radius:var(--radius-sm); font-size:1rem; }
   .notice { margin-top:.8rem; color:var(--pipal-foreground); }
   footer { margin-top:1rem; flex-wrap:wrap; justify-content:flex-end; }
-  footer button { font-size:.8rem; min-height:2.25rem; }
+  footer button { font-size:.8rem; min-height:max(2.25rem,var(--composer-control)); }
   .manage { margin-right:auto; border:0; padding-inline:0; background:transparent; color:var(--pipal-accent); }
   @media (max-width:480px) {
     .manage { flex-basis:100%; text-align:left; }
-    footer button { min-height:44px; }
   }
 </style>

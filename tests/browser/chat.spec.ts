@@ -1240,7 +1240,48 @@ test('preserves the full transcript when streaming advances during history loadi
   await expect(page.getByRole('button',{name:'Load earlier messages'})).toBeVisible();
 });
 
-test('highlights fenced diffs and copies the original patch', async ({page,harness}) => {
+test('opens message links across history pages and follows same-chat navigation', async ({page,harness}) => {
+  const [chat] = await seedChats(page.request, harness, ['Linked chat']);
+  const url = harness.url + '/chats/' + chat.id;
+  const message = (id: number) => ({ id:id + '.0', role:'user' as const, text:'Message ' + id });
+  chat.before = 12;
+  chat.messages = Array.from({length:20}, (_, i) => message(13 + i));
+  await streamSnapshot(page, chat);
+  const requests: number[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route('**/history?before=*', async route => {
+    const before = Number(new URL(route.request().url()).searchParams.get('before'));
+    requests.push(before);
+    if (before === 10) await release.promise;
+    return route.fulfill({json:{messages:[message(before)], before:before - 1}});
+  });
+  await page.goto(url + '?view=recent#message-11.0');
+  const earlier = page.locator('article[data-message-id="11.0"]');
+  const latest = page.locator('article[data-message-id="32.0"]');
+  await expect(earlier).toBeFocused();
+  await expect(earlier).toBeInViewport();
+  await expect(page).toHaveURL(url + '#message-11.0');
+  await page.goto(url + '#message-32.0');
+  await expect(latest).toBeFocused();
+  await expect(latest).toBeInViewport();
+  await page.goBack();
+  await expect(earlier).toBeFocused();
+  await expect(earlier).toBeInViewport();
+  await page.goto(url + '#message-99.0');
+  await expect(page.getByText(/Could not show that message/)).toBeVisible();
+  expect(requests).toEqual([12, 11]);
+
+  // A newer link takes over an in-flight history request without paging past its target.
+  const pending = page.waitForRequest('**/history?before=10');
+  await page.goto(url + '#message-8.0');
+  await pending;
+  try { await page.goto(url + '#message-10.0'); }
+  finally { release.resolve(); }
+  await expect(page.locator('article[data-message-id="10.0"]')).toBeFocused();
+  expect(requests).toEqual([12, 11, 10]);
+});
+
+test('highlights fenced diffs and copies the original patch', async ({page,harness,isMobile}) => {
   await openWorkspace(page, harness);
   const patch = [
     'diff --git a/notes.txt b/notes.txt', 'index 47aef98..5612320 100644',
@@ -1260,7 +1301,14 @@ test('highlights fenced diffs and copies the original patch', async ({page,harne
   await expect(blocks.last().locator('span')).toHaveCount(0);
 
   const copied = await captureClipboard(page);
-  await page.getByRole('button', {name:'Copy code', exact:true}).first().click();
+  const copy = page.getByRole('button', {name:'Copy code', exact:true}).first();
+  if (isMobile) {
+    for (const control of [copy, page.getByRole('button', {name:'Wrap long lines'}).first()]) {
+      const box = (await control.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+  }
+  await copy.click();
   await expect.poll(copied).toBe(patch);
 });
 
@@ -1286,12 +1334,15 @@ test('shows the sent time and copies the original user and assistant text after 
   await expect(time).toHaveAttribute('datetime', saved!);
   await expect(time).toHaveAttribute('title', exactTime);
 
+  const copied = await captureClipboard(page);
   await user.getByRole('button', {name:'Sent ' + exactTime, exact:true}).click();
-  await expect(user.locator(':popover-open')).toHaveText(exactTime);
+  await expect(user.locator(':popover-open')).toContainText(exactTime);
+  await user.getByRole('button', {name:'Copy message link'}).click();
+  await expect.poll(copied).toBe(page.url() + '#' + await user.getAttribute('id'));
+  await expect(user.locator(':popover-open')).toContainText('Link copied');
   await page.keyboard.press('Escape');
   await expect(user.locator(':popover-open')).toHaveCount(0);
 
-  const copied = await captureClipboard(page);
   await user.getByRole('button', {name:'Copy message'}).click();
   await expect(user.getByRole('status')).toHaveText('Copied');
   expect(copied()).toBe(text);

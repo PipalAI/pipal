@@ -148,6 +148,7 @@
   let epoch = $state(0);
   // Resolves when the selected chat's first snapshot arrives.
   let shown = Promise.withResolvers<void>();
+  let messageJump: symbol | undefined;
   let chatQuery = $derived(chatSearch.trim());
   let today = $state(new Date().setHours(0, 0, 0, 0));
   let searchResults = $state.raw<ConversationSearchResult[]>([]);
@@ -334,6 +335,7 @@
       else waiting.delete(selected);
     }
     ++epoch;
+    messageJump = undefined;
     shown.resolve();
     loadingFiles = false;
     expandedDelegates.clear();
@@ -490,12 +492,12 @@
   function chatPath(id: string) {
     return chatsPath + (id ? encodeURIComponent(id) : 'new');
   }
-  function writeLocation(id: string, view: boolean, replace = false) {
+  function writeLocation(id: string, view: boolean, replace = false, hash = '') {
     const defaultView = rowsById.get(id)?.archived ?? false;
     let path = chatPath(id);
     if (view !== defaultView) path += view ? '?view=archived' : '?view=recent';
     if (location.pathname + location.search === path) return;
-    window.history[replace ? 'replaceState' : 'pushState'](null, '', path);
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', path + hash);
   }
   function restoreLocation(initial = false) {
     if (stage !== 'ready') return;
@@ -521,7 +523,12 @@
     showLogin = false;
     panel = null;
     archived = filter;
-    writeLocation(id, filter, true);
+    const hash = row && !home ? location.hash : '';
+    writeLocation(id, filter, true, hash);
+    const message = /^#message-([1-9]\d*\.\d+)$/.exec(hash);
+    // Limit automatic paging for links that may no longer point to a message.
+    if (message) void viewMessage(message[1], performance.now() + 30_000);
+    else messageJump = undefined;
     if (missing) error = 'Conversation not found.';
   }
   function toggleArchiveFilter() {
@@ -587,6 +594,7 @@
     void tick().then(() => composer?.focus({ preventScroll: true }));
   }
   function scrollToLatest() {
+    messageJump = undefined;
     transcript.scrollTop = transcript.scrollHeight;
     // A reader can scroll before the programmatic scroll event arrives.
     followsTranscript(transcript);
@@ -808,7 +816,12 @@
       }
     }
   }
-  async function loadOlder() {
+  // A second message link can be opened while the first is still paging.
+  let loadingHistory: Promise<void> | undefined;
+  function loadOlder() {
+    return loadingHistory ??= prependHistory().finally(() => loadingHistory = undefined);
+  }
+  async function prependHistory() {
     const cursor = chat.before;
     if (!cursor || busy) return;
     const stamp = epoch;
@@ -822,7 +835,7 @@
       if (stamp !== epoch) return;
       transcript.scrollTop += transcript.scrollHeight-height;
       followsTranscript(transcript);
-    } catch(e) { report(e); } finally { busy = false; }
+    } catch(e) { if (stamp === epoch) report(e); } finally { busy = false; }
   }
   async function openChatRoutines(row: Pick<ConversationSummary, 'id' | 'archived'>) {
     await choose(row);
@@ -851,29 +864,37 @@
     const saved = drafts.get(id);
     if (saved?.text === text) drafts.set(id, { ...saved, text: '' });
   }
-  async function viewRoutineMessage(id: string) {
+  async function viewMessage(id: string, deadline = Infinity) {
     const stamp = epoch;
-    const opened = shown.promise;
-    panel = null; follow = false;
-    // The chat can still be opening, as after Manage routines for another chat.
-    await opened;
+    const jump = messageJump = Symbol(id);
+    const currentJump = () => stamp === epoch && jump === messageJump;
+    panel = null; follow = false; error = '';
+    // Both a direct link and View in chat can arrive before the first snapshot.
+    await shown.promise;
     await tick();
+    if (loadingHistory) await loadingHistory;
     const anchor = () => document.getElementById('message-' + id);
-    while (stamp === epoch && !anchor() && chat.before) {
+    // Message IDs are entry.index. The cursor is the largest remaining entry ID.
+    const entry = Number(id.split('.')[0]);
+    while (currentJump() && !anchor()) {
       const before = chat.before;
+      if (!before || entry > before || performance.now() >= deadline) break;
       await loadOlder();
-      if (before === chat.before) break;
+      if (chat.before && chat.before >= before) break;
     }
-    if (stamp !== epoch) return;
+    if (!currentJump()) return;
+    messageJump = undefined;
     const target = anchor();
     if (target) {
       target.scrollIntoView({ block: 'center' });
-      // The dialog that held the focused link is gone, so focus moves to the message.
+      follow = followsTranscript(transcript);
       target.tabIndex = -1;
       target.focus({ preventScroll: true });
+      target.animate([{ outline: '2px solid var(--pipal-accent)' }, { outline: '2px solid transparent' }], 1900);
     } else {
       scrollToLatest();
-      error = 'Could not show that message. Load earlier messages to find it.';
+      error ||= chat.before && entry <= chat.before ? 'Could not show that message. Load earlier messages to find it.'
+        : 'Could not show that message in this chat.';
       composer?.focus({ preventScroll: true });
     }
   }
@@ -1036,8 +1057,11 @@
         <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />
       </header>
       <div class="thread-area">
-        <div data-pipal-region="transcript" class="transcript" bind:this={transcript}
-          bind:clientHeight={null, resizeTranscript} onscroll={event => { follow = followsTranscript(event.currentTarget); }}>
+        <div data-pipal-region="transcript" data-pipal-message-links class="transcript" bind:this={transcript}
+          bind:clientHeight={null, resizeTranscript} onscroll={event => {
+            // A queued scroll from the previous location must not resume following during a jump.
+            if (!messageJump) follow = followsTranscript(event.currentTarget);
+          }}>
           {#if !selected}
             <div data-pipal-region="welcome" class="welcome">
               <h1 class="welcome-title"><Mark size={38} />New conversation</h1>
@@ -1140,7 +1164,7 @@
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
           once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
-          viewMessage={viewRoutineMessage} close={() => panel = null}/>
+          {viewMessage} close={() => panel = null}/>
       {:catch}{@render dialogLoadError()}{/await}
     {/key}
   {/if}

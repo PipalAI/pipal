@@ -57,6 +57,8 @@ Pipal ships with one theme in light and dark. Open **Appearance** in the workspa
 
 The browser supports streaming Markdown, code copying, tool-call details, stop, token usage, and conversation rename, archive and restore. Older messages load on demand. On touchscreens, Return inserts a newline and **Send** submits the message.
 
+To return to a specific message, select its timestamp and choose **Copy message link**. Opening the link loads earlier messages as needed and highlights the one you linked. Anyone opening it needs access to the same Pipal instance.
+
 Drafts survive a reload in the same tab, including text in **New chat**. Reattach local files when prompted. Uploaded images and PDFs keep their references. If a send reply is lost, check the chat and press **Send** to retry. Signing out clears the tab’s drafts.
 
 Use **Attach files**, drop a file on the composer, or paste a screenshot. PNG, JPEG, GIF, and WebP images show a preview and require an image-capable model. PDFs work with either kind of model, but a PDF with no selectable text requires an image-capable model. A text-only model receives selectable text labeled by page. An image-capable model also sees a rendering of each page, including scans, charts, and diagrams. Animated images contribute a still frame. Click an attachment in the transcript to open the original.

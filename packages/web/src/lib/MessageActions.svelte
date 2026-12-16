@@ -21,22 +21,24 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
 
-  let { text, timestamp, assistant = false }: {
+  let { text, timestamp, messageId, assistant = false }: {
     text: string;
     timestamp?: number;
+    messageId?: string;
     assistant?: boolean;
   } = $props();
   let copyLabel = $derived(assistant ? 'Copy Markdown' : 'Copy message');
   const timeId = $props.id();
   let date = $derived(timestamp === undefined ? undefined : new Date(timestamp));
   let feedback = $state('');
+  let linkFeedback = $state('');
 
-  async function copyMessage() {
+  async function copy(value: string, success: string) {
     try {
-      await navigator.clipboard.writeText(text);
-      feedback = 'Copied';
+      await navigator.clipboard.writeText(value);
+      return success;
     } catch {
-      feedback = 'Copy unavailable';
+      return 'Copy unavailable';
     }
   }
 
@@ -54,13 +56,21 @@
     <button type="button" popovertarget={timeId} aria-label={(assistant ? 'Replied ' : 'Sent ') + title} {title}>
       <time datetime={date.toISOString()} {title}>{relativeTime(date.getTime(), $now)}</time>
     </button>
-    <div class="full-time" id={timeId} popover="auto">{title}</div>
+    <div class="full-time" id={timeId} popover="auto" ontoggle={() => linkFeedback = ''}>
+      {title}
+      {#if messageId}
+        <button type="button" class="link" aria-live="polite"
+          onclick={async () => linkFeedback = await copy(location.origin + location.pathname + '#message-' + messageId, 'Link copied')}>
+          {linkFeedback || 'Copy message link'}
+        </button>
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
 <div class="actions" class:assistant>
   {#if !assistant}{@render timestampControl()}{/if}
-  {#if text}<button type="button" onclick={copyMessage} title={copyLabel} aria-label={copyLabel} class:copied={feedback === 'Copied'}>
+  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel} aria-label={copyLabel} class:copied={feedback === 'Copied'}>
     <Icon name={feedback === 'Copied' ? 'check' : 'copy'} />
   </button>{/if}
   {#if assistant}
@@ -77,10 +87,11 @@
     padding:0 .25rem; border:0; background:transparent; }
   .actions button:hover, .actions button:focus-visible { color:var(--pipal-foreground); background:var(--tint); }
   .actions .copied { color:var(--pipal-accent); }
+  .full-time .link { display:block; width:100%; margin-top:.25rem; color:var(--pipal-accent); text-decoration:underline; }
   .full-time { width:max-content; max-width:calc(100vw - 2rem); padding:.35rem .55rem; font-size:.74rem;
     border:1px solid var(--control-border); border-radius:var(--radius-sm); color:var(--pipal-foreground); background:var(--surface); }
   @supports (top:anchor(bottom)) {
-    .full-time { inset:auto; bottom:calc(anchor(top) + .2rem); right:anchor(right); margin:0; }
+    .full-time { inset:auto; bottom:calc(anchor(top) + .2rem); right:anchor(right); margin:0; position-try-fallbacks:flip-block; }
     .assistant .full-time { right:auto; left:anchor(left); }
   }
   @media (pointer:coarse) { .actions button { min-width:44px; min-height:44px; } }

@@ -122,6 +122,8 @@ Pipal calls `available(context)` to decide when to offer a command. Its `run(con
 
 On small screens, including when a phone keyboard is open, the welcome region scrolls and stays anchored to its end next to the composer. Put content that must stay visible last.
 
+To link back to a message in the main transcript, set the chat URL’s fragment to `#message-` followed by the article’s `data-message-id`. The `data-pipal-message-links` attribute on the transcript indicates that Pipal handles loading earlier pages and focusing the linked message.
+
 An extension can also export an asynchronous `search(query, context)`. Return results with a stable `id`, a display `label` and a `run()` action. The quick switcher calls this function when someone types a search term.
 
 To give the checklist command a button, create `ChecklistButton.svelte` beside `index.ts`. The toolbar sits inside the message form, so use `type="button"` for a control that edits a draft.

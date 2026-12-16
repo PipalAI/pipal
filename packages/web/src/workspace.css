@@ -173,6 +173,9 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .dock-inner,.composer,.composer-body { min-height:0; }
 .dock-inner > :not(.composer),.composer > :not(.composer-body),.composer-body > :not(textarea) { flex:none; }
 .composer { position:relative; border-radius:var(--radius); anchor-name:--pipal-composer; --composer-control:32px; container-type:inline-size; border:1px solid var(--control-border); background:var(--pipal-background); }
+@media (pointer:coarse), (max-width:760px) {
+  .composer { --composer-control:44px; }
+}
 .new-conversation .composer { border-color:color-mix(in srgb,var(--control-border) 35%,var(--line));
   box-shadow:0 3px 12px -5px color-mix(in srgb,var(--pipal-foreground) 15%,transparent); }
 .composer-body { padding:.5rem .65rem; }
@@ -218,7 +221,6 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
   .thread,.dock-inner,.welcome { width:calc(100% - 1.6rem); }
   .new-conversation .composer-body { padding:.75rem .65rem .5rem; }
   .new-conversation .composer textarea { max-height:none; }
-  .composer { --composer-control:40px; }
   .controls { gap:4px; }
   .sidebar-new,.drawer-close,.chat-search input,.sidebar-foot button,:where(#workspace-navigation) > nav a { min-height:44px; }
   .drawer-close,.sidebar-foot button { min-width:44px; }

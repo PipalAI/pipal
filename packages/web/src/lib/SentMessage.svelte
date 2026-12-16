@@ -3,7 +3,9 @@
   import MessageActions from './MessageActions.svelte';
   import { apiPath } from './api';
 
-  let { text, timestamp, attachments, textFiles, speaker }: { text: string; timestamp?: number; attachments?: AttachmentInfo[]; textFiles?: TextFile[]; speaker: string } = $props();
+  let { text, timestamp, messageId, attachments, textFiles, speaker }: {
+    text: string; timestamp?: number; messageId?: string; attachments?: AttachmentInfo[]; textFiles?: TextFile[]; speaker: string;
+  } = $props();
 
   // Older clients sent the prompt and file contents as one string. Fold only
   // long messages with that layout, keeping every character available to copy.
@@ -41,7 +43,7 @@
     </ul>
   {/if}
 </div>
-<MessageActions text={formatMessageText(text, textFiles)} {timestamp} />
+<MessageActions text={formatMessageText(text, textFiles)} {timestamp} {messageId} />
 
 <style>
   .bubble { width:fit-content; max-width:100%; margin-inline-start:auto; padding:.75rem 1rem;

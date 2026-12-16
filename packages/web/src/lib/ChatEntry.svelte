@@ -11,6 +11,7 @@
   let { msg, anchor, assistantName, userName }: {
     msg: ChatMessage; anchor: boolean; assistantName: string; userName: string;
   } = $props();
+  let messageId = $derived(anchor ? msg.id : undefined);
 </script>
 
 {#if msg.artifact}
@@ -18,9 +19,9 @@
 {:else if msg.role === 'tool'}
   <ToolActivity name={msg.name ?? 'Tool'} status={msg.failed ? 'failed' : 'result'} output={msg.text}/>
 {:else}
-  <article id={anchor ? 'message-' + msg.id : undefined} data-message-id={anchor ? msg.id : undefined} class:user={msg.role === 'user'}>
+  <article id={messageId && 'message-' + messageId} data-message-id={messageId} class:user={msg.role === 'user'}>
     {#if msg.role === 'user'}
-      <SentMessage text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments} textFiles={msg.textFiles}
+      <SentMessage {messageId} text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments} textFiles={msg.textFiles}
         speaker={msg.routineName ? ['Routine', msg.routineName, msg.workspaceName].filter(Boolean).join(' · ') : userName}/>
     {:else if msg.workspaceChange}
       <div class="workspace-change">{msg.text}</div>
@@ -41,7 +42,7 @@
         </div>
       {/if}
       {#if msg.text.trim()}
-        <MessageActions text={msg.text} timestamp={msg.timestamp} assistant/>
+        <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} assistant/>
       {/if}
     {/if}
   </article>
