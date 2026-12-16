@@ -61,7 +61,7 @@ const conversation = compileRequest(obj({ ...conversationFields, autoTitle: opt(
 const workspaceRevision = opt(int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
-  workspaceRevision,
+  workspaceRevision, steerId: opt(taskId),
   text: str(),
   textFiles: opt(arr(obj({ name: str({ minLength: 1 }), text: str() }))),
   attachmentIds: opt(arr(uuid, { maxItems: attachmentCount, uniqueItems: true })),
@@ -204,9 +204,13 @@ export function createApp(options: {
     return c.text(artifact.html);
   });
   chat.post('/messages', async c => {
-    const { text, requestId, attachmentIds, textFiles, timezone, workspaceRevision } = await body(c, message);
+    const { text, requestId, attachmentIds, textFiles, timezone, workspaceRevision, steerId } = await body(c, message);
     const files = attachmentIds?.length ? { ids: attachmentIds, prepare: (vision: boolean) => uploads.prepare(attachmentIds, vision) } : undefined;
-    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim(), workspaceRevision), 202);
+    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim(), workspaceRevision, steerId), 202);
+  });
+  chat.delete('/steering/:submission', async c => {
+    await runtime.removeSteer(c.req.param('id'), c.req.param('submission'));
+    return c.json({ ok: true });
   });
   chat.post('/workspace-approvals/:task', async c => {
     const { allow, park } = await body(c, workspaceDecision);

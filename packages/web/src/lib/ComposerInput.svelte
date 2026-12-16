@@ -6,7 +6,7 @@
   import { apiPath } from './api';
 
   let {
-    element = $bindable(), draft, update, commands, send, busy, archived,
+    element = $bindable(), draft, update, commands, send, busy, archived, steering,
     onfiles, loadingFiles, uploading, supportsImages, children
   }: {
     element?: HTMLTextAreaElement;
@@ -16,6 +16,7 @@
     send: () => void;
     busy: boolean;
     archived: boolean;
+    steering: boolean;
     uploading: boolean;
     supportsImages: boolean;
     onfiles: (files: File[]) => void;
@@ -117,7 +118,7 @@
   <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
     aria-controls={active ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
     rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
-    placeholder={archived ? 'Restore this conversation to send a message.' : 'Write a message…'}
+    placeholder={archived ? 'Restore this conversation to send a message.' : steering ? 'Steer the response…' : 'Write a message…'}
     readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
     onfocus={resetSuggestions} onblur={() => showSuggestions = false}
     oncompositionstart={() => composing = true} oncompositionend={() => composing = false}></textarea>

@@ -16,6 +16,7 @@ export function createTurnContext(harness: () => Harness) {
           const { maxTurns, model, thinkingLevel } = await tx.doc(AgentDoc, id);
           // Reserve a final answer while preserving one usable round for a one-round run.
           const available = maxTurns && run?.taskId === api.taskId ? Math.max(1, maxTurns - 1) - run.turns : undefined;
+          if (run?.turns === 0) delete chat.closeoutRun;
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
           return { available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);

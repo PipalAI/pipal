@@ -645,6 +645,57 @@ it('reads search activity saved before versioned metadata and marks unfinished s
   expect((await reopened.sessionInfo(id)).messages.toolCalls).toBe(2);
 });
 
+it('delivers queued steers once, in order, after the current tool round and across a restart', async () => {
+  const { extension, agent, workspaceApproval, calls } = workspaceTool();
+  const mockResponse: RuntimeOptions['mockResponse'] = ctx => ctx.messages.some(m => m.role === 'toolResult')
+    ? fauxAssistantMessage(ctx.messages.filter(m => m.role === 'user').map(inputText).join('/'))
+    : fauxAssistantMessage(fauxToolCall('bash', { command: 'check' }), { stopReason: 'toolUse' });
+  const config = { extensions: [extension], agent, workspaceApproval, mockResponse };
+  let runtime = await open(config);
+  const { id } = await runtime.create();
+  const first = await runtime.submit(id, 'check', 'first');
+  const request = await approval(runtime, id);
+  const steer = (text: string, key: string) => runtime.submit(id, text, key, undefined, [], undefined, undefined, first.id);
+  const receipt = await steer('short', 'a');
+  const duplicate = await steer('short', 'duplicate');
+  const french = await steer('French', 'b');
+  await runtime.close();
+  runtime = await open({ ...config, dataDir: roots[0] });
+  await expect(runtime.removeSteer((await runtime.create()).id, duplicate.id)).rejects.toMatchObject({ status: 409 });
+  await runtime.removeSteer(id, duplicate.id);
+  await expect(steer('short', 'duplicate')).rejects.toMatchObject({ status: 409 });
+  expect((await runtime.get(id)).steering).toEqual({ inputId: first.id, queued: [
+    { id: receipt.id, text: 'short' }, { id: french.id, text: 'French' }
+  ] });
+  expect(await steer('short', 'a')).toEqual(receipt);
+  await expect(steer('changed', 'a')).rejects.toMatchObject({ status: 409 });
+  expect(calls).toEqual([]);
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  const final = await settled(runtime, id);
+  expect(calls).toEqual(['check']);
+  expect(final.messages.at(-1)?.text).toBe('check/short/French');
+  expect(final.steering).toBeUndefined();
+  await expect(runtime.removeSteer(id, receipt.id)).rejects.toMatchObject({ status: 409 });
+  expect(await steer('short', 'a')).toEqual(receipt);
+  await expect(steer('too late', 'c')).rejects.toMatchObject({ status: 409 });
+});
+
+it('counts a steered chat once and withdraws its queue on a targeted Stop', async () => {
+  const runtime = await open({ maxConcurrentRuns: 2 });
+  const { id } = await runtime.create();
+  const other = await runtime.create();
+  const first = await runtime.submit(id, 'a'.repeat(4096), 'one');
+  const steer = () => runtime.submit(id, 'stop me', 'steer', undefined, [], undefined, undefined, first.id);
+  await steer();
+  await runtime.submit(other.id, 'second chat', 'two');
+  await runtime.stop(id, (await runtime.get(id)).runId!);
+  await expect(steer()).rejects.toMatchObject({ status: 409 });
+  await runtime.submit(id, 'new topic', 'three');
+  const final = await settled(runtime, id);
+  expect(final.messages.some(m => m.text === 'stop me')).toBe(false);
+  expect(final.messages.at(-1)?.text).toBe('Local echo: new topic');
+});
+
 it('caps concurrent runs, aborts explicitly, and releases the slot for a later submission', async () => {
   const runtime = await open({ maxConcurrentRuns: 1 });
   const a = await runtime.create();

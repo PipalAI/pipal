@@ -8,7 +8,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, Harness, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
+  AgentDoc, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -415,6 +415,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (event) console.error(JSON.stringify(event));
     },
     settings: {
+      steeringMode: 'all', afterFailedRun: 'withdraw',
       extensions: [], stream: { timeoutMs: Math.min(runTimeoutMs, 90_000), maxRetries: 0 },
       retry: {
         maxRetries: 2, baseDelayMs: 250, maxAgentDelayMs: 5_000,
@@ -793,8 +794,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return result;
   }
 
-  // Serialize admissions, workspace decisions and deadline aborts. This process owns the store and accepts
-  // one outstanding submission per conversation. Its durable receipt and deadline survive restarts.
+  // Serialize admissions, workspace decisions and deadline aborts. Steers share the active run's budget.
   let line: Promise<unknown> = Promise.resolve();
   function exclusive<T>(operation: () => Promise<T>) {
     const result = line.then(operation);
@@ -842,6 +842,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (conv) for (const input of inputs) await expire(conv, input);
   }
 
+  // Task-scoped stops and scheduler faults can leave steers in Pi's inbox. Check the
+  // live owner on the admission line so a late cleanup cannot affect a newer response.
+  async function discardStrandedSteers(id: ConversationId) {
+    const run = (await harness.snapshot(LiveDoc, id, context))?.run;
+    if (run && !(await harness.getTask(run.taskId, context))?.abortRequested) return false;
+    const inbox = await harness.snapshot(InboxDoc, id, context);
+    for (const item of inbox?.items ?? []) if (item.mode === 'steer') await harness.abortSubmission(item.id, context);
+    return true;
+  }
+
   // Read the current budget on every wake, including any time reserved for an active workspace operation.
   async function expire(conv: Conversation, submissionId: SubmissionId, recovering = false) {
     if (closed) return;
@@ -849,7 +859,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const scheduled = await hasRoutines(harness, conv.id);
     const state = await conv.commit(async tx => {
       const receipt = await tx.submission(submissionId);
-      if (receipt?.status !== 'placed') return;
+      // A queued steer may start the next run when Pi commits a final answer.
+      if (receipt?.status !== 'placed' && !(receipt?.type === 'input' && receipt.status === 'queued')) return;
       const meta = await tx.doc(Chat, conv.id);
       const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
       const now = clock.now();
@@ -916,26 +927,31 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function arm(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
-    void submission.wait(context).then(receipt => {
+    void submission.wait(context).then(async receipt => {
       disarm(submissionId);
-      if (titleModel && !closed && receipt.type === 'input' && receipt.status === 'done') {
-        void updateTitle(conv, submissionId, receipt.entry, titleModel).catch(() => { /* Keep the current title. */ });
+      if (closed) return;
+      if (receipt.status === 'unanswered' && receipt.entry) await exclusive(() => discardStrandedSteers(conv.id));
+      if (titleModel && receipt.type === 'input' && receipt.status === 'done') {
+        await updateTitle(conv, submissionId, receipt.entry, titleModel);
       }
-    }, () => disarm(submissionId));
+    }, () => disarm(submissionId)).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
     await expire(conv, submissionId);
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
     if (!prior) return;
+    if (prior.status === 'unanswered' && !prior.entry) throw new RuntimeError(409, 'This queued message was cancelled. Send it again to retry.');
+    const queued = prior.status === 'queued' ? (await tx.doc(InboxDoc, conversationId)).items.find(item => item.id === prior.id) : undefined;
     const entry = prior.entry && await tx.entry(prior.entry);
     const message = entry?.model?.[0];
+    const content = queued?.mode === 'steer' ? queued.content : message?.role === 'user' ? message.content : undefined;
     // Upload IDs identify immutable originals. A retry may prepare them differently after a model change.
     const sameInput = AttachmentMessage.is(entry)
       ? entry.data.text === text && entry.data.attachments.length === attachmentIds.length
         && entry.data.attachments.every((file, i) => file.id === attachmentIds[i])
         && (entry.data.textFiles?.length ?? 0) === textFiles.length
         && (entry.data.textFiles ?? []).every((file, i) => file.name === textFiles[i].name && file.text === textFiles[i].text)
-      : attachmentIds.length === 0 && textFiles.length === 0 && message?.role === 'user' && message.content === text;
+      : !attachmentIds.length && !textFiles.length && content === text;
     if (!sameInput) throw new RuntimeError(409, 'Request ID was already used for another message.');
     return prior.id;
   }
@@ -945,21 +961,26 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
     if (live.run) throw new AdmissionBusy(409, 'This conversation is already running.', live.run.taskId);
+    // A new send can race the failed input's settlement callback.
+    if (live.runFailure && (await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer')) {
+      throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
+    }
     const agent = await tx.doc(AgentDoc, conv.id);
     const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
     if (pending.length >= maxConcurrentRuns) {
       // Delegated tasks have a separate bounded pool. Waiting parents and approval waits hold no run slot.
       let roots = 0;
-      for (const submission of pending) {
-        if ((await tx.conversation(submission.conversationId))?.owner) continue;
-        const { tools } = await tx.doc(LiveDoc, submission.conversationId);
+      for (const id of new Set(pending.map(item => item.conversationId))) {
+        if ((await tx.conversation(id))?.owner) continue;
+        const { tools } = await tx.doc(LiveDoc, id);
         if (tools?.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')
-            || await waitingForUser(tx, submission.conversationId, tools)) continue;
+            || await waitingForUser(tx, id, tools)) continue;
         if (++roots >= maxConcurrentRuns) throw new AdmissionBusy(429, 'The concurrent run limit has been reached.');
       }
     }
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
+      meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };
       else delete meta.routineWorkspace;
@@ -990,7 +1011,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }, previousWorkspace);
     };
   }
-  async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number) {
+  async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number, steerId?: string) {
     validateRequestId(requestId);
     const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
     const attachmentIds = attachments?.ids ?? [];
@@ -1000,17 +1021,29 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     if (requestId.startsWith('routine:')) throw new RuntimeError(400, 'Request IDs that start with routine: belong to scheduled prompts.');
     if (requestId.startsWith('resume:')) throw new RuntimeError(400, 'Request IDs that start with resume: belong to resumed responses.');
+    if (steerId !== undefined && (attachments || textFiles.length)) throw new RuntimeError(400, 'Steering accepts text only.');
     let files: readonly PreparedAttachment[] = [];
     let preparedFor: boolean | undefined;
     async function admit() {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = await writable(id);
-      const pending = await harness.inspect(context);
+      const pending = steerId === undefined ? (await harness.inspect(context)).submissions : [];
       const result = await conv.commit(async tx => {
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
         if (prior) return { id: prior, fresh: false };
 
-        const { model, meta, place } = await admission(tx, conv, pending.submissions);
+        if (steerId !== undefined) {
+          const meta = await tx.doc(Chat, conv.id);
+          checkWorkspaceRevision(meta, workspaceRevision);
+          const { run } = await tx.doc(LiveDoc, conv.id);
+          if (!meta.interactive || meta.archived || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
+            throw new RuntimeError(409, 'This response has ended or changed. Check the chat before sending again.');
+          }
+          const id = await conv.admit(tx, { type: 'input', content: text, requestId, whenBusy: 'steer', whenIdle: 'reject' });
+          return { id, fresh: true };
+        }
+
+        const { model, meta, place } = await admission(tx, conv, pending);
         checkWorkspaceRevision(meta, workspaceRevision);
         const supportsImages = model.input.includes('image');
         if (attachments && preparedFor !== supportsImages) {
@@ -1141,6 +1174,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       for (const pending of submissions) {
         const conv = await harness.conversation(pending.conversationId, context);
         if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
+        if (pending.type === 'input' && pending.status === 'queued' && await discardStrandedSteers(conv.id)) continue;
         // Each conversation restores its own deadline, including independent workers.
         if (!await expire(conv, pending.id, true)) recovered.push({ conv, id: pending.id });
       }
@@ -1249,6 +1283,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (!inputs) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
         await checkRunDeadline(conv.id, inputs);
       });
+    },
+    async removeSteer(id: string, submissionId: string) {
+      const conv = await writable(id);
+      const inbox = await harness.snapshot(InboxDoc, conv.id, context);
+      const steer = inbox?.items.find(item => item.mode === 'steer' && String(item.id) === submissionId);
+      // Pi checks again at withdrawal in case the model has already picked it up.
+      if (!steer || await harness.abortSubmission(steer.id, context, conv.id) !== 'aborted') {
+        throw new RuntimeError(409, 'This message is no longer queued.');
+      }
     },
     async stop(id: string, runId?: string) {
       const conv = await writable(id);

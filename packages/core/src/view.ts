@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, LiveState, TaskId, ToolSlot } from '@earendil-works/pi-durable';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, TaskId, ToolSlot } from '@earendil-works/pi-durable';
 import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -109,6 +109,8 @@ export function workspacePin(meta: WorkspacePin): WorkspacePin {
 
 /** `timeLimit` marks a deadline abort until the conversation's next run. */
 export type Metadata = WorkspacePin & {
+  /** Only interactive runs accept guidance from the web composer. */
+  interactive?: boolean;
   /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
   routineWorkspace?: WorkspacePin;
   switchedSinceRun?: true;
@@ -169,6 +171,8 @@ export function snapshot(
   transcript = messages(view.entries)
 ): ConversationSnapshot {
   const live: LiveState = view.docs['pi.live'] ?? {};
+  const input = meta.interactive && live.run?.inputs[0];
+  const inbox = view.docs['pi.inbox'] as InboxState | undefined;
   // The deadline aborts a run as Stop does. The chat's marker tells the two apart.
   const failure = live.run ? undefined : live.runFailure;
   const reason = failure?.reason;
@@ -183,6 +187,8 @@ export function snapshot(
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
+    ...(input && { steering: { inputId: String(input), queued: (inbox?.items ?? []).flatMap(item =>
+      item.mode === 'steer' && typeof item.content === 'string' ? [{ id: String(item.id), text: item.content }] : []) } }),
     ...(generation?.retry && { retry: { attempt: generation.attempt, ...retrySchedule(generation.retry) } }),
     ...(live.compactions?.length && { compactions: live.compactions.map(({ taskId, trigger, blocking, attempt, retry }) => ({
       taskId: String(taskId), trigger, blocking, attempt, ...(retry && { retry: retrySchedule(retry) })

@@ -58,6 +58,7 @@
   }
   const expandedDelegates = new SvelteSet<string>();
   const cancellingDelegates = new SvelteSet<string>();
+  const removingSteers = new SvelteSet<string>();
   let catalogRequest = 0;
   let agentRequest = 0;
   function catalogRequests(next?: ProviderStatus) {
@@ -220,6 +221,7 @@
     return () => clearTimeout(timer);
   });
   let running = $derived(current?.status === 'running');
+  let steering = $derived(current?.steering);
   let hasConversation = $derived(!!current);
   let chatArchived = $derived(!!current?.archived);
   const delegationNotice = (child: Delegation) => {
@@ -237,10 +239,13 @@
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
-  let controlsDisabled = $derived(busy || running || (!!selected && !current));
+  let composingDisabled = $derived(busy || (!!selected && !current));
+  let controlsDisabled = $derived(composingDisabled || running);
   let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
   let invalidProject = $derived(!selected && activeProjects?.canCreateProjects && !developmentProjectName.test(project ?? ''));
-  let canSend = $derived(!controlsDisabled && !chatArchived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason) && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
+  let canSend = $derived(!composingDisabled && (!running || (!!steering && !attachments.length)) && !chatArchived
+    && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason)
+    && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
 
   type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
   let hostExtensions = $state.raw<readonly string[]>();
@@ -722,6 +727,7 @@
     const action = !attachments.length && actions.find(item => item.command === text);
     if (action) return executeCommand(action);
     if (!canSend) return;
+    const steerId = steering?.inputId;
     busy = true; error = '';
     const trigger = document.activeElement;
     let id = selected;
@@ -779,18 +785,19 @@
       const message = { text, ...(files.length && { textFiles: files }), ...(ids.length && { attachmentIds: ids }) };
       const digest = await messageDigest(message);
       if (drafts.get(id) !== pending) return;
-      // Keep the original timezone across retries, including after travel or a tab reload.
+      // Keep the original target and timezone across retries, even after a reload.
       const attempt = pending.attempt?.digest === digest ? pending.attempt
-        : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone() };
+        : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone(), steerId };
       pending = { ...pending, attempt };
       drafts.set(id, pending);
-      await api('conversations/'+id+'/messages','POST',{ ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone });
+      await api('conversations/'+id+'/messages','POST',{ ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
       if (drafts.get(id) === pending) drafts.delete(id);
       await tick();
       if (selected === id && transcript) scrollToLatest();
     } catch(e) {
-      if (!id && e instanceof ApiError && e.status === 400 && drafts.get('') === pending) {
-        drafts.set('', { ...pending, creation: undefined });
+      if (e instanceof ApiError && drafts.get(id) === pending) {
+        if (e.status === 409 && pending.attempt) drafts.set(id, { ...pending, attempt: undefined });
+        if (e.status === 400 && !id) drafts.set(id, { ...pending, creation: undefined });
       }
       if (!id && e instanceof ApiError && e.status !== 401 && workspaceChoice) await refreshAgent(stamp);
       report(e);
@@ -922,6 +929,14 @@
         : 'Could not show that message in this chat.';
       composer?.focus({ preventScroll: true });
     }
+  }
+  async function removeSteer(submission: string) {
+    const id = selected, trigger = document.activeElement;
+    error = '';
+    removingSteers.add(submission);
+    try { await api(`conversations/${id}/steering/${submission}`, 'DELETE'); }
+    catch (e) { if (selected === id || isUnauthorized(e)) report(e); }
+    finally { removingSteers.delete(submission); await returnToComposer(id, trigger); }
   }
   async function stop() {
     if (current?.status !== 'running') return;
@@ -1128,6 +1143,18 @@
           </p>
         {/if}
         {#if invalidProject}<p role="status" class="error">Choose a valid project name in runtime settings.</p>{/if}
+        {#if steering?.queued.length}
+          <div class="steering-queue" role="status">
+            {#each steering.queued as { id, text } (id)}
+              <p class="connection-status">
+                <span id={'queued-' + id} title={text}>Queued · {text}</span>
+                <button type="button" aria-label="Remove queued message" title="Remove queued message" aria-describedby={'queued-' + id}
+                  disabled={removingSteers.has(id)} onclick={() => removeSteer(id)}><Icon name="close" /></button>
+              </p>
+            {/each}
+          </div>
+        {/if}
+        {#if steering && attachments.length}<p role="status" class="connection-status">Files can be sent once this response finishes.</p>{/if}
         <form data-pipal-region="composer" class="composer" onsubmit={send}
           ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
           ondrop={event => {
@@ -1135,7 +1162,7 @@
             event.preventDefault();
             void attachFiles(Array.from(event.dataTransfer.files));
           }}>
-          <ComposerInput bind:element={composer} {draft} update={updateDraft} {loadingFiles} {uploading}
+          <ComposerInput bind:element={composer} {draft} update={updateDraft} {loadingFiles} {uploading} steering={!!steering}
             supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} commands={slashCommands} {send} {busy} archived={chatArchived}>
             <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
@@ -1153,7 +1180,11 @@
               {#if current?.contextWindow}
                 <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => panel = 'session'}/>
               {/if}
-              {#if running}<button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
+              {#if running}
+                {#if steering && prompt && !attachments.length}
+                  <button class="primary send steer" title="Queue for the next step" disabled={!canSend}>Steer</button>
+                {/if}
+                <button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
               {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
             </div>
           </ComposerInput>

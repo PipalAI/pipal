@@ -234,6 +234,8 @@ export interface ConversationSnapshot extends ConversationSummary {
   messages: ChatMessage[];
   status: 'idle' | 'running' | 'failed' | 'stopped';
   runId?: string;
+  /** The first input stays stable across the run's tool rounds. */
+  steering?: { inputId: string; queued: { id: string; text: string }[] };
   /** Present during generation backoff. attempt is the 1-based attempt that failed. from and at are Unix ms: when the wait was scheduled, and when the next try is due. */
   retry?: RetrySchedule & { attempt: number };
   compactions?: ChatCompaction[];

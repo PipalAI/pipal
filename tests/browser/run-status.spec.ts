@@ -1,10 +1,51 @@
 import { openWorkspace, send } from './actions.ts';
 import { expect, test } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai/utils/transcript';
 import { configure, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
+
+test('keeps steers across reload and removes one without interrupting the response', async ({ page, isMobile }) => {
+  const release = Promise.withResolvers<void>();
+  await withBrowserHost({ mockResponse: async ctx => {
+    const input = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '');
+    if (input.includes('Make it shorter.')) return fauxAssistantMessage('Short answer.');
+    await release.promise;
+    return fauxAssistantMessage('Original answer.');
+  } }, async host => {
+    try {
+      await openWorkspace(page, host);
+      await send(page, 'Explain this.');
+      const message = page.getByRole('textbox', { name: 'Message', exact: true });
+      await message.fill('Make it shorter.');
+      const steer = page.getByRole('button', { name: 'Steer', exact: true });
+      await expect(steer).toBeInViewport({ ratio: 1 });
+      if (isMobile) await steer.click();
+      else await message.press('Enter');
+      const queued = page.getByText(/Queued.*Make it shorter\./);
+      await expect(queued).toBeVisible();
+      await message.fill('Use bullets.');
+      await steer.click();
+      const extra = page.getByText(/Queued.*Use bullets\./);
+      await expect(extra).toBeVisible();
+      await expect(message).toHaveValue('');
+      await page.reload();
+      await expect(extra).toBeVisible();
+      await message.fill('Next draft');
+      await page.getByRole('button', { name: 'Remove queued message' }).last().click();
+      await expect(extra).toHaveCount(0);
+      await expect(message).toHaveValue('Next draft');
+      await expect(queued).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Stop response', exact: true })).toBeEnabled();
+      release.resolve();
+      await expect(page.locator('.markdown')).toHaveText(['Original answer.', 'Short answer.']);
+      await expect(page.getByText('Use bullets.', { exact: true })).toHaveCount(0);
+      await expect(queued).toHaveCount(0);
+    } finally { release.resolve(); }
+  });
+});
 
 for (const mode of ['blocking', 'background']) {
   test(`restores ${mode} summary activity on reload and clears it when the task ends`, async ({ page }) => {

@@ -88,6 +88,7 @@ const snapshotHeader = shape({
   title: string, archived: boolean, model: string, createdAt: Number.isFinite,
   thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
   runId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
+  steering: optional(shape({ inputId: string, queued: list(shape({ id: string, text: string })) })),
   project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
   workspaceRevision: optional(index), workspaceUnavailable: optional(flag), yolo: optional(flag),
   contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),
