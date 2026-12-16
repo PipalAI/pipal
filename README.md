@@ -4,6 +4,8 @@
 
 A minimal, durable AI harness.
 
+![Pipal’s new chat screen in Everforest dark mode, with recent chats in the sidebar and a prompt to draft release notes from Git commits.](docs/screenshots/new-chat.png)
+
 I named Pipal after the [*peepal*](https://en.wikipedia.org/wiki/Ficus_religiosa) (पीपल), the Hindi name for the sacred fig tree. I think of Pipal’s core as the sturdy trunk of that tree. Its extensions are the branches. Each one grows from the same base and adds something of its own, like web search for the assistant or a prompt button in the chat.
 
 I also chose the name for the wordplay in *Pi pal*. Pi is the agent harness I built Pipal on. It keeps conversations going across restarts, and its support for custom tools lets the assistant grow while the core stays small.
