@@ -10,9 +10,10 @@ function precompress(): Plugin {
   let outDir: string;
   let publicDir: string;
   let publicPaths: string[];
+  let brotliQuality: number;
   const compressible = /\.(?:js|css|html)$/;
   const compressors = [
-    ['.br', (source: Buffer) => brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } })],
+    ['.br', (source: Buffer) => brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: brotliQuality } })],
     ['.gz', (source: Buffer) => gzipSync(source, { level: 9 })]
   ] as const;
   const bundlePaths = (bundle: object, dir = outDir) =>
@@ -29,6 +30,7 @@ function precompress(): Plugin {
     name: 'pipal-precompress',
     apply: 'build',
     configResolved(config) {
+      brotliQuality = config.build.watch ? 4 : 11;
       outDir = resolve(config.root, config.build.outDir);
       publicDir = config.build.copyPublicDir ? config.publicDir : '';
     },

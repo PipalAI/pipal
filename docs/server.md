@@ -2,7 +2,7 @@
 
 From the repository root, run `pnpm build` followed by `pnpm start`. Open the `url` printed by the server (default `http://127.0.0.1:8080/`). At first startup Pipal generates a 256-bit access token in `data/access-token`. Read it locally and paste it into the sign-in field. The startup log gives the file path. Treat the token as a password.
 
-The web build writes Brotli and gzip sidecar files for JavaScript, CSS and HTML assets of at least 1 KiB. The server negotiates precompressed files when available. Hashed assets are cached as immutable, and other static files use `no-cache`. API and event stream responses are unchanged.
+The web build writes Brotli and gzip sidecar files for JavaScript, CSS and HTML assets of at least 1 KiB. Vite uses Brotli quality 4 in watch mode for faster rebuilds and quality 11 for one-off builds. The server negotiates precompressed files when available. Hashed assets are cached as immutable, and other static files use `no-cache`. API and event stream responses are unchanged.
 
 ## Startup cache
 
