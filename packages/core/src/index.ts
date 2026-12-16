@@ -857,8 +857,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (closed) return;
     // A chat without routines keeps no routines document. Only the scheduler, on this line, starts a routine's run.
     const scheduled = await hasRoutines(harness, conv.id);
+    // Reuse the first deadline check's receipt for the sender. Pi disallows table reads after admission writes.
+    let entry: EntryId | undefined;
     const state = await conv.commit(async tx => {
       const receipt = await tx.submission(submissionId);
+      entry = receipt?.entry;
       // A queued steer may start the next run when Pi commits a final answer.
       if (receipt?.status !== 'placed' && !(receipt?.type === 'input' && receipt.status === 'queued')) return;
       const meta = await tx.doc(Chat, conv.id);
@@ -890,9 +893,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
         if (run) await harness.abortTask(run.taskId, context);
       }
-      return state === 'expired';
-    }
-    if (state === 'expired') await conv.abort(context);
+    } else if (state === 'expired') await conv.abort(context);
     else if (state !== undefined && !closed) {
       disarm(submissionId);
       timers.set(submissionId, clock.setTimer(() => {
@@ -900,6 +901,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return exclusive(() => expire(conv, submissionId)).catch(() => { /* Store errors end the harness. */ });
       }, Math.max(1, state - clock.now())));
     }
+    return { expired: state === 'expired', entry };
   }
   async function updateTitle(conv: Conversation, id: SubmissionId, entry: EntryId, model: ReturnType<typeof getModel>) {
     const job = await conv.commit(async tx => {
@@ -924,7 +926,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
     }, context);
   }
-  async function arm(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
+  async function arm(conv: Conversation, submissionId: SubmissionId) {
+    await armAndReadEntry(conv, submissionId);
+  }
+  async function armAndReadEntry(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
     void submission.wait(context).then(async receipt => {
@@ -935,7 +940,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         await updateTitle(conv, submissionId, receipt.entry, titleModel);
       }
     }, () => disarm(submissionId)).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
-    await expire(conv, submissionId);
+    return (await expire(conv, submissionId))?.entry;
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
@@ -953,7 +958,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         && (entry.data.textFiles ?? []).every((file, i) => file.name === textFiles[i].name && file.text === textFiles[i].text)
       : !attachmentIds.length && !textFiles.length && content === text;
     if (!sameInput) throw new RuntimeError(409, 'Request ID was already used for another message.');
-    return prior.id;
+    return prior;
   }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
   async function admission(tx: Tx, conv: Conversation, pending: HarnessInspection['submissions']) {
@@ -1030,7 +1035,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const pending = steerId === undefined ? (await harness.inspect(context)).submissions : [];
       const result = await conv.commit(async tx => {
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
-        if (prior) return { id: prior, fresh: false };
+        if (prior) return { id: prior.id, entry: prior.entry, fresh: false };
 
         if (steerId !== undefined) {
           const meta = await tx.doc(Chat, conv.id);
@@ -1066,12 +1071,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const eligible = meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux';
         return { id, fresh: true, titleModel: eligible ? model : undefined };
       }, context);
-      if (result.fresh) await arm(conv, result.id, result.titleModel);
+      if (result.fresh) return { ...result, entry: await armAndReadEntry(conv, result.id, result.titleModel) };
       return result;
     }
     for (;;) {
       const result = await exclusive(admit);
-      if (result.id !== undefined) return { id: String(result.id), requestId };
+      if (result.id !== undefined) {
+        // A steer can acquire an entry later. Keep its original receipt stable across retries.
+        return { id: String(result.id), requestId, ...(steerId === undefined && result.entry && { messageId: result.entry + '.0' }) };
+      }
       // PDF extraction and rendering run outside the store transaction and the workspace admission lock.
       preparedFor = result.supportsImages;
       files = await result.prepare();
@@ -1176,7 +1184,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
         if (pending.type === 'input' && pending.status === 'queued' && await discardStrandedSteers(conv.id)) continue;
         // Each conversation restores its own deadline, including independent workers.
-        if (!await expire(conv, pending.id, true)) recovered.push({ conv, id: pending.id });
+        if (!(await expire(conv, pending.id, true))?.expired) recovered.push({ conv, id: pending.id });
       }
       // Both submission waits and conversation aborts resume Pi's scheduler. Mark every expired run first.
       for (const { conv, id } of recovered) await arm(conv, id);

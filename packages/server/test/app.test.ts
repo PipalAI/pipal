@@ -232,7 +232,7 @@ async function snapshots(path: string) {
   const res = await app.request(prefix + path, { headers: { Cookie: cookie, 'Last-Event-ID': 'stale' } });
   expect(res.status).toBe(200);
   expect(res.headers.get('Content-Type')).toContain('text/event-stream');
-  expect(res.headers.get('Cache-Control')).toBe('no-store');
+  expect(res.headers.get('Cache-Control')).toBe('no-store, no-transform');
   const reader = res.body!.getReader();
   return {
     cancel: () => reader.cancel(),
@@ -262,7 +262,8 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   const payload = { requestId: 'same-request', text: 'hello '.repeat(15) + '\r\n\nevent: resync\ndata: hello' };
   const receipt = await request('POST', path + '/messages', payload);
   expect(receipt.status).toBe(202);
-  expect(await (await request('POST', path + '/messages', payload)).json()).toEqual(await receipt.json());
+  const accepted = await receipt.json();
+  expect(await (await request('POST', path + '/messages', payload)).json()).toEqual(accepted);
   expect((await request('POST', path + '/messages', { ...payload, text: 'different' })).status).toBe(409);
   while ((await stream.next()).status !== 'running') { /* Wait for the upstream run view. */ }
   await stream.cancel();
@@ -271,6 +272,7 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   while (view.status !== 'idle' || !view.messages.some(m => m.role === 'assistant')) view = await reconnected.next();
   await reconnected.cancel();
   expect(view.messages.map(m => m.role)).toEqual(['user', 'assistant']);
+  expect(accepted.messageId).toBe(view.messages[0].id);
   expect(view.messages[0].text).toBe(payload.text);
   expect(view.messages[1].text).toContain('Local echo:');
   expect((await (await request('GET', path)).json()).messages).toEqual(view.messages);
@@ -352,13 +354,15 @@ it('returns event stream headers without subscribing on HEAD', async () => {
   const response = await request('HEAD', path);
   expect(response.status).toBe(200);
   expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+  expect(response.headers.get('Cache-Control')).toBe('no-store, no-transform');
   expect(response.body).toBeNull();
   expect(watch).not.toHaveBeenCalled();
 });
 
 it('closes an open SSE subscription when its session signs out', async () => {
   const { id } = await (await request('POST', '/conversations', {})).json();
-  const res = await request('GET', '/conversations/' + id + '/events');
+  const res = await request('GET', '/conversations/' + id + '/events?delta=1');
+  expect(res.headers.get('Cache-Control')).toBe('no-store, no-transform');
   const reader = res.body!.getReader();
   expect((await reader.read()).done).toBe(false);
   await request('DELETE', '/session');

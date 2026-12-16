@@ -7,6 +7,8 @@ import { conversationHeartbeatMs } from '@pipal/core/contracts';
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Path = (string | number)[];
 type Edit = ['set', Path, Json] | ['delete', Path] | ['slice', Path, number, number, string | Json[]];
+const streamCacheControl = 'no-store, no-transform';
+
 function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
   if (before === after) return;
   if (typeof before === 'string' && typeof after === 'string' && before.length >= 32) {
@@ -57,7 +59,7 @@ export function conversationEvents(
     // Hono dispatches HEAD to GET and discards the body. Avoid leaving a watch without a reader.
     if (c.req.method === 'HEAD') {
       await runtime.get(id);
-      return c.body(null, 200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+      return c.body(null, 200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', 'Cache-Control': streamCacheControl });
     }
     const owner = session(c);
     const disconnect = new AbortController();
@@ -121,7 +123,8 @@ export function conversationEvents(
         await snapshots.return(undefined);
       }
     });
-    response.headers.set('Cache-Control', 'no-store');
+    // Intermediaries that recompress the stream can delay small updates and heartbeats.
+    response.headers.set('Cache-Control', streamCacheControl);
     return response;
   };
 }

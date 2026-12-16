@@ -24,6 +24,7 @@
   import RuntimePicker from './lib/RuntimePicker.svelte';
   import Icon from './lib/Icon.svelte';
   import TranscriptView from './lib/TranscriptView.svelte';
+  import SentMessage from './lib/SentMessage.svelte';
   import DelegateTranscript from './lib/DelegateTranscript.svelte';
   import { Transcript } from './lib/transcript.svelte';
   import { watchConversation } from './lib/watch-conversation';
@@ -145,7 +146,19 @@
   let closeButton = $state<HTMLButtonElement>(null!);
   let titleInput = $state<HTMLInputElement>(null!);
   let heading = $state<HTMLHeadingElement>(null!);
-  let stopWatching: (() => void) | undefined;
+  let stopWatching: ReturnType<typeof watchConversation> | undefined;
+  // Keep the draft (including the retry key) intact until the POST is acknowledged.
+  // This preview never enters the stream replica, paging, or message links.
+  let outgoing = $state.raw<{ text: string; files: string[]; previousUser?: string; messageId?: string }>();
+  let latestUser = $derived(current?.messages.findLast(item => item.role === 'user')?.id);
+  // The stream can deliver the committed message before the POST returns.
+  let preview = $derived(outgoing && (outgoing.messageId || latestUser === outgoing.previousUser) ? outgoing : undefined);
+  $effect(() => {
+    if (!outgoing?.messageId || visibility !== 'visible') return;
+    // A half-open stream can otherwise leave an accepted send invisible until the heartbeat timeout.
+    const timer = window.setTimeout(() => stopWatching?.resync(), 1000);
+    return () => window.clearTimeout(timer);
+  });
   let epoch = $state(0);
   // Resolves when the selected chat's first snapshot arrives.
   let shown = Promise.withResolvers<void>();
@@ -239,7 +252,7 @@
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
-  let composingDisabled = $derived(busy || (!!selected && !current));
+  let composingDisabled = $derived(busy || !!outgoing || (!!selected && !current));
   let controlsDisabled = $derived(composingDisabled || running);
   let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
   let invalidProject = $derived(!selected && activeProjects?.canCreateProjects && !developmentProjectName.test(project ?? ''));
@@ -371,6 +384,7 @@
     expandedDelegates.clear();
     stopWatching?.();
     stopWatching = undefined;
+    outgoing = undefined;
     chat = new Transcript();
     selected = '';
     error = '';
@@ -635,12 +649,18 @@
     if (transcriptHeight !== undefined && height !== transcriptHeight && selected && transcript && follow) scrollToLatest();
     transcriptHeight = height;
   }
+  function reachedMessage(snapshot: ConversationSnapshot | undefined, messageId: string) {
+    // Entry IDs increase even if a very busy run pushes the input out of the latest page.
+    const tail = snapshot?.messages.at(-1);
+    return tail && Number(tail.id.split('.')[0]) >= Number(messageId.split('.')[0]);
+  }
   function select(id:string, initial?:ConversationSnapshot) {
     reset(); const stamp = epoch;
     selected = id; connection = 'Connecting';
     try { sessionStorage.setItem('pipal.current:v2',id); } catch { /* Storage is optional. */ }
     const first = shown = Promise.withResolvers();
     function apply(s:ConversationSnapshot) {
+      if (outgoing?.messageId && reachedMessage(s, outgoing.messageId)) outgoing = undefined;
       chat.apply(s, !follow); remember(s); first.resolve();
       if (follow) void tick().then(() => {
         if (stamp === epoch && follow && transcript) scrollToLatest();
@@ -650,13 +670,11 @@
     if (bound?.project) rememberProject(bound.project, bound.location);
     if (initial) apply(initial);
     stopWatching = watchConversation(id, next => {
-      if (connection === 'Reconnecting') refreshAgent(stamp);
       connection = 'Connected';
       apply(next);
-    }, () => {
-      connection = 'Reconnecting';
-      refreshAgent(stamp);
-    }, () => { connection = 'Disconnected'; error = 'Reload to use this server version.'; });
+    }, () => { connection = 'Reconnecting'; },
+    () => { connection = 'Disconnected'; error = 'Reload to use this server version.'; },
+    () => void refreshAgent(stamp));
   }
   // Preserve a composed draft's displayed destination across changes from other browsers.
   async function refreshAgent(stamp: number, applyDefault = false) {
@@ -733,6 +751,10 @@
     let id = selected;
     const workspaceRevision = managedWorkspaces ? selectedRow?.workspaceRevision ?? 0 : undefined;
     const stamp = epoch;
+    // A retry may already be in the transcript. Steers belong to the queue until picked up.
+    const input = { text, files: pending.attachments.map(file => file.name), previousUser: latestUser };
+    if (!steerId && !pending.attempt) outgoing = input;
+    void tick().then(() => { if (stamp === epoch && transcript) scrollToLatest(); });
     try {
       if (!id) {
         const title = (text || pending.attachments[0].name).split(/\r?\n/,1)[0].slice(0,72);
@@ -772,6 +794,7 @@
           archived = false;
           writeLocation(id, false, true);
           select(id, result);
+          outgoing = input;
         } else remember(result);
       }
       let ids: string[] = [];
@@ -788,12 +811,16 @@
       // Keep the original target and timezone across retries, even after a reload.
       const attempt = pending.attempt?.digest === digest ? pending.attempt
         : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone(), steerId };
+      // An edited, previously unconfirmed draft gets a fresh request ID.
+      if (pending.attempt && pending.attempt !== attempt && !steerId && selected === id) outgoing = input;
       pending = { ...pending, attempt };
       drafts.set(id, pending);
-      await api('conversations/'+id+'/messages','POST',{ ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
+      const receipt = await api<{ messageId?: string }>('conversations/'+id+'/messages','POST',
+        { ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
+      if (selected === id && receipt.messageId && !reachedMessage(current, receipt.messageId)) {
+        outgoing = { ...input, messageId: receipt.messageId };
+      }
       if (drafts.get(id) === pending) drafts.delete(id);
-      await tick();
-      if (selected === id && transcript) scrollToLatest();
     } catch(e) {
       if (e instanceof ApiError && drafts.get(id) === pending) {
         if (e.status === 409 && pending.attempt) drafts.set(id, { ...pending, attempt: undefined });
@@ -801,7 +828,10 @@
       }
       if (!id && e instanceof ApiError && e.status !== 401 && workspaceChoice) await refreshAgent(stamp);
       report(e);
-    } finally { uploading = false; busy = false; await returnToComposer(id, trigger); }
+    } finally {
+      if (outgoing === input) outgoing = undefined;
+      uploading = false; busy = false; await returnToComposer(id, trigger);
+    }
   }
   async function change(patch:ConversationPatch) {
     if (!selected) {
@@ -1082,7 +1112,7 @@
       </div>
       <SidebarResizer resize={width => { sidebarWidth = width; }} />
     </aside>
-    <main class="work" class:new-conversation={!selected} inert={drawer}>
+    <main class="work" class:new-conversation={!selected && !preview} inert={drawer}>
       <header data-pipal-region="header">
         <button class="menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={drawer} bind:this={menuButton} onclick={() => setDrawer(true)}><Icon name="menu" /></button>
         {#if renaming}
@@ -1103,7 +1133,7 @@
             // A queued scroll from the previous location must not resume following during a jump.
             if (!messageJump) follow = followsTranscript(event.currentTarget);
           }}>
-          {#if !selected}
+          {#if !selected && !preview}
             <div data-pipal-region="welcome" class="welcome">
               <h1 data-pipal-region="welcome-title" class="welcome-title"><Mark size={38} />New conversation</h1>
               <ExtensionSlot extensions={uiRegistry.newConversation} context={uiContext} />
@@ -1112,6 +1142,12 @@
             <div class="thread transcript-flow">
               {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
               <TranscriptView transcript={chat} {delegateActivity} connected={connection === 'Connected'} anchor/>
+              {#if preview}
+                <article class="user">
+                  <SentMessage speaker="You" text={preview.text} pendingFiles={preview.files}
+                    delivery={preview.messageId ? 'Sent' : 'Sending…'}/>
+                </article>
+              {/if}
             </div>
           {/if}
         </div>
@@ -1162,7 +1198,8 @@
             event.preventDefault();
             void attachFiles(Array.from(event.dataTransfer.files));
           }}>
-          <ComposerInput bind:element={composer} {draft} update={updateDraft} {loadingFiles} {uploading} steering={!!steering}
+          <ComposerInput bind:element={composer} draft={outgoing && !outgoing.messageId ? { text: '', attachments: [] } : draft}
+            update={updateDraft} {loadingFiles} {uploading} steering={!!steering}
             supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} commands={slashCommands} {send} {busy} archived={chatArchived}>
             <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}

@@ -3,8 +3,9 @@
   import MessageActions from './MessageActions.svelte';
   import { apiPath } from './api';
 
-  let { text, timestamp, messageId, attachments, textFiles, speaker }: {
+  let { text, timestamp, messageId, attachments, textFiles, speaker, pendingFiles, delivery }: {
     text: string; timestamp?: number; messageId?: string; attachments?: AttachmentInfo[]; textFiles?: TextFile[]; speaker: string;
+    pendingFiles?: string[]; delivery?: string;
   } = $props();
 
   // Older clients sent the prompt and file contents as one string. Fold only
@@ -23,8 +24,9 @@
 {/snippet}
 
 <div class="bubble">
-  <div class="speaker">{speaker}</div>
+  <div class="speaker">{speaker}{#if delivery}<span role="status">· {delivery}</span>{/if}</div>
   {#if prompt}<div class="plain">{prompt}</div>{/if}
+  {#each pendingFiles ?? [] as name}<div class="pending-file">{name}</div>{/each}
   {#each textFiles ?? [] as file}
     {@render filePreview(file.name, file.text)}
   {/each}
@@ -43,12 +45,13 @@
     </ul>
   {/if}
 </div>
-<MessageActions text={formatMessageText(text, textFiles)} {timestamp} {messageId} />
+{#if !delivery}<MessageActions text={formatMessageText(text, textFiles)} {timestamp} {messageId} />{/if}
 
 <style>
   .bubble { width:fit-content; max-width:100%; margin-inline-start:auto; padding:.75rem 1rem;
     background:var(--sidebar); border:1px solid var(--line); border-radius:var(--radius); }
   .text-file pre { max-height:45dvh; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .pending-file { font-size:.82rem; color:var(--muted); }
   .sent-files { display:flex; flex-wrap:wrap; gap:.65rem; margin:.35rem 0 0; padding:0; list-style:none; }
   .sent-files li, .sent-files a { display:flex; flex-direction:column; align-items:flex-start; max-width:100%; }
   .sent-files a { gap:.3rem; font-size:.82rem; overflow-wrap:anywhere; }

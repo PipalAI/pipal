@@ -655,8 +655,10 @@ it('delivers queued steers once, in order, after the current tool round and acro
   const { id } = await runtime.create();
   const first = await runtime.submit(id, 'check', 'first');
   const request = await approval(runtime, id);
+  expect(first.messageId).toBe((await runtime.get(id)).messages[0].id);
   const steer = (text: string, key: string) => runtime.submit(id, text, key, undefined, [], undefined, undefined, first.id);
   const receipt = await steer('short', 'a');
+  expect(receipt).not.toHaveProperty('messageId');
   const duplicate = await steer('short', 'duplicate');
   const french = await steer('French', 'b');
   await runtime.close();
@@ -674,6 +676,7 @@ it('delivers queued steers once, in order, after the current tool round and acro
   const final = await settled(runtime, id);
   expect(calls).toEqual(['check']);
   expect(final.messages.at(-1)?.text).toBe('check/short/French');
+  expect(await runtime.submit(id, 'check', 'first')).toEqual(first);
   expect(final.steering).toBeUndefined();
   await expect(runtime.removeSteer(id, receipt.id)).rejects.toMatchObject({ status: 409 });
   expect(await steer('short', 'a')).toEqual(receipt);

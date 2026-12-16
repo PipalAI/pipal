@@ -341,13 +341,86 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   expect(errors).toEqual([]);
 });
 
+test('shows a pending first send immediately and restores the draft on rejection', async ({page,harness,message}) => {
+  await openWorkspace(page, harness);
+  const create = Promise.withResolvers<void>();
+  await page.route('**/api/v1/conversations', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await create.promise;
+    await route.continue();
+  });
+  await page.route('**/conversations/*/messages', route => route.fulfill({ status: 429, json: { error: 'Try again later.' } }));
+  const text = 'First question';
+  await sendMessage(page, text);
+  const bubble = page.locator('article.user');
+  try {
+    await expect(bubble).toContainText(text);
+    await expect(bubble.getByRole('status')).toContainText('Sending…');
+    await expect(message).toHaveValue('');
+    await expect(bubble).not.toHaveAttribute('data-message-id');
+  } finally { create.resolve(); }
+  await expect(page.getByRole('alert')).toHaveText('Try again later.');
+  await expect(bubble).toHaveCount(0);
+  await expect(message).toHaveValue(text);
+  await expect(message).toBeEditable();
+});
+
+test('recovers a missing send update without reposting or duplicating repeated messages', async ({page,harness}) => {
+  const [chat] = await seedChats(page.request, harness, ['Silent stream']);
+  // Drop deltas on the first connection without closing it or firing an error.
+  await page.addInitScript(() => {
+    let first = true;
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (first) this.addEventListener('delta', event => event.stopImmediatePropagation());
+        first = false;
+      }
+    };
+  });
+  let streams = 0;
+  page.on('request', req => { if (req.url().endsWith('/events?delta=1')) streams++; });
+  const posts = conversationPosts(page);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  await expect(page.locator('main footer .connection-status')).toHaveText('Connected · idle');
+  const text = 'Same words';
+  await sendMessage(page, text);
+  const users = page.locator('article.user');
+  await expect(users).toContainText(text);
+  await expect(users.getByRole('status')).toContainText('Sent');
+  await expect(page.locator('.markdown')).toHaveText('Local echo: ' + text);
+  await expect(users).toHaveCount(1);
+  expect(streams).toBe(2);
+  expect(posts).toHaveLength(1);
+
+  // On the healthy stream the second message can arrive before the HTTP response.
+  const reply = Promise.withResolvers<void>();
+  await page.route('**/conversations/*/messages', async route => {
+    const response = await route.fetch();
+    await reply.promise;
+    await route.fulfill({ response });
+  });
+  await sendMessage(page, text);
+  try {
+    await expect(page.locator('.markdown')).toHaveCount(2);
+    await expect(users).toHaveCount(2);
+    await expect(users.locator('.speaker')).toHaveText(['You','You']);
+  } finally { reply.resolve(); }
+  await expect(page.getByLabel('Message', {exact:true})).toBeEditable();
+  await expect(users).toHaveCount(2);
+  expect(streams).toBe(2);
+  expect(posts).toHaveLength(2);
+});
+
 test('shows reconnecting by the composer and keeps the title on its own line', async ({page,harness}) => {
   const [chat] = await seedChats(page.request, harness, ['Status placement']);
   const { messages } = chat;
   let attempts = 0;
-  await page.route('**/conversations/' + chat.id + '/events?delta=1', route => {
+  const restored = Promise.withResolvers<void>();
+  await page.route('**/conversations/' + chat.id + '/events?delta=1', async route => {
     if (++attempts === 1) return route.fulfill({status:503, body:'Restarting'});
     if (attempts > 2) return route.fallback();
+    await restored.promise;
     return route.fulfill({
       contentType:'text/event-stream',
       body:'retry: 1500\nevent: snapshot\ndata: ' + JSON.stringify({version:1, snapshot:{
@@ -357,8 +430,10 @@ test('shows reconnecting by the composer and keeps the title on its own line', a
   });
   await page.goto(harness.url + '/chats/' + chat.id);
   const status = page.locator('main footer').getByRole('status');
-  await expect(status).toHaveText('Reconnecting…');
-  await expect(status).toBeVisible();
+  try {
+    await expect(status).toHaveText('Reconnecting…');
+    await expect(status).toBeVisible();
+  } finally { restored.resolve(); }
   await expect(page.locator('main header').getByRole('heading', {name:chat.title})).toBeVisible();
   await expect(page.locator('main header').getByRole('status')).toHaveCount(0);
   await expect(page.getByText('Live update',{exact:true})).toBeVisible({timeout:10000});

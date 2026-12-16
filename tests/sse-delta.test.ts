@@ -235,7 +235,7 @@ it('resyncs after a serialization error and starts the next watch with a full sn
   expect(replica.receive(fresh.type, fresh.data)).toEqual({ ...first, partial: 'New baseline' });
 });
 
-function mockEventSource() {
+function watchTestConversation() {
   class Source extends EventTarget {
     static CLOSED = 2;
     static opened: Source[] = [];
@@ -252,15 +252,20 @@ function mockEventSource() {
   const document = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', { setTimeout, clearTimeout });
-  return { Source, document };
-}
-
-it('reconnects the browser after invalid edits or resync and keeps unsupported versions distinct', async () => {
-  const { Source } = mockEventSource();
+  function setHidden(hidden: boolean) {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
   const views: ConversationSnapshot[] = [];
   const reconnecting = vi.fn();
   const incompatible = vi.fn();
-  const stop = watchConversation(first.id, view => views.push(view), reconnecting, incompatible);
+  const refresh = vi.fn();
+  const stop = watchConversation(first.id, view => views.push(view), reconnecting, incompatible, refresh);
+  return { Source, setHidden, views, reconnecting, incompatible, refresh, stop };
+}
+
+it('reconnects the browser after invalid edits or resync and keeps unsupported versions distinct', async () => {
+  const { Source, views, reconnecting, incompatible, refresh, stop } = watchTestConversation();
   try {
     const original = Source.opened[0];
     expect(original.url).toMatch(/\/events\?delta=1$/);
@@ -273,11 +278,11 @@ it('reconnects the browser after invalid edits or resync and keeps unsupported v
     ] });
     expect(original.readyState).toBe(Source.CLOSED);
     expect(views).toEqual([previous]);
-    expect(reconnecting).toHaveBeenCalledTimes(1);
+    expect(reconnecting).not.toHaveBeenCalled();
     expect(incompatible).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(3000);
     const reconnected = Source.opened[1];
     original.send('snapshot', { version: 1, snapshot: previous });
+    original.onerror?.();
     reconnected.send('snapshot', { version: 1, snapshot: { ...first, title: 'Reconnected', messages: [] } });
     reconnected.send('delta', { version: 1, revision: 1, edits: [['set', ['partial'], 'Continues']] });
     expect(views[1].retry).toBeUndefined();
@@ -286,27 +291,86 @@ it('reconnects the browser after invalid edits or resync and keeps unsupported v
       ['Delta', '', 2], ['Reconnected', '', 0], ['Reconnected', 'Continues', 0]
     ]);
 
+    await vi.advanceTimersByTimeAsync(conversationHeartbeatMs);
+    expect(reconnecting).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledOnce();
     reconnected.send('resync', { version: 1 });
     expect(reconnected.readyState).toBe(Source.CLOSED);
-    await vi.advanceTimersByTimeAsync(3000);
     const third = Source.opened[2];
     third.send('snapshot', { version: 1, snapshot: first });
-    third.onerror?.();
-    third.send('delta', { version: 1, revision: 1, edits: [['set', ['partial'], 'Needs a baseline']] });
+    third.send('delta', { version: 1, revision: 1, edits: [['set', ['partial'], 'Resumed']] });
+    expect(views.at(-1)?.partial).toBe('Resumed');
+    third.send('snapshot', { version: 2, snapshot: first });
     expect(third.readyState).toBe(Source.CLOSED);
-    await vi.advanceTimersByTimeAsync(3000);
-    const fourth = Source.opened[3];
-    fourth.send('snapshot', { version: 2, snapshot: first });
-    expect(fourth.readyState).toBe(Source.CLOSED);
     expect(incompatible).toHaveBeenCalledOnce();
+    stop.resync();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(Source.opened).toHaveLength(3);
   } finally { stop(); }
 });
 
+it.each([0, 2])('immediately replaces a failed EventSource (readyState %i) and backs off repeated failures', state => {
+  const { Source, refresh, reconnecting, stop } = watchTestConversation();
+  try {
+    const initial = Source.opened[0];
+    initial.readyState = state;
+    initial.onerror?.();
+    expect(initial.readyState).toBe(Source.CLOSED);
+    const next = Source.opened[1];
+    vi.advanceTimersByTime(500);
+    expect(refresh).not.toHaveBeenCalled();
+    next.send('snapshot', { version: 1, snapshot: first });
+    expect(refresh).toHaveBeenCalledOnce();
+    // A host that sends a baseline then immediately closes must not cause a tight retry loop.
+    next.onerror?.();
+    vi.advanceTimersByTime(749);
+    expect(reconnecting).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(reconnecting).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    stop.resync();
+    vi.advanceTimersByTime(2249);
+    expect(Source.opened).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    // A replacement stream cannot continue from the previous baseline.
+    Source.opened[2].send('delta', { version: 1, revision: 1, edits: [['set', ['partial'], 'Needs a baseline']] });
+    expect(Source.opened[2].readyState).toBe(Source.CLOSED);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(3000);
+    expect(Source.opened).toHaveLength(4);
+    expect(reconnecting).toHaveBeenCalledOnce();
+  } finally { stop(); }
+});
+
+it('replaces a stalled stream on demand once and cancels pending notices on hide or stop', () => {
+  const { Source, setHidden, reconnecting, views, stop } = watchTestConversation();
+  Source.opened[0].send('snapshot', { version: 1, snapshot: first });
+  stop.resync();
+  stop.resync();
+  expect(Source.opened[0].readyState).toBe(Source.CLOSED);
+  expect(Source.opened).toHaveLength(2);
+  setHidden(true);
+  stop.resync();
+  vi.advanceTimersByTime(3000);
+  expect(Source.opened[1].readyState).toBe(Source.CLOSED);
+  expect(Source.opened).toHaveLength(2);
+  setHidden(false);
+  // A send accepted during tab resume should not wait for the 45-second timeout.
+  stop.resync();
+  expect(Source.opened[2].readyState).toBe(Source.CLOSED);
+  Source.opened[3].send('snapshot', { version: 1, snapshot: first });
+  stop.resync();
+  stop();
+  stop.resync();
+  Source.opened[4].send('snapshot', { version: 1, snapshot: first });
+  vi.advanceTimersByTime(3000);
+  expect(Source.opened).toHaveLength(5);
+  expect(views).toHaveLength(2);
+  expect(reconnecting).not.toHaveBeenCalled();
+});
+
 it('requires a first snapshot and recovers a silent visible stream while leaving hidden tabs idle', async () => {
-  const { Source, document } = mockEventSource();
-  const reconnecting = vi.fn();
-  const apply = vi.fn();
-  const stop = watchConversation(first.id, apply, reconnecting, vi.fn());
+  const { Source, setHidden, reconnecting, views, refresh, stop } = watchTestConversation();
   const timeout = 3 * conversationHeartbeatMs;
   const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
   try {
@@ -315,28 +379,32 @@ it('requires a first snapshot and recovers a silent visible stream while leaving
     initial.send('ping', {}); // A connection without a baseline cannot apply deltas.
     await advance(1);
     expect(initial.readyState).toBe(Source.CLOSED);
-    await advance(3000);
+    expect(Source.opened).toHaveLength(2);
+    await advance(750);
+    expect(reconnecting).toHaveBeenCalledOnce();
     const healthy = Source.opened[1];
     healthy.send('snapshot', { version: 1, snapshot: first });
     await advance(timeout - 1);
     healthy.send('ping', {});
     await advance(timeout - 1);
     expect(healthy.readyState).toBe(1);
-    expect(apply).toHaveBeenCalledOnce();
+    expect(views).toHaveLength(1);
     await advance(1);
     expect(healthy.readyState).toBe(Source.CLOSED);
-    expect(reconnecting).toHaveBeenCalledTimes(2);
-    document.hidden = true;
-    document.dispatchEvent(new Event('visibilitychange'));
-    await advance(timeout * 2);
-    expect(Source.opened).toHaveLength(2);
-    document.hidden = false;
-    document.dispatchEvent(new Event('visibilitychange'));
     expect(Source.opened).toHaveLength(3);
-    expect(reconnecting).toHaveBeenCalledTimes(3);
+    setHidden(true);
+    await advance(timeout * 2);
+    expect(Source.opened).toHaveLength(3);
+    refresh.mockClear();
+    setHidden(false);
+    expect(Source.opened).toHaveLength(4);
+    Source.opened[3].send('snapshot', { version: 1, snapshot: first });
+    await advance(1000);
+    expect(reconnecting).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledOnce();
   } finally { stop(); }
   await advance(timeout * 2);
-  expect(Source.opened).toHaveLength(3);
+  expect(Source.opened).toHaveLength(4);
 });
 
 it.each(['{', '{"version":1,"snapshot":null}'])('treats a malformed snapshot payload as incompatible (%s)', data => {

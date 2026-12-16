@@ -130,12 +130,8 @@ function edit(value: unknown, path: unknown[], at: number, op: unknown[]): unkno
 export function conversationReplica(id: string) {
   let snapshot: ConversationSnapshot | undefined;
   let revision = 0;
-  function reset() {
-    snapshot = undefined;
-  }
   return {
     get hasSnapshot() { return snapshot !== undefined; },
-    reset,
     receive(type: string, data: string): ConversationSnapshot | 'incompatible' | 'resync' {
       const invalidShape = () => type === 'snapshot' ? 'incompatible' as const : invalid();
       let frame: unknown;
@@ -144,7 +140,7 @@ export function conversationReplica(id: string) {
       if (!object(frame) || !index(frame.version)) return invalidShape();
       if (frame.version !== 1) return 'incompatible';
       if (type === 'resync') {
-        reset();
+        snapshot = undefined;
         return 'resync';
       }
       let next: unknown = frame.snapshot;
@@ -170,9 +166,12 @@ export function conversationReplica(id: string) {
 }
 
 export function watchConversation(id: string, apply: (snapshot: ConversationSnapshot) => void,
-  reconnecting: () => void, incompatible: () => void) {
+  reconnecting: () => void, incompatible: () => void, refresh?: () => void) {
   let stream: EventSource | undefined;
   let retry: number | undefined;
+  let lastFailure = -Infinity;
+  // One recovery spans all failed attempts until a fresh snapshot arrives.
+  let recovery: { notice?: number; requested?: boolean } | undefined;
 
   function close() {
     window.clearTimeout(retry);
@@ -180,19 +179,42 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
     stream = undefined;
   }
 
+  function finishRecovery() {
+    window.clearTimeout(recovery?.notice);
+    recovery = undefined;
+  }
+
   function stop() {
     close();
+    finishRecovery();
     document.removeEventListener('visibilitychange', visibilityChanged);
   }
 
   function visibilityChanged() {
-    // The hidden tab stopped its watch. Its last activity may have ended before this new baseline.
-    if (!document.hidden) reconnecting();
-    connect();
+    if (document.hidden) {
+      close();
+      finishRecovery();
+    } else reconnect();
+  }
+
+  function reconnect(delay = 0, requested = false) {
+    close();
+    // A tab resume or brief interruption often recovers before it needs a visible status.
+    if (!recovery) {
+      recovery = {};
+      recovery.notice = window.setTimeout(() => {
+        if (!recovery) return;
+        recovery.notice = undefined;
+        reconnecting();
+        refresh?.();
+      }, 750);
+    } else if (recovery.notice === undefined) refresh?.();
+    if (requested) recovery.requested = true;
+    if (delay) retry = window.setTimeout(connect, delay);
+    else connect();
   }
 
   function connect() {
-    close();
     if (document.hidden) return;
     const source = stream = new EventSource(apiPath('conversations/' + id + '/events?delta=1'));
     const replica = conversationReplica(id);
@@ -207,9 +229,13 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
     retry = window.setTimeout(checkHeartbeat, timeout);
     source.addEventListener('ping', () => { if (replica.hasSnapshot) heard = performance.now(); });
     function resync() {
-      close();
-      retry = window.setTimeout(connect, 3000);
-      reconnecting();
+      if (stream !== source) return;
+      // Replace a broken EventSource immediately. Even a stream that sends a
+      // valid snapshot can close right away, so space out repeated failures.
+      const now = performance.now();
+      const delay = now - lastFailure < conversationHeartbeatMs ? 3000 : 0;
+      lastFailure = now;
+      reconnect(delay);
     }
     function receive(event: MessageEvent<string>) {
       if (stream !== source) return;
@@ -221,21 +247,27 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
         stop();
         incompatible();
       } else if (snapshot === 'resync') resync();
-      else apply(snapshot);
+      else {
+        if (recovery) {
+          finishRecovery();
+          refresh?.();
+        }
+        apply(snapshot);
+      }
     }
     source.addEventListener('snapshot', receive);
     source.addEventListener('delta', receive);
     source.addEventListener('resync', receive);
-    source.onerror = () => {
-      if (stream !== source) return;
-      replica.reset();
-      // EventSource retries a broken stream itself, but a non-200 reply closes it.
-      if (source.readyState === EventSource.CLOSED) return resync();
-      reconnecting();
-    };
+    source.onerror = resync;
   }
 
   document.addEventListener('visibilitychange', visibilityChanged);
   connect();
-  return stop;
+  return Object.assign(stop, {
+    resync() {
+      // Even a tab's freshly opened connection can hang before its baseline.
+      // Allow one replacement for an accepted send, without bypassing a pending retry.
+      if (stream && !document.hidden && !recovery?.requested) reconnect(0, true);
+    }
+  });
 }

@@ -20,6 +20,9 @@ export class Transcript {
   before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
   messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
 
+  // Stable row objects keep Svelte from updating every earlier entry on each append.
+  #messageRows = new WeakMap<ChatMessage, Row>();
+
   // Render a call and its result in the assistant's original order. A page can start
   // with an orphan result, and providers can reuse call IDs in a later round.
   #toolHistory = $derived.by(() => {
@@ -40,7 +43,12 @@ export class Transcript {
       }
       const calls = message.role === 'assistant' && !message.artifact ? message.calls : undefined;
       if (!calls?.length || message.text.trim() || message.searches?.length || message.sources?.length) {
-        rows.push({ kind: 'message', key: message.id, message });
+        let row = this.#messageRows.get(message);
+        if (!row) {
+          row = { kind: 'message', key: message.id, message };
+          this.#messageRows.set(message, row);
+        }
+        rows.push(row);
       }
       if (calls?.length) {
         const previous = rows.at(-1);
