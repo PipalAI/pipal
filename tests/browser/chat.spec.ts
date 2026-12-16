@@ -454,6 +454,7 @@ test('restores each draft and retries a lost create or send reply only on reques
   await send.click();
   await expect(message).toHaveValue('');
   expect(created[0]).not.toHaveProperty('profile');
+  expect(created[0]).toMatchObject({ title: 'Read the note', autoTitle: true });
   expect(created).toEqual([created[0], created[0]]);
   expect(posted).toEqual([posted[0], posted[0]]);
   expect(await (await page.request.get(api)).json()).toHaveLength(2);

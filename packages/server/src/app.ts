@@ -55,7 +55,7 @@ const conversationFields = {
   title: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),
   model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
-const conversation = compileRequest(obj({ ...conversationFields, requestId: opt(uuid) }));
+const conversation = compileRequest(obj({ ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid) }));
 const workspaceRevision = opt(int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({

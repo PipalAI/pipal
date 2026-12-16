@@ -262,13 +262,14 @@ export interface SessionInfo {
 }
 export interface ConversationInput {
   title?: string;
+  autoTitle?: boolean;
   model?: string;
   thinkingLevel?: ThinkingLevel | null;
   project?: string;
   location?: WorkspaceChoice;
   yolo?: boolean;
 }
-export interface ConversationPatch extends ConversationInput { archived?: boolean; workspaceRevision?: number }
+export interface ConversationPatch extends Omit<ConversationInput, 'autoTitle'> { archived?: boolean; workspaceRevision?: number }
 
 // Format characters (bidi controls, zero-width characters), line and paragraph separators,
 // non-ASCII whitespace, and controls other than newline and tab.

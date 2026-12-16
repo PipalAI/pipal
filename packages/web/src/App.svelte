@@ -734,7 +734,7 @@
         const settings = { ...draftSettings, yolo: draftYolo };
         const attempt = pending.creation;
         const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
-        const creation = sameBinding ? attempt : { ...settings, title, requestId: crypto.randomUUID() };
+        const creation = sameBinding ? attempt : { ...settings, title, autoTitle: true, requestId: crypto.randomUUID() };
         pending = { ...pending, creation };
         drafts.set('', pending);
         let result = await api<ConversationSnapshot>('conversations','POST',creation);

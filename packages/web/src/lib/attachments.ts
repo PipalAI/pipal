@@ -13,7 +13,7 @@ export type DraftSettings = Pick<ConversationSummary, 'model' | 'thinkingLevel' 
 export type Draft = {
   text: string; attachments: DraftAttachment[];
   settings?: DraftSettings;
-  creation?: DraftSettings & { title: string; requestId: string };
+  creation?: DraftSettings & { title: string; autoTitle?: boolean; requestId: string };
   attempt?: { requestId: string; digest: string; timezone?: string };
 };
 const fileTypes = new Map([

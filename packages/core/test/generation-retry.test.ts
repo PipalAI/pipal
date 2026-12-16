@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
@@ -21,8 +22,7 @@ function frames(...events: object[]) {
   return events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
 }
 
-function answer(res: ServerResponse, deepseek = false) {
-  const content = 'Second attempt';
+function answer(res: ServerResponse, deepseek = false, content = 'Second attempt') {
   const done = { ...item, content: [{ type: 'output_text', text: content, annotations: [] }] };
   res.end(deepseek
     ? frames({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n'
@@ -63,6 +63,71 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await rm(dataDir, { recursive: true, force: true });
+});
+
+it('uses the instruction below a link and leaves attachment contents out of the title request', async () => {
+  reply = (res, n) => answer(res, false, n === 1 ? 'Saved the guide.' : 'Save garden guide to reading list');
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
+  const title = 'https://example.org/garden';
+  const { id } = await runtime.create({ title, autoTitle: true });
+  await runtime.submit(id, title + '\n\nSave to reading list', 'one', undefined, [{ name: 'draft.txt', text: 'Private draft' }]);
+  await vi.waitFor(async () => expect((await runtime!.get(id)).title).toBe('Save garden guide to reading list'));
+  const input = JSON.stringify(requests[1].body.input);
+  expect(input).toContain('Save to reading list');
+  expect(input).not.toContain('Private draft');
+});
+
+it('titles only the first and fifth successful exchanges, without tools or duplicate requests on replay', async () => {
+  reply = (res, n) => answer(res, false, n === 2 ? 'KEEP' : n === 7 ? 'Garden planting schedule' : 'April planting advice');
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', hostedSearchEnabled: true });
+  const { id } = await runtime.create({ title: 'Hello', autoTitle: true });
+  for (let turn = 1; turn <= 6; turn++) {
+    const prompt = turn === 1 ? 'Hello' : 'Planting question ' + turn;
+    await runtime.submit(id, prompt, String(turn));
+    if (turn === 1) await runtime.submit(id, prompt, String(turn));
+    await vi.waitFor(async () => {
+      expect(await runtime!.get(id)).toMatchObject({ status: 'idle', title: turn < 5 ? 'Hello' : 'Garden planting schedule' });
+      expect(requests).toHaveLength(turn + (turn < 5 ? 1 : 2));
+    });
+  }
+  for (const { body } of [requests[1], requests[6]]) {
+    expect(body.tools ?? []).toEqual([]);
+    expect(JSON.stringify(body)).toContain('KEEP');
+    expect(JSON.stringify(body.input)).toContain('April planting advice');
+  }
+  expect(JSON.stringify(requests[6].body.input)).toContain('Planting question 5');
+  expect((await runtime.get(id)).messages).toHaveLength(12);
+});
+
+it('protects even an identical manual rename while a title request is in flight', async () => {
+  let titleRequest: ServerResponse;
+  reply = (res, n) => { if (n === 2) titleRequest = res; else answer(res); };
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
+  const { id } = await runtime.create({ title: 'Keep this title', autoTitle: true });
+  await runtime.submit(id, 'Plan a garden', 'first');
+  await vi.waitFor(() => expect(titleRequest).toBeDefined());
+  expect((await runtime.get(id)).status).toBe('idle');
+  await runtime.configure(id, { title: 'Keep this title' });
+  answer(titleRequest!, false, 'Unwanted replacement');
+  for (let turn = 2; turn <= 5; turn++) {
+    await runtime.submit(id, 'Continue', String(turn));
+    await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  }
+  expect((await runtime.get(id)).title).toBe('Keep this title');
+  expect(requests).toHaveLength(6);
+});
+
+it('skips automatic titles for explicit names and Local echo', async () => {
+  reply = res => answer(res);
+  const mockResponse = vi.fn(() => fauxAssistantMessage('Local reply'));
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', mockResponse });
+  for (const settings of [{}, { autoTitle: true, model: 'faux/faux-1' }]) {
+    const { id } = await runtime.create({ title: 'Original', ...settings });
+    await runtime.submit(id, 'Plan a garden', 'first');
+    await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  }
+  expect(requests).toHaveLength(1);
+  expect(mockResponse).toHaveBeenCalledOnce();
 });
 
 it.each(['before output', 'after text', 'after OpenAI search', 'after DeepSeek search'] as const)(

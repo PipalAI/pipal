@@ -51,6 +51,8 @@ Type `/` at the start of an empty message to see available commands above the co
 
 Use **Search chats** in the sidebar to find a conversation by its title or by words in a saved message. Message matches show an excerpt. Search covers the chats in view: recent chats, or the archive after you choose **Archived** at the foot of the sidebar. It runs locally. The shortcut button beside **Settings** also opens the quick switcher.
 
+New web chats start with the first line of your message or an attachment name. After the first and fifth successful replies, Pipal asks the chat’s model for a short title in the background. Rename a chat to keep your own title. Local echo skips title generation.
+
 Drag the sidebar’s right edge to resize it on desktop. You can also focus the divider and use the left and right arrow keys. Pipal remembers the width in this browser. Double-click the divider to restore the default.
 
 Click the model name in the composer to open **Runtime**, where you can change the conversation’s model. With ChatGPT connected, the list includes your account’s visible chat models supported by Pi. Reasoning models also have a **Thinking** control. **Auto** turns thinking off when the model offers **Off**, and otherwise uses the provider’s default effort. Changing these settings applies to the next message and preserves the transcript.

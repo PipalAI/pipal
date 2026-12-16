@@ -8,7 +8,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, Harness, LiveDoc, configure, createRegistry, defineDocFamily,
+  AgentDoc, Harness, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -37,6 +37,7 @@ import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, pinRoutines, hasRoutines, listRoutines, listWorkspaceRoutines, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
+import { readAnswer } from './message-delivery.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -593,7 +594,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       defaultYolo ??= receipt?.input === undefined ? preferences?.defaultYolo === true : receipt.defaultYolo === true;
       // With the default on, omission differs from an explicit choice.
       const signature = receipt && JSON.stringify({
-        title: input.title, model: input.model, thinkingLevel: input.thinkingLevel,
+        title: input.title, autoTitle: input.autoTitle || undefined, model: input.model, thinkingLevel: input.thinkingLevel,
         yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project, location: input.location
       });
       if (receipt?.input !== undefined && receipt.input !== signature) {
@@ -621,6 +622,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       await configure(tx, id, changes);
       const meta = await tx.doc(Chat, id);
       meta.title = chatTitle;
+      if (input.autoTitle) meta.autoTitleTurns = 0;
       meta.createdAt = Date.now();
       bindProject(meta, location, backend, result.project);
       if (backend && (input.yolo ?? defaultYolo)) meta.yoloScope = projectScope(meta);
@@ -725,7 +727,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const meta = await tx.doc(Chat, conv.id);
       checkWorkspaceRevision(meta, patch.workspaceRevision);
       if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project.');
-      if (patch.title !== undefined) meta.title = title(patch.title);
+      if (patch.title !== undefined) {
+        meta.title = title(patch.title);
+        delete meta.autoTitleTurns;
+      }
       if (patch.archived !== undefined) meta.archived = patch.archived;
       if (patch.model !== undefined || patch.thinkingLevel !== undefined || patch.yolo !== undefined) {
         if ((await tx.doc(LiveDoc, conv.id)).run) throw new RuntimeError(409, 'Wait for this run to finish before changing settings.');
@@ -878,10 +883,38 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }, Math.max(1, state - clock.now())));
     }
   }
-  async function arm(conv: Conversation, submissionId: SubmissionId) {
+  async function updateTitle(conv: Conversation, id: SubmissionId, entry: EntryId, model: ReturnType<typeof getModel>) {
+    const job = await conv.commit(async tx => {
+      const meta = await tx.doc(Chat, conv.id);
+      if (meta.autoTitleTurns === undefined || meta.autoTitleTurns >= 5) return;
+      const turn = ++meta.autoTitleTurns;
+      if (meta.archived || (turn !== 1 && turn !== 5)) return;
+      const answer = await readAnswer(tx, id);
+      if (!('text' in answer) || !answer.text) return;
+      // End at this prompt so even a long tool run can't push it out of the window.
+      const { items } = await tx.scanEntries({ conversationId: conv.id, maxEntryId: entry }, turn === 1 ? 1 : transcriptPageSize);
+      const prompts = messages(items.filter(e => UserEntry.is(e) || AttachmentMessage.is(e)).slice(0, 5).reverse())
+        .map(m => m.text.slice(0, 600));
+      return { turn, title: meta.title, prompts, answer: answer.text.slice(0, 800) };
+    }, context);
+    if (!job || closed) return;
+    const candidate = await providers.generateTitle(model, job.title, job.prompts, job.answer);
+    if (!candidate || closed) return;
+    await conv.commit(async tx => {
+      const meta = await tx.doc(Chat, conv.id);
+      // A rename removes the counter, even if the user saved identical text.
+      if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
+    }, context);
+  }
+  async function arm(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
-    void submission.wait(context).then(() => disarm(submissionId), () => disarm(submissionId));
+    void submission.wait(context).then(receipt => {
+      disarm(submissionId);
+      if (titleModel && !closed && receipt.type === 'input' && receipt.status === 'done') {
+        void updateTitle(conv, submissionId, receipt.entry, titleModel).catch(() => { /* Keep the current title. */ });
+      }
+    }, () => disarm(submissionId));
     await expire(conv, submissionId);
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
@@ -990,9 +1023,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
         const id = await place({ content, entry, requestId });
-        return { id, fresh: true };
+        const eligible = meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux';
+        return { id, fresh: true, titleModel: eligible ? model : undefined };
       }, context);
-      if (result.fresh) await arm(conv, result.id);
+      if (result.fresh) await arm(conv, result.id, result.titleModel);
       return result;
     }
     for (;;) {

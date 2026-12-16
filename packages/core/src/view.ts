@@ -117,6 +117,8 @@ export type Metadata = WorkspacePin & {
   delegations?: Worker[];
   delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
   title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;
+  /** Completed interactive exchanges, capped at five. Absent for fixed titles. */
+  autoTitleTurns?: number;
   /** A bounded workspace operation currently using its own timeout. */
   toolTime?: { startedAt: number; limitMs: number };
   /** One final window for a reply already streaming when the deadline arrives. */
