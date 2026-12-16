@@ -6,5 +6,5 @@
     "allowJs": true,
     "types": ["vite/client", "svelte"]
   },
-  "include": ["src/*.ts", "src/*.svelte", "src/lib", "src/extensions/prompt-starters", "src/.pipal-ui-active/*.js", "test", "vite.config.ts"]
+  "include": ["src/*.ts", "src/*.svelte", "src/lib", "src/extensions/prompt-starters", "src/extensions/shade", "src/.pipal-ui-active/*.js", "test", "vite.config.ts"]
 }

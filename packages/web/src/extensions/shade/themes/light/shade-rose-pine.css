@@ -1,0 +1,25 @@
+/* Theme: Rose Pine */
+[data-scheme="light"][data-palette="shade-rose-pine"] {
+  --palette-bg: #faf4ed;
+  --palette-fg: #575279;
+  --palette-accent: #56949f;
+  --palette-on: #000000;
+  --palette-selection: #dfdad9;
+  --palette-gold: #ea9d34;
+  --surface: #f2e9e1;
+  --sidebar: #ede7e1;
+  --palette-red: #b4637a;
+  --shade-on-red: #000000;
+  --palette-orange: #cf8057;
+  --shade-on-orange: #000000;
+  --palette-yellow: #ea9d34;
+  --shade-on-yellow: #000000;
+  --palette-green: #286983;
+  --shade-on-green: #faf4ed;
+  --palette-cyan: #d7827e;
+  --shade-on-cyan: #000000;
+  --palette-blue: #56949f;
+  --shade-on-blue: #000000;
+  --palette-magenta: #907aa9;
+  --shade-on-magenta: #000000;
+}

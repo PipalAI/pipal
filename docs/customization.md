@@ -2,6 +2,10 @@
 
 Publish your extension as a Git repository. The operator clones it on the machine that runs Pipal. A single checkout can supply UI commands, [Svelte](https://svelte.dev/docs/svelte/overview) components and model-callable tools. Installed UI extensions are available to everyone who opens that Pipal instance.
 
+## Learn from the bundled extensions
+
+Both examples run in a default Pipal checkout. Start with [Prompt Starters](../packages/web/src/extensions/prompt-starters/index.ts) to see a command and a composer button share one action. For a larger example, follow [Shade](../packages/web/src/extensions/shade/README.md#read-the-code) from its UI slots, themes and search results to its [HTTP-only notebook module](../packages/server/src/extensions/shade/notes.mjs). Try disabling each example in **Settings → Extensions** and reloading.
+
 ## Package an extension as a Git repository
 
 For example, a publisher could lay out a checklist extension like this. Include only the pieces your feature uses.
@@ -25,7 +29,7 @@ Enabling a host module authorizes its code to run **at server startup**, with th
 
 ## Install from Git
 
-From the Pipal root, clone the extension into a sibling directory. Replace `<extension-repo-url>` and `<release-tag>` with the publisher’s URL and a compatible release. You can do this with `pnpm dev` running. The bundled prompt starters are the only UI extension active by default.
+From the Pipal root, clone the extension into a sibling directory. Replace `<extension-repo-url>` and `<release-tag>` with the publisher’s URL and a compatible release. You can do this with `pnpm dev` running. Choose your own extension ID. Pipal reserves `prompt-starters` and `shade` for its bundled extensions.
 
 ```sh
 git clone --branch '<release-tag>' '<extension-repo-url>' ../pipal-checklist
@@ -106,7 +110,13 @@ export default {
 
 Commit `index.ts` in the extension repo, then run `pnpm ui-extension enable checklist ../pipal-checklist <full-commit>` from the Pipal root. Repeat this step with a new commit for each change you want to test. After the watch build finishes, reload Pipal. In a new chat, type `/checklist` and press Enter. The composer should contain `- [ ] ` ready to edit. To try the same command on existing text, type `Call the supplier`, open the quick switcher with **⌘K** or **Ctrl+K**, and choose **Start a checklist**. The draft should read `- [ ] Call the supplier`. Neither action requires a model connection. For a one-off build, run `pnpm check` and `pnpm build` from the repository root.
 
-Pipal calls `available(context)` to decide when to offer a command. Its `run(context)` can be synchronous or return a promise. The context supplies `conversationId` (`null` on a new chat), the selected `model` ID, the current `draft` text and `canEditDraft`. The optional `uiExtensions` list contains the IDs that registered successfully. Use `setDraft(text)` to update the text while preserving the draft’s attachments and focusing the composer. [UI extension types](../packages/web/src/lib/ui-extensions.ts)
+Pipal calls `available(context)` to decide when to offer a command. Its `run(context)` can be synchronous or return a promise. The context supplies `conversationId` (`null` on a new chat), the selected `model` ID, its catalog entry `modelInfo` when available, the current `draft` text and `canEditDraft`. The optional `uiExtensions` list contains the IDs that registered successfully. Use `setDraft(text)` to update the text while preserving the draft’s attachments and focusing the composer. [UI extension types](../packages/web/src/lib/ui-extensions.ts)
+
+### Respond to server capabilities
+
+Set `usesHostExtensions: true` on the UI extension to request the shared list of enabled host extension IDs. Pipal fetches it after sign-in and updates `context.hostExtensions` when it arrives. Treat an absent list as unavailable. Call `context.refreshHostExtensions?.()` to refresh it after a workspace change. A failed refresh retains the last successful list.
+
+For example, Shade checks `context.hostExtensions?.includes('shade')` before [mounting Notes](../packages/web/src/extensions/shade/HeaderActions.svelte), [offering its commands or searching titles](../packages/web/src/extensions/shade/notes/commands.ts). The browser can still show the welcome panel and palettes when the operator turns off the notebook. Server routes enforce access independently.
 
 ## Add a component
 
@@ -150,7 +160,7 @@ For compile errors, check the build output. For import or registration failures,
 
 ## Add a theme
 
-An enabled UI extension can supply `themes/light/*.css` and `themes/dark/*.css` in its repository. Give each palette a unique ID within its scheme. A separate `/* Preferred theme */` comment selects the initial palette for that scheme in browsers without a saved choice.
+An enabled UI extension can supply `themes/light/*.css` and `themes/dark/*.css` in its repository. Give each palette a unique ID within its scheme. A separate `/* Preferred theme */` comment selects the initial palette for that scheme in browsers without a saved choice. Pipal checks installed Git extensions before bundled ones. Shade supplies Everforest for dark mode and Catppuccin Latte for light mode. When no enabled extension supplies a preferred palette, the workspace uses its base colors.
 
 For a theme-only extension, create a Git repository with a root `index.js` containing `export default { id: "ocean" };`. Add `themes/light/ocean.css` with the following contents, commit both files, and enable that revision with `pnpm ui-extension enable ocean ../ocean <full-commit>`. After rebuilding and reloading, select **Ocean** under **Appearance → Light theme**.
 
@@ -165,7 +175,7 @@ For a theme-only extension, create a Git repository with a root `index.js` conta
 
 The lowercase, hyphen-separated filename is the palette ID. The build rejects duplicate IDs within a scheme. Prefix your theme IDs when distributing several palettes. Match the selector to the directory and ID so the picker swatch and the workspace use the same colors. The optional first-line comment sets the display name. Add a file under `themes/dark/` with a dark selector for a dark variant. **System** remembers each scheme's selection.
 
-Borders, panels and muted text derive from the palette. Use `--palette-accent` for controls and links, `--palette-on` for text on accent-colored buttons, `--palette-selection` for selected rows, or `--pipal-font` and `--pipal-font-mono` for typography. The Corners control sets `--radius` and `--radius-sm`. Leave them unset to honor the user’s choice. For layout changes, scope selectors to the active theme and address a workspace region by name. Available `data-pipal-region` values are `sidebar`, `header`, `welcome`, `transcript`, and `composer`.
+Borders, panels and muted text derive from the palette. Use `--palette-accent` for controls and links, `--palette-on` for text on accent-colored buttons, `--palette-selection` for selected rows, or `--pipal-font` and `--pipal-font-mono` for typography. The Corners control sets `--radius` and `--radius-sm`. Leave them unset to honor the user’s choice. For layout changes, scope selectors to the active theme and address a workspace region by name. Available `data-pipal-region` values are `sidebar`, `header`, `welcome`, `welcome-title`, `transcript`, and `composer`.
 
 ```css
 :root[data-scheme="light"][data-palette="ocean"] [data-pipal-region="composer"] {

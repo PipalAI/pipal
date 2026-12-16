@@ -36,13 +36,15 @@ max_concurrent_runs = 2
 # deepseek_model = "deepseek-flash"
 
 [extensions]
-# Defaults include routines, delegation, diagnostics, artifacts, clock, web access, coding and Bash.
+# Defaults include routines, delegation, diagnostics, artifacts, clock, web access, coding, Bash and Shade Notes.
+# Add "shade" to disabled to turn off the notebook for all signed-in clients.
+# Settings → Extensions controls the Shade interface in each browser.
 # Add capabilities without copying the defaults; future defaults are inherited.
 # add = ["codemode"]
 # Explicitly opt out of a default capability.
 # disabled = ["pipal.system-diagnostics"]
 # For a strict allowlist, use enabled instead of add/disabled. It replaces all
-# defaults, including future ones; enabled = [] disables every extension.
+# defaults, including future ones; enabled = [] disables every host extension.
 # Existing enabled lists retain their meaning and log a migration warning.
 # See docs/server.md#configuration before migrating intentional restrictions.
 # In Settings → Workspace, enable This machine to run approved commands as the

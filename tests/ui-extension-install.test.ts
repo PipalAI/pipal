@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
+import { bundledUiExtensions } from '../packages/web/src/lib/bundled-ui-extensions.ts';
 
 const exec = promisify(execFile);
 const project = join(import.meta.dirname, '..');
@@ -45,7 +46,7 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
     const skipped = new Set(['node_modules', 'build', '.pipal-ui', '.pipal-ui-active']);
     const extensions = join(webSource, 'src/extensions');
     await cp(webSource, web, { recursive: true, filter: path =>
-      !skipped.has(basename(path)) && (dirname(path) !== extensions || basename(path) === 'prompt-starters') });
+      !skipped.has(basename(path)) && (dirname(path) !== extensions || bundledUiExtensions.some(id => id === basename(path))) });
     await symlink(join(webSource, 'node_modules'), join(web, 'node_modules'), 'dir');
     await cp(join(project, 'package.json'), join(fixture, 'package.json'));
     await cp(join(project, 'tsconfig.base.json'), join(fixture, 'tsconfig.base.json'));
@@ -62,9 +63,24 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
     await writeFile(join(darkThemes, 'sample.css'), '/* Theme: Sample blue */\n/* Preferred theme */\n[data-palette="sample"]{--test:PIPAL_SAMPLE_PALETTE}\n');
     const first = await commit(repo);
     await git(fixture, 'clone', '-q', repo, checkout);
-    const disabled = await build();
-    expect(disabled).toContain('/starter');
-    expect(disabled).not.toContain('PIPAL_SAMPLE_');
+    const baseline = await build();
+    expect(baseline).toContain('/starter');
+    expect(baseline).toContain('/new-note');
+    expect(baseline).toContain('content="shade-kanagawa"');
+    const shadeSheet = baseline.match(/<link rel="stylesheet" href="(\/ai\/assets\/[^"]+)" disabled data-extension="shade"/);
+    expect(shadeSheet).toBeTruthy();
+    expect(baseline).not.toContain(`rel="preload" as="style" href="${shadeSheet![1]}"`);
+    expect(baseline).not.toContain('PIPAL_SAMPLE_');
+    await expect(exec(process.execPath, [cli, 'enable', 'shade', checkout, first])).rejects.toThrow('shade is bundled');
+
+    // Simulate a Shade pin made before it shipped with Pipal. Reuse a bundled palette ID.
+    const shadePin = join(web, 'src/.pipal-ui-active/shade.js');
+    const shadeTree = join(web, 'src/.pipal-ui/shade-' + first);
+    await mkdir(dirname(shadePin), { recursive: true });
+    await mkdir(join(shadeTree, 'themes/dark'), { recursive: true });
+    await writeFile(join(shadeTree, 'themes/dark/shade-kanagawa.css'), '/* Theme: Pinned Kanagawa */\n[data-palette="shade-kanagawa"]{color:red}\n');
+    await writeFile(join(shadeTree, 'index.js'), "export default {id: 'shade', commands: [{command: '/pinned-shade', label: 'Pinned', run() {}}]};\n");
+    await writeFile(shadePin, `export const provenance = {"commit":"${first}"};\nexport { default } from "../.pipal-ui/shade-${first}/index.js";\n`);
 
     await writeFile(join(checkout, 'index.js'), entry('PIPAL_SAMPLE_DIRTY'));
     await expect(enable('HEAD')).rejects.toThrow();
@@ -72,6 +88,9 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
     const pointer = join(web, 'src/.pipal-ui-active', extensionId + '.js');
     expect(await readFile(pointer, 'utf8')).toContain(first);
     const enabled = await build();
+    expect(enabled).toContain('/pinned-shade');
+    expect(enabled).toContain('data-label="Pinned Kanagawa" data-extension="shade"');
+    expect(enabled).not.toContain('content="shade-catppuccin-latte"');
     expect(enabled).toContain('PIPAL_SAMPLE_RELEASE_ONE');
     expect(enabled).toContain(`data-label="Sample blue" data-preferred="true" data-extension="${extensionId}"`);
     const sheet = enabled.match(/<link rel="stylesheet" href="\/ai\/assets\/([^"]+)" disabled data-extension="example\.sample"/);
@@ -82,7 +101,12 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
 
     await writeFile(join(checkout, 'index.js'), entry('PIPAL_SAMPLE_RELEASE_TWO'));
     const second = await commit(checkout);
+    const { stdout } = await exec(process.execPath, [cli, 'disable', 'shade'], { cwd: fixture });
+    expect(stdout).toContain('bundled version');
+    await expect(exec(process.execPath, [cli, 'disable', 'shade'])).rejects.toThrow('Settings → Extensions');
     const pinned = await build();
+    expect(pinned).not.toContain('/pinned-shade');
+    expect(pinned).toContain('content="shade-catppuccin-latte"');
     expect(pinned).toContain('PIPAL_SAMPLE_RELEASE_ONE');
     expect(pinned).not.toContain('PIPAL_SAMPLE_RELEASE_TWO');
 
@@ -103,4 +127,4 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
-}, 45_000);
+}, 120_000);

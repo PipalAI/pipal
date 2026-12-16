@@ -1,0 +1,26 @@
+/* Theme: Catppuccin Latte */
+/* Preferred theme */
+[data-scheme="light"][data-palette="shade-catppuccin-latte"] {
+  --palette-bg: #eff1f5;
+  --palette-fg: #4c4f69;
+  --palette-accent: #1e66f5;
+  --palette-on: #ffffff;
+  --palette-selection: #ccd0da;
+  --palette-gold: #df8e1d;
+  --surface: #dce0e8;
+  --sidebar: #e3e4e8;
+  --palette-red: #d20f39;
+  --shade-on-red: #eff1f5;
+  --palette-orange: #d84e2b;
+  --shade-on-orange: #000000;
+  --palette-yellow: #df8e1d;
+  --shade-on-yellow: #000000;
+  --palette-green: #40a02b;
+  --shade-on-green: #000000;
+  --palette-cyan: #179299;
+  --shade-on-cyan: #000000;
+  --palette-blue: #1e66f5;
+  --shade-on-blue: #ffffff;
+  --palette-magenta: #ea76cb;
+  --shade-on-magenta: #000000;
+}

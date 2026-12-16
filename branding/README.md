@@ -26,7 +26,7 @@ Keep the artwork's proportions and use a quiet, contrasting background. The favi
 | Trunk and center leaf | `#5F7F64` | `#A6C5A5` |
 | Side leaves | `#87A989` | `#789B7D` |
 
-These are artwork colors. The application's [light theme](../packages/web/src/themes/light/pipal.css) and [dark theme](../packages/web/src/themes/dark/pipal.css) own the UI palette. Their sidebar accents are `#375641` and `#BAD1BC`, respectively. The [web manifest](../packages/web/public/manifest.webmanifest) also uses the light accent for installed-app chrome. Update these files deliberately when changing the UI palette.
+These are artwork colors. Shade supplies the default [Catppuccin Latte](../packages/web/src/extensions/shade/themes/light/shade-catppuccin-latte.css) and [Everforest](../packages/web/src/extensions/shade/themes/dark/shade-everforest.css) palettes. The [web manifest](../packages/web/public/manifest.webmanifest) uses the Everforest background for the installed app’s launch screen. Once the workspace opens, Shade matches the browser toolbar to the selected background or accent.
 
 Typography follows the device: `system-ui, sans-serif` for the interface and `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for code. The [appearance defaults](../packages/web/src/lib/appearance.css) own these font choices and select the logo for each color scheme. There is no separate outlined wordmark or bundled brand font.
 

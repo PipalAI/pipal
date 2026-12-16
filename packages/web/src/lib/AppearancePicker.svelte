@@ -1,13 +1,12 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { appearance, applyAppearance, palettesFor } from './appearance';
+  import { appearance, applyAppearance, palettes, selectPalette } from './appearance';
   import ExtensionSlot from './ExtensionSlot.svelte';
   import type { UiSlotEntry } from './load-ui-extensions';
   import type { UiContext } from './ui-extensions';
 
   let { extensions, context }: { extensions: UiSlotEntry[]; context: UiContext } = $props();
 
-  const palettes = { dark: palettesFor('dark'), light: palettesFor('light') };
   const labels = { system:'System', light:'Light', dark:'Dark', sharp:'Sharp', rounded:'Rounded' };
   const id = $props.id();
   let trigger: HTMLButtonElement;
@@ -22,11 +21,6 @@
       trigger.click();
     }
     panel.querySelector<HTMLInputElement>('.modes input:checked')?.focus({ preventScroll:true });
-  }
-
-  function selectPalette(tone: typeof tones[number], key: string) {
-    const mode = $appearance.scheme === tone ? $appearance.mode : tone;
-    applyAppearance(tone === 'dark' ? { darkTheme:key, mode } : { lightTheme:key, mode });
   }
 </script>
 

@@ -1,0 +1,25 @@
+/* Theme: Ethereal */
+[data-scheme="dark"][data-palette="shade-ethereal"] {
+  --palette-bg: #060b1e;
+  --palette-fg: #ffcead;
+  --palette-accent: #7d82d9;
+  --palette-on: #060b1e;
+  --palette-selection: #252e56;
+  --palette-gold: #e9bb4f;
+  --surface: #131a3a;
+  --sidebar: #040816;
+  --palette-red: #ed5b5a;
+  --shade-on-red: #060b1e;
+  --palette-orange: #eb8b54;
+  --shade-on-orange: #060b1e;
+  --palette-yellow: #e9bb4f;
+  --shade-on-yellow: #060b1e;
+  --palette-green: #92a593;
+  --shade-on-green: #060b1e;
+  --palette-cyan: #a3bfd1;
+  --shade-on-cyan: #060b1e;
+  --palette-blue: #7d82d9;
+  --shade-on-blue: #060b1e;
+  --palette-magenta: #c89dc1;
+  --shade-on-magenta: #060b1e;
+}

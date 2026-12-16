@@ -1,0 +1,25 @@
+/* Theme: Kanagawa */
+[data-scheme="dark"][data-palette="shade-kanagawa"] {
+  --palette-bg: #1f1f28;
+  --palette-fg: #dcd7ba;
+  --palette-accent: #dcd7ba;
+  --palette-on: #1f1f28;
+  --palette-selection: #363646;
+  --palette-gold: #c0a36e;
+  --surface: #223249;
+  --sidebar: #17171e;
+  --palette-red: #c34043;
+  --shade-on-red: #ffffff;
+  --palette-orange: #c17158;
+  --shade-on-orange: #000000;
+  --palette-yellow: #c0a36e;
+  --shade-on-yellow: #1f1f28;
+  --palette-green: #76946a;
+  --shade-on-green: #1f1f28;
+  --palette-cyan: #6a9589;
+  --shade-on-cyan: #1f1f28;
+  --palette-blue: #7e9cd8;
+  --shade-on-blue: #1f1f28;
+  --palette-magenta: #957fb8;
+  --shade-on-magenta: #1f1f28;
+}

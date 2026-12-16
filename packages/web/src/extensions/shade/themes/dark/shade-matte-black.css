@@ -1,0 +1,25 @@
+/* Theme: Matte Black */
+[data-scheme="dark"][data-palette="shade-matte-black"] {
+  --palette-bg: #121212;
+  --palette-fg: #bebebe;
+  --palette-accent: #e68e0d;
+  --palette-on: #121212;
+  --palette-selection: #2a2a2a;
+  --palette-gold: #b91c1c;
+  --surface: #1e1e1e;
+  --sidebar: #0d0d0d;
+  --palette-red: #d35f5f;
+  --shade-on-red: #121212;
+  --palette-orange: #c63d3d;
+  --shade-on-orange: #ffffff;
+  --palette-yellow: #b91c1c;
+  --shade-on-yellow: #ffffff;
+  --palette-green: #ffc107;
+  --shade-on-green: #121212;
+  --palette-cyan: #bebebe;
+  --shade-on-cyan: #121212;
+  --palette-blue: #e68e0d;
+  --shade-on-blue: #121212;
+  --palette-magenta: #d35f5f;
+  --shade-on-magenta: #121212;
+}

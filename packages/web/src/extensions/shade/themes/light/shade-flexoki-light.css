@@ -1,0 +1,25 @@
+/* Theme: Flexoki Light */
+[data-scheme="light"][data-palette="shade-flexoki-light"] {
+  --palette-bg: #fffcf0;
+  --palette-fg: #100f0f;
+  --palette-accent: #205ea6;
+  --palette-on: #fffcf0;
+  --palette-selection: #cecdc3;
+  --palette-gold: #d0a215;
+  --surface: #e6e4d9;
+  --sidebar: #f2efe4;
+  --palette-red: #d14d41;
+  --shade-on-red: #000000;
+  --palette-orange: #d0772b;
+  --shade-on-orange: #100f0f;
+  --palette-yellow: #d0a215;
+  --shade-on-yellow: #100f0f;
+  --palette-green: #879a39;
+  --shade-on-green: #100f0f;
+  --palette-cyan: #3aa99f;
+  --shade-on-cyan: #100f0f;
+  --palette-blue: #205ea6;
+  --shade-on-blue: #fffcf0;
+  --palette-magenta: #ce5d97;
+  --shade-on-magenta: #100f0f;
+}

@@ -1,0 +1,25 @@
+/* Theme: Starship */
+[data-scheme="dark"][data-palette="shade-starship"] {
+  --palette-bg: #1c1c1e;
+  --palette-fg: #f5f5f7;
+  --palette-accent: #ff9f0a;
+  --palette-on: #1c1c1e;
+  --palette-selection: #3a3a3c;
+  --palette-gold: #ffc27a;
+  --surface: #2c2c2e;
+  --sidebar: #161618;
+  --palette-red: #ff5f4a;
+  --shade-on-red: #1c1c1e;
+  --palette-orange: #ff6a3d;
+  --shade-on-orange: #1c1c1e;
+  --palette-yellow: #ffc27a;
+  --shade-on-yellow: #1c1c1e;
+  --palette-green: #ff9f0a;
+  --shade-on-green: #1c1c1e;
+  --palette-cyan: #a6dcef;
+  --shade-on-cyan: #1c1c1e;
+  --palette-blue: #8fb8de;
+  --shade-on-blue: #1c1c1e;
+  --palette-magenta: #ff8fa3;
+  --shade-on-magenta: #1c1c1e;
+}

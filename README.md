@@ -53,7 +53,7 @@ Drag the sidebar’s right edge to resize it on desktop. You can also focus the 
 
 Click the model name in the composer to open **Runtime**, where you can change the conversation’s model. With ChatGPT connected, the list includes your account’s visible chat models supported by Pi. Reasoning models also have a **Thinking** control. **Auto** turns thinking off when the model offers **Off**, and otherwise uses the provider’s default effort. Changing these settings applies to the next message and preserves the transcript.
 
-Pipal ships with one theme in light and dark. Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Installed themes add a palette choice for each mode they support. The selected corner style applies across the workspace. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
+Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Shade defaults to Everforest in dark mode and Catppuccin Latte in light mode. Choose from 17 palettes and use the system font or one of two bundled fonts. The selected corner style applies across the workspace. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
 
 The browser supports streaming Markdown, code copying, tool-call details, stop, token usage, and conversation rename, archive and restore. Older messages load on demand. On touchscreens, Return inserts a newline and **Send** submits the message.
 
@@ -142,9 +142,11 @@ Use an operator-controlled workspace. Keep credentials outside it and prevent un
 
 ## Customize Pipal
 
-Open **Settings → Extensions** to turn an installed UI extension on or off, including the bundled prompt starters. Choose **Reload to apply** when you’re ready. Pipal remembers the choice for this workspace in this browser.
+Pipal enables [Prompt Starters](packages/web/src/extensions/prompt-starters/index.ts) and [Shade](packages/web/src/extensions/shade/README.md) by default. Open **Settings → Extensions** to turn either one off, then choose **Reload to apply**. Pipal remembers the choice for this workspace in this browser.
 
-[Shade](https://github.com/PipalAI/shade) is an optional Pipal extension with a terminal-style welcome screen, light and dark palettes, and a Markdown notebook. See its README for screenshots and installation instructions.
+Shade shows a terminal-style summary in new chats. To hide just the summary, open **Appearance → Shade preferences** and uncheck **Show Shade home panel**.
+
+Open **Notes** beside **Appearance**, type `/new-note`, or select text in a chat and choose **Save note**. The quick switcher finds notes by title. Signed-in browsers share one Markdown notebook per Pipal instance. Operators can [disable Notes on the server](docs/server.md#configuration) while keeping Shade’s appearance options. [Migrate a standalone Shade installation](packages/web/src/extensions/shade/README.md#migrate-a-standalone-installation)
 
 Clone a UI extension beside your Pipal checkout and review the Git commit you want to run. From the Pipal root, use `pnpm ui-extension enable <id> <checkout> <full-commit>`, then rebuild and reload the workspace. The build uses the approved revision even if the checkout changes. A repository can also supply model-callable tools, which the operator enables separately. [Package, install and update an extension](docs/customization.md#install-from-git)
 

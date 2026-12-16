@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import {
-  closeSync, mkdirSync, mkdtempDisposableSync, openSync, realpathSync, renameSync, rmSync, writeFileSync
+  closeSync, existsSync, mkdirSync, mkdtempDisposableSync, openSync, realpathSync, renameSync, rmSync, writeFileSync
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { bundledUiExtensions } from '../packages/web/src/lib/bundled-ui-extensions.ts';
 
 const sourceRoot = resolve(import.meta.dirname, '../packages/web/src');
 const activeDir = join(sourceRoot, '.pipal-ui-active');
@@ -102,12 +103,17 @@ function enable(id, checkoutPath, revision) {
 try {
   const [command, id, ...args] = process.argv.slice(2);
   if (!id || !/^[a-z][a-z0-9._-]*$/.test(id)) throw new Error(usage);
-  if (id === 'prompt-starters') throw new Error('prompt-starters is bundled with Pipal.');
+  const bundled = bundledUiExtensions.includes(id);
+  const pointer = join(activeDir, id + '.js');
+  if (bundled && !(command === 'disable' && existsSync(pointer))) {
+    throw new Error(`${id} is bundled with Pipal. Use Settings → Extensions to turn it on or off.`);
+  }
   if (command === 'enable' && args.length === 2) {
     enable(id, args[0], args[1]);
   } else if (command === 'disable' && !args.length) {
-    rmSync(join(activeDir, id + '.js'), { force: true });
-    console.log(`Disabled ${id}. Rebuild the web client and reload Pipal.`);
+    rmSync(pointer, { force: true });
+    const result = bundled ? `Removed the Git pin for ${id}. Pipal will use its bundled version.` : `Disabled ${id}.`;
+    console.log(`${result} Rebuild the web client and reload Pipal.`);
   } else {
     throw new Error(usage);
   }

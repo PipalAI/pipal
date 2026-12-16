@@ -1,0 +1,25 @@
+/* Theme: Gruvbox */
+[data-scheme="dark"][data-palette="shade-gruvbox"] {
+  --palette-bg: #282828;
+  --palette-fg: #d4be98;
+  --palette-accent: #7daea3;
+  --palette-on: #282828;
+  --palette-selection: #504945;
+  --palette-gold: #d8a657;
+  --surface: #3c3836;
+  --sidebar: #1e1e1e;
+  --palette-red: #ea6962;
+  --shade-on-red: #282828;
+  --palette-orange: #e1875c;
+  --shade-on-orange: #282828;
+  --palette-yellow: #d8a657;
+  --shade-on-yellow: #282828;
+  --palette-green: #a9b665;
+  --shade-on-green: #282828;
+  --palette-cyan: #89b482;
+  --shade-on-cyan: #282828;
+  --palette-blue: #7daea3;
+  --shade-on-blue: #282828;
+  --palette-magenta: #d3869b;
+  --shade-on-magenta: #282828;
+}

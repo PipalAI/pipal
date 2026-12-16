@@ -1,48 +1,8 @@
 import { openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
-import { test as base, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { formatMessageText, messageLimit, type ConversationSnapshot } from '@pipal/core/contracts';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createServer, type AddressInfo } from 'node:net';
 import pipal from '../../package.json' with { type: 'json' };
-
-type Harness = { origin: string; url: string; token: string };
-
-const test = base.extend<{ apiKeyModel: string; harness: Harness; message: Locator }>({
-  apiKeyModel: ['', {option:true}],
-  message: async ({ page }, use) => use(page.getByRole('textbox', { name: 'Message', exact: true })),
-  harness: async ({apiKeyModel}, use) => {
-    const basePath = (await readFile('packages/web/build/pipal-base-path.txt', 'utf8')).trim().slice(0, -1);
-    const temp = await mkdtemp(join(tmpdir(),'pipal-browser-'));
-    const probe = createServer();
-    probe.listen(0,'127.0.0.1'); await once(probe,'listening');
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>(resolve => probe.close(() => resolve()));
-    const config = join(temp,'config.toml');
-    await writeFile(config, '[server]\nport = '+port+'\n[agent]\ninstructions = '+JSON.stringify(resolve('agents/chat.md'))
-      + (apiKeyModel ? '\n[runtime]\nopenai_model = '+JSON.stringify(apiKeyModel) : ''));
-    const child = spawn(process.execPath,['packages/server/src/main.ts'],{
-      env: {...process.env,PIPAL_CONFIG:config,OPENAI_API_KEY:'offline-browser-fixture'}, stdio:['ignore','ignore','pipe']
-    });
-    let diagnostics = '';
-    child.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-4096); });
-    const closed = once(child,'exit');
-    const origin = 'http://127.0.0.1:'+port;
-    const url = origin + basePath;
-    try {
-      await Promise.race([
-        expect.poll(async () => (await fetch(url+'/healthz').catch(() => undefined))?.status).toBe(200),
-        closed.then(([code, signal]) => { throw new Error(`Pipal exited before serving /healthz (${code ?? signal}). ${diagnostics}`); })
-      ]);
-      await use({origin,url,token:(await readFile(join(temp,'data/access-token'),'utf8')).trim()});
-    } finally {
-      child.kill('SIGTERM'); await closed; await rm(temp,{recursive:true,force:true});
-    }
-  }
-});
+import { test, type Harness } from './harness.ts';
 
 async function openChatOptions(button: Locator) {
   await button.locator('..').hover();
@@ -1664,7 +1624,7 @@ test('runtime choices support keyboard navigation and pointer dismissal',async (
 
 test('appearance remembers each palette and follows the system when selected', async ({page,harness}) => {
   await page.emulateMedia({colorScheme:'light'});
-  // Start with the bundled palette even when the operator has installed a preferred theme.
+  // Exercise the base colors without any extension palettes.
   await page.goto(harness.url);
   await page.evaluate(() => {
     const prefix = document.querySelector<HTMLScriptElement>('script[data-extension-prefix]')!.dataset.extensionPrefix!;
@@ -1693,7 +1653,7 @@ test('appearance remembers each palette and follows the system when selected', a
 
   await appearance.click();
   await expect(system).toBeChecked();
-  await expect(root).toHaveAttribute('data-palette','pipal');
+  await expect(root).not.toHaveAttribute('data-palette');
   await expect(root).toHaveCSS('background-color','rgb(255, 255, 255)');
   await dark.check();
   await expect(root).toHaveCSS('background-color','rgb(25, 26, 28)');

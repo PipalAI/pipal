@@ -243,16 +243,41 @@
   let canSend = $derived(!controlsDisabled && !chatArchived && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason) && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
 
   type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
+  let hostExtensions = $state.raw<readonly string[]>();
+  let hostRequest: AbortController | undefined;
+  async function refreshHostExtensions() {
+    if (stage !== 'ready') return;
+    hostRequest?.abort();
+    hostRequest = new AbortController();
+    const { signal } = hostRequest;
+    try {
+      const names = await api<string[]>('extensions', 'GET', undefined, signal);
+      if (!signal.aborted) hostExtensions = names;
+    } catch (error) {
+      // A failed refresh leaves the last known list and any open extension panels intact.
+      if (!signal.aborted) handleUnauthorized(error);
+    }
+  }
+  $effect(() => {
+    if (stage !== 'ready' || !uiRegistry.usesHostExtensions) return;
+    void refreshHostExtensions();
+    return () => {
+      hostRequest?.abort();
+      hostExtensions = undefined;
+    };
+  });
   let uiContext: UiContext = $derived.by(() => {
     const stamp = epoch;
     return {
       uiExtensions: uiRegistry.ids,
-      conversationId: selected || null, model, thinkingLevel, draft: draft.text,
+      hostExtensions, refreshHostExtensions,
+      conversationId: selected || null, model, modelInfo: activeModel, thinkingLevel, draft: draft.text,
       canEditDraft: stage === 'ready' && !busy && !chatArchived && (!selected || hasConversation),
       setDraft(text) {
         if (stamp !== epoch || !uiContext.canEditDraft) return;
+        drawer = false;
         updateDraft({ ...draft, text });
-        composer?.focus({ preventScroll: true });
+        void tick().then(() => { if (stamp === epoch) composer?.focus({ preventScroll: true }); });
       }
     };
   });
@@ -1064,7 +1089,7 @@
           }}>
           {#if !selected}
             <div data-pipal-region="welcome" class="welcome">
-              <h1 class="welcome-title"><Mark size={38} />New conversation</h1>
+              <h1 data-pipal-region="welcome-title" class="welcome-title"><Mark size={38} />New conversation</h1>
               <ExtensionSlot extensions={uiRegistry.newConversation} context={uiContext} />
             </div>
           {:else}

@@ -9,6 +9,8 @@ import { obj } from '@earendil-works/pi-schema';
 import { createRuntime, type ConversationSnapshot, type PipalRuntime, type RuntimeOptions, type WorkspaceApprovalRequest } from '@pipal/core';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { createApp } from '../src/app.ts';
+import { loadConfig } from '../src/config.ts';
+import { loadExtensionModules } from '../src/extensions.ts';
 import * as pdf from '../src/pdf.ts';
 import { createUploads } from '../src/uploads.ts';
 
@@ -458,6 +460,31 @@ it('frames artifact previews under the sandbox policy and downloads them under t
     `attachment; filename="web-artifact.html"; filename*=UTF-8''${encodeURIComponent('Конвертер-валют')}.html`,
     `attachment; filename="Cafe-demo-X-Evil-1.html"; filename*=UTF-8''Caf%C3%A9-demo-X-Evil-1.html`
   ]);
+});
+
+it('serves bundled Shade notes only to signed-in clients while enabled', async () => {
+  const path = join(dir, 'config.toml');
+  const endpoint = '/extensions/shade/notes';
+  async function configure(source: string) {
+    await writeFile(path, source);
+    const { extensionModules, enabledExtensions } = await loadConfig(path);
+    const modules = await loadExtensionModules(extensionModules, dir);
+    const extensionRoutes = new Map(modules.flatMap(mod => mod.fetch ? [[mod.name, mod.fetch] as const] : []));
+    app = createApp({ runtime, dataDir: dir, token, origin, enabledExtensions, extensionRoutes });
+    cookie = await signIn(app);
+  }
+  await configure('');
+  expect(await (await request('GET', '/extensions')).json()).toContain('shade');
+  expect((await request('GET', endpoint, undefined, { Cookie: '' })).status).toBe(401);
+  expect((await request('POST', endpoint, {}, { Origin: 'https://other.invalid' })).status).toBe(403);
+  const saved = await request('POST', endpoint, { body: 'Remember me' });
+  expect(saved.status).toBe(201);
+  const note = await saved.json();
+  await configure('[extensions]\ndisabled=["shade"]');
+  expect(await (await request('GET', '/extensions')).json()).not.toContain('shade');
+  expect((await request('GET', endpoint)).status).toBe(404);
+  await configure('');
+  expect(await (await request('GET', endpoint + '/' + note.id)).json()).toEqual(note);
 });
 
 it('dispatches extension subpaths behind session and origin checks at a custom base', async () => {

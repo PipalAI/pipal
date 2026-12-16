@@ -18,7 +18,9 @@
   }
   const themeIds = scheme => {
     const tags = [...document.querySelectorAll(`meta[name="pipal-theme"][data-scheme="${scheme}"]`)];
-    return [tags.find(tag => tag.dataset.preferred)?.content ?? 'pipal', ...tags.map(tag => tag.content)];
+    // An empty ID uses the base colors when no enabled extension sets a default.
+    const preferred = tags.find(tag => tag.dataset.preferred)?.content ?? '';
+    return [preferred, ...tags.map(tag => tag.content).filter(id => id !== preferred)];
   };
   const choices = {
     mode: ['system', 'light', 'dark'],
@@ -32,7 +34,8 @@
     const scheme = mode === 'system' ? (system.matches ? 'dark' : 'light') : mode;
     const theme = scheme === 'light' ? lightTheme : darkTheme;
     root.dataset.scheme = scheme;
-    root.dataset.palette = theme;
+    if (theme) root.dataset.palette = theme;
+    else delete root.dataset.palette;
     window.dispatchEvent(new Event('pipal:appearance'));
   }
 

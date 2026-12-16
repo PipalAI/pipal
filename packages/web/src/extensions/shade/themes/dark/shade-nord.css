@@ -1,0 +1,25 @@
+/* Theme: Nord */
+[data-scheme="dark"][data-palette="shade-nord"] {
+  --palette-bg: #2e3440;
+  --palette-fg: #d8dee9;
+  --palette-accent: #81a1c1;
+  --palette-on: #2e3440;
+  --palette-selection: #434c5e;
+  --palette-gold: #ebcb8b;
+  --surface: #3b4252;
+  --sidebar: #222730;
+  --palette-red: #bf616a;
+  --shade-on-red: #000000;
+  --palette-orange: #d5967a;
+  --shade-on-orange: #2e3440;
+  --palette-yellow: #ebcb8b;
+  --shade-on-yellow: #2e3440;
+  --palette-green: #a3be8c;
+  --shade-on-green: #2e3440;
+  --palette-cyan: #88c0d0;
+  --shade-on-cyan: #2e3440;
+  --palette-blue: #81a1c1;
+  --shade-on-blue: #2e3440;
+  --palette-magenta: #b48ead;
+  --shade-on-magenta: #000000;
+}

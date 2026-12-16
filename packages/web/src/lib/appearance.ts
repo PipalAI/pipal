@@ -1,17 +1,26 @@
-import { readable } from 'svelte/store';
+import { get, readable } from 'svelte/store';
 
 type Scheme = 'light' | 'dark';
 
 interface Palette {
   id: string;
   name: string;
+  scheme: Scheme;
+  extension?: string;
 }
 
 export function palettesFor(scheme: Scheme): Palette[] {
-  const tags = document.querySelectorAll<HTMLMetaElement>(`meta[name="pipal-theme"][data-scheme="${scheme}"]`);
-  const palettes = Array.from(tags, tag => ({ id: tag.content, name: tag.dataset.label ?? tag.content }));
-  return palettes.sort((a, b) => Number(b.id === 'pipal') - Number(a.id === 'pipal') || a.name.localeCompare(b.name));
+  const tags = [...document.querySelectorAll<HTMLMetaElement>(`meta[name="pipal-theme"][data-scheme="${scheme}"]`)];
+  const options: Palette[] = tags.map(tag => ({
+    id: tag.content, name: tag.dataset.label ?? tag.content, scheme, extension: tag.dataset.extension
+  }));
+  options.sort((a, b) => a.name.localeCompare(b.name));
+  // Keep the base colors selectable when extensions add only optional palettes.
+  if (!tags.some(tag => tag.dataset.preferred)) options.unshift({ id: '', name: 'Default', scheme });
+  return options;
 }
+
+export const palettes = { light: palettesFor('light'), dark: palettesFor('dark') };
 
 export interface Appearance {
   mode: 'system' | 'light' | 'dark';
@@ -20,7 +29,18 @@ export interface Appearance {
   corners: 'sharp' | 'rounded';
 }
 
-type AppearanceState = Appearance & { scheme: Scheme };
+export type AppearanceState = Appearance & { scheme: Scheme };
+
+export function currentPalette({ scheme, lightTheme, darkTheme }: AppearanceState) {
+  const id = scheme === 'dark' ? darkTheme : lightTheme;
+  return palettes[scheme].find(palette => palette.id === id);
+}
+
+export function selectPalette(scheme: Scheme, id: string) {
+  const current = get(appearance);
+  const mode = current.scheme === scheme ? current.mode : scheme;
+  applyAppearance(scheme === 'dark' ? { darkTheme: id, mode } : { lightTheme: id, mode });
+}
 
 function readAppearance(): AppearanceState {
   // The blocking head script validates storage and sets these attributes before any module runs.

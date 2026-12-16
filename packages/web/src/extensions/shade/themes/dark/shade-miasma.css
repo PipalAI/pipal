@@ -1,0 +1,25 @@
+/* Theme: Miasma */
+[data-scheme="dark"][data-palette="shade-miasma"] {
+  --palette-bg: #222222;
+  --palette-fg: #c2c2b0;
+  --palette-accent: #78824b;
+  --palette-on: #000000;
+  --palette-selection: #383838;
+  --palette-gold: #b36d43;
+  --surface: #2c2c2c;
+  --sidebar: #191919;
+  --palette-red: #685742;
+  --shade-on-red: #ffffff;
+  --palette-orange: #8d6242;
+  --shade-on-orange: #ffffff;
+  --palette-yellow: #b36d43;
+  --shade-on-yellow: #000000;
+  --palette-green: #5f875f;
+  --shade-on-green: #000000;
+  --palette-cyan: #c9a554;
+  --shade-on-cyan: #222222;
+  --palette-blue: #78824b;
+  --shade-on-blue: #000000;
+  --palette-magenta: #bb7744;
+  --shade-on-magenta: #000000;
+}

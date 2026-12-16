@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 
@@ -41,15 +41,37 @@ const docker = '\n[extensions.project_shell]\nimage="node:22-bookworm"\nvolume="
 
 const defaults = [
   'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock',
-  'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash'
+  'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash', 'shade'
 ];
+const shade = { name: 'shade', file: resolve(import.meta.dirname, '../src/extensions/shade/notes.mjs') };
 
-it('makes the same default tools available locally and remotely', async () => {
+it('makes the same default extensions available locally and remotely', async () => {
   expect((await load()).enabledExtensions).toEqual(defaults);
   expect((await load('[server]\norigin="https://pipal.example.test"')).enabledExtensions).toEqual(defaults);
   expect(await load('[extensions]\ncoding_root="./project"')).toMatchObject({
-    codingRoot: join(root, 'project'), extensionModules: [], enabledExtensions: defaults
+    codingRoot: join(root, 'project'), extensionModules: [shade], enabledExtensions: defaults
   });
+});
+
+it('lets operators exclude or explicitly select bundled Shade', async () => {
+  expect(await load('[extensions]\ndisabled=["shade"]')).toMatchObject({
+    enabledExtensions: defaults.filter(name => name !== 'shade'), extensionModules: []
+  });
+  expect(await load('[extensions]\nenabled=["shade"]')).toMatchObject({
+    enabledExtensions: ['shade'], extensionModules: [shade]
+  });
+});
+
+it('keeps pinned Shade modules under explicit operator control', async () => {
+  const pin = '\n[extensions.modules]\nshade="./pinned/notes.mjs"';
+  for (const selection of ['add', 'enabled']) {
+    const config = await load(`[extensions]\n${selection}=["shade"]` + pin);
+    expect(config.enabledExtensions.filter(name => name === 'shade')).toEqual(['shade']);
+    expect(config.extensionModules).toEqual([{ name: 'shade', file: join(root, 'pinned/notes.mjs') }]);
+  }
+  const dormant = await load(pin);
+  expect(dormant.enabledExtensions).not.toContain('shade');
+  expect(dormant.extensionModules).toEqual([]);
 });
 
 it('enables delegation and workspace access independently', async () => {
@@ -70,7 +92,7 @@ it('adds a local module and Code Mode without losing any default capabilities', 
   const config = await load('[extensions]\nadd=[" example.notes ","codemode"]\n[extensions.modules]\n"example.notes"="./notes.mjs"\nunused="./missing.mjs"');
   expect(config.enabledExtensions).toEqual([...defaults, 'example.notes', 'codemode']);
   expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true, routinesEnabled: true });
-  expect(config.extensionModules).toEqual([{ name: 'example.notes', file: join(root, 'notes.mjs') }]);
+  expect(config.extensionModules).toEqual([shade, { name: 'example.notes', file: join(root, 'notes.mjs') }]);
   expect(console.warn).not.toHaveBeenCalled();
 });
 
@@ -86,7 +108,7 @@ it('uses additions and exclusions together to replace a default tool module', as
   const config = await load('[extensions]\nadd=["example.clock"]\ndisabled=[" pipal.clock "]\n[extensions.modules]\n"example.clock"="./clock.mjs"');
   expect(config.enabledExtensions).not.toContain('pipal.clock');
   expect(config.enabledExtensions).toEqual(expect.arrayContaining(['example.clock', 'pipal.public-web', 'pipal.web-search', 'pipal.delegate']));
-  expect(config.extensionModules).toEqual([{ name: 'example.clock', file: join(root, 'clock.mjs') }]);
+  expect(config.extensionModules).toEqual([shade, { name: 'example.clock', file: join(root, 'clock.mjs') }]);
 });
 
 it.each([
@@ -164,12 +186,12 @@ it('adds selected MCP servers without dropping default web tools or enabling oth
   expect(config.enabledExtensions).toEqual(expect.arrayContaining(['mcp.docs', 'pipal.web-search', 'pipal.public-web', 'pipal.delegate']));
   expect(config.enabledExtensions).not.toContain('mcp.off');
   expect(config.enabledExtensions).not.toContain('mcp.unselected');
-  expect(config.extensionModules).toEqual([]);
+  expect(config.extensionModules).toEqual([shade]);
 });
 
 it('does not read an MCP config or load a module merely because its name is disabled', async () => {
   const config = await load('[mcp]\nconfig="missing.json"\n[extensions]\ndisabled=["mcp.private","example.private"]\n[extensions.modules]\n"example.private"="./missing.mjs"');
   expect(config.mcpServers).toEqual([]);
-  expect(config.extensionModules).toEqual([]);
+  expect(config.extensionModules).toEqual([shade]);
   expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true });
 });

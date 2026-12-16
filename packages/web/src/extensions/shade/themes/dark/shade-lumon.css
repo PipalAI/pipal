@@ -1,0 +1,25 @@
+/* Theme: Lumon */
+[data-scheme="dark"][data-palette="shade-lumon"] {
+  --palette-bg: #16242d;
+  --palette-fg: #d6e2ee;
+  --palette-accent: #8bc9eb;
+  --palette-on: #16242d;
+  --palette-selection: #243d56;
+  --palette-gold: #6fa4c9;
+  --surface: #1b2d40;
+  --sidebar: #101b21;
+  --palette-red: #4d86b0;
+  --shade-on-red: #000000;
+  --palette-orange: #8bc9eb;
+  --shade-on-orange: #16242d;
+  --palette-yellow: #6fa4c9;
+  --shade-on-yellow: #16242d;
+  --palette-green: #5e95bc;
+  --shade-on-green: #16242d;
+  --palette-cyan: #b4e4f6;
+  --shade-on-cyan: #16242d;
+  --palette-blue: #6fb8e3;
+  --shade-on-blue: #16242d;
+  --palette-magenta: #8bc9eb;
+  --shade-on-magenta: #16242d;
+}

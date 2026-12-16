@@ -4,6 +4,7 @@ import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite';
+import { bundledUiExtensions } from './src/lib/bundled-ui-extensions.ts';
 import { extensionPreferencePrefix } from './src/lib/extension-preferences.ts';
 
 function precompress(): Plugin {
@@ -71,11 +72,11 @@ function precompress(): Plugin {
 
 // Read the activation records written by ui-extension. Old snapshots stay available for
 // rollback, so discovering themes by scanning the snapshot directory would leak disabled CSS.
-function themeRoots(): { path: string; extension?: string }[] {
-  const roots: { path: string; extension?: string }[] = [{ path: '/src/themes' }];
+function themeRoots() {
+  const roots: { path: string; extension: string }[] = [];
   const active = new URL('./src/.pipal-ui-active/', import.meta.url);
-  if (!existsSync(active)) return roots;
-  for (const file of readdirSync(active).sort()) {
+  const approved = existsSync(active) ? readdirSync(active).sort() : [];
+  for (const file of approved) {
     if (!/^[a-z][a-z0-9._-]*\.js$/.test(file)) continue;
     const pointer = readFileSync(new URL(file, active), 'utf8');
     const record = /^export const provenance = (.*);$/m.exec(pointer);
@@ -86,13 +87,17 @@ function themeRoots(): { path: string; extension?: string }[] {
       roots.push({ path: `/src/.pipal-ui/${extension}-${commit}/themes`, extension });
     }
   }
+  // Explicit installs get first choice of preferred palette. A Git pin replaces its bundled copy.
+  for (const extension of bundledUiExtensions) {
+    if (!approved.includes(extension + '.js')) roots.push({ path: `/src/extensions/${extension}/themes`, extension });
+  }
   return roots;
 }
 
 function workspaceAssets(): Plugin {
   const appearance = new URL('./src/appearance-init.js', import.meta.url);
   const schemes = ['light', 'dark'] as const;
-  const sheets = new Map<string, { name: string; extension?: string; files: string[] }>();
+  const sheets = new Map<string, { name: string; extension: string; files: string[] }>();
   let catalog: HtmlTagDescriptor[];
   let base: string;
   return {
@@ -128,14 +133,14 @@ function workspaceAssets(): Plugin {
               ?? id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
             const attrs: Record<string, string> = { name: 'pipal-theme', content: id, 'data-scheme': scheme, 'data-label': label };
             if (/^\/\* Preferred theme \*\/$/m.test(css)) attrs['data-preferred'] = 'true';
-            if (extension) attrs['data-extension'] = extension;
+            attrs['data-extension'] = extension;
             catalog.push({ tag: 'meta', injectTo: 'head', attrs });
             files.push(path + file);
           }
         }
         if (!files.length) continue;
         // One Vite-processed stylesheet per owner, including its @imports and assets.
-        const name = (extension ? 'pipal-themes-' + extension : 'pipal-themes') + '.css';
+        const name = `pipal-themes-${extension}.css`;
         const id = 'virtual:' + root + '/palettes.css';
         sheets.set(id, { name, extension, files });
         this.emitFile({ type: 'chunk', id, name });
@@ -152,12 +157,10 @@ function workspaceAssets(): Plugin {
       }
       const tags = [...catalog];
       for (const { name, extension } of sheets.values()) {
-        const attrs: HtmlTagDescriptor['attrs'] = { rel: 'stylesheet', href: assetUrl(name) };
-        if (extension) {
-          tags.push({ tag: 'link', injectTo: 'head', attrs: { rel: 'preload', as: 'style', href: attrs.href } });
-          Object.assign(attrs, { disabled: true, 'data-extension': extension, blocking: 'render' });
-        }
-        tags.push({ tag: 'link', injectTo: 'head', attrs });
+        // The head script enables only the selected extensions' stylesheets before paint.
+        tags.push({ tag: 'link', injectTo: 'head', attrs: {
+          rel: 'stylesheet', href: assetUrl(name), disabled: true, 'data-extension': extension, blocking: 'render'
+        } });
       }
       tags.push({ tag: 'script', injectTo: 'head', attrs: { src: assetUrl('appearance-init.js'), 'data-extension-prefix': extensionPreferencePrefix(base) } });
       return tags;

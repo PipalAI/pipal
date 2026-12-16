@@ -1,0 +1,25 @@
+/* Theme: Solitude */
+[data-scheme="dark"][data-palette="shade-solitude"] {
+  --palette-bg: #101315;
+  --palette-fg: #cacccc;
+  --palette-accent: #798186;
+  --palette-on: #101315;
+  --palette-selection: #343d41;
+  --palette-gold: #d9dbdc;
+  --surface: #101315;
+  --sidebar: #0c0e10;
+  --palette-red: #565d60;
+  --shade-on-red: #ffffff;
+  --palette-orange: #d9dbdc;
+  --shade-on-orange: #101315;
+  --palette-yellow: #d9dbdc;
+  --shade-on-yellow: #101315;
+  --palette-green: #9fa5a9;
+  --shade-on-green: #101315;
+  --palette-cyan: #707070;
+  --shade-on-cyan: #ffffff;
+  --palette-blue: #798186;
+  --shade-on-blue: #101315;
+  --palette-magenta: #aeaeae;
+  --shade-on-magenta: #101315;
+}

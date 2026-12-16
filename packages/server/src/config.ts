@@ -18,6 +18,9 @@ const defaultExtensions = [
   'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
   hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
 ];
+const defaultModules = new Map([
+  ['shade', resolve(import.meta.dirname, 'extensions/shade/notes.mjs')]
+]);
 const builtins = new Set([
   ...defaultExtensions, 'pipal.workspace', codemodeExtensionName, projectReadExtensionName, 'pipal.powershell', 'pipal.project-shell'
 ]);
@@ -131,10 +134,17 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   for (const name of additions) {
     if (disabled.has(extensionName(name))) throw invalid(`Extension ${name} appears in both extensions.add and extensions.disabled.`);
   }
-  const enabled = new Set((allowlist ?? [...defaultExtensions, ...additions]).map(extensionName));
   const entries = Object.entries(selection?.modules ?? {});
   const modules = new Map(entries.map(([name, file]) => [name.trim(), file.trim()]));
   if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
+  // Configured modules keep their pinned paths and still require explicit enablement.
+  const defaults = [...defaultExtensions];
+  for (const [name, file] of defaultModules) {
+    if (modules.has(name)) continue;
+    modules.set(name, file);
+    defaults.push(name);
+  }
+  const enabled = new Set((allowlist ?? [...defaults, ...additions]).map(extensionName));
   for (const name of disabled) {
     if (!builtins.has(name) && !modules.has(name) && !(parsed.mcp && /^mcp\.[A-Za-z0-9_-]+$/.test(name))) {
       throw invalid(`Unknown extension ${name} in extensions.disabled.`);

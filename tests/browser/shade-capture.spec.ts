@@ -1,0 +1,84 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+const chat = 'https://shade.test/chats/fixture';
+const modules = new Map<string, string>(await Promise.all(['capture.js', 'markdown.js'].map(async name => [
+  '/notes/' + name, await readFile(new URL('../../packages/web/src/extensions/shade/notes/' + name, import.meta.url), 'utf8')
+] as const)));
+
+async function fixture(page: Page, rows: string, hash: string) {
+  await page.route('https://shade.test/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (modules.has(path)) return route.fulfill({ contentType: 'text/javascript', body: modules.get(path) });
+    if (path !== '/chats/fixture') return route.abort();
+    return route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><meta charset="utf-8"><header data-pipal-region="header"><h1>Fixture chat</h1></header>
+        <div data-pipal-region="transcript"><div class="thread transcript-flow">${rows}</div></div>`
+    });
+  });
+  await page.goto(chat + hash);
+}
+
+function clip(page: Page, from: string, start: number, to: string, end: number) {
+  return page.evaluate(async ({ from, start, to, end }) => {
+    const { captureSelection } = await import(new URL('/notes/capture.js', location.href).href);
+    const range = new Range();
+    range.setStart(document.getElementById(from)!.firstChild!, start);
+    range.setEnd(document.getElementById(to)!.firstChild!, end);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const { body, source } = captureSelection();
+    return { body, source };
+  }, { from, start, to, end });
+}
+
+test('captures real tool-only and mixed ranges with visible content in order', async ({ page }) => {
+  await fixture(page, `
+    <article id="message-before" data-message-id="before"><table><tr><td id="before">Before</td></tr></table></article>
+    <details class="tool-activity"><summary class="activity-heading"><span id="single">Read</span></summary><pre>Hidden result</pre></details>
+    <details class="tool-group"><summary class="activity-heading"><strong id="group">2 tool calls</strong></summary>
+      <details class="tool-activity" open><summary>Hidden tool</summary><pre>Hidden group result</pre></details>
+    </details>
+    <section class="delegate-transcript transcript-flow">
+      <article data-message-id="delegate">Delegate text</article>
+    </section>
+    <article id="message-selected" data-message-id="selected">
+      <div class="speaker">Pipal</div>
+      <p>See <a href="/guide">guide</a><span hidden>Hidden prose</span>.</p>
+      <div class="actions">Copy message</div>
+    </article>
+    <details class="tool-group" open><summary>2 more tool calls</summary>
+      <details class="tool-activity" open><summary>Output</summary><pre id="output">    first\n  second line</pre></details>
+    </details>`, '#message-before');
+
+  expect(await clip(page, 'single', 0, 'group', 12)).toEqual({
+    body: '**Tool:**\nRead\n\n**Tool:**\n**2 tool calls**',
+    source: { title: 'Fixture chat', url: chat }
+  });
+  expect(await clip(page, 'output', 12, 'output', 18)).toEqual({
+    body: '```\nsecond\n```',
+    source: { title: 'Fixture chat', url: chat }
+  });
+  expect(await clip(page, 'before', 6, 'output', 18)).toEqual({
+    body: [
+      '**Tool:**\nRead', '**Tool:**\n**2 tool calls**', '**Pipal:**\nSee [guide](https://shade.test/guide).',
+      '**Tool:**\n2 more tool calls\n\nOutput\n\n```\n    first\n  second\n```'
+    ].join('\n\n'),
+    source: { title: 'Fixture chat', url: chat + '#message-selected' }
+  });
+});
+
+test('captures a workspace switch and a routine in its original workspace', async ({ page }) => {
+  const change = 'Workspace changed from Docker to This machine · My project.';
+  await fixture(page, `
+    <article id="message-42.0" data-message-id="42.0"><div class="workspace-change" id="change">${change}</div></article>
+    <article id="message-43.0" data-message-id="43.0" class="user">
+      <div class="bubble"><div class="speaker">Routine · Daily build · Docker</div><div class="plain" id="prompt">Build it</div></div>
+    </article>`, '#message-43.0');
+  expect(await clip(page, 'change', 0, 'prompt', 8)).toEqual({
+    body: change + '\n\n**Routine · Daily build · Docker:**\nBuild it',
+    source: { title: 'Fixture chat', url: chat + '#message-42.0' }
+  });
+});
