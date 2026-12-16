@@ -2,6 +2,7 @@
   import { visibleArguments, type WorkspaceApprovalRequest } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
   import { multilineArguments } from './approval-text';
+  import { localShellHint } from './workspace-choice';
 
   let { id, name, approval }: {
     id: string; name: string; approval: WorkspaceApprovalRequest;
@@ -45,6 +46,9 @@
 
 <section aria-label="Workspace approval">
   <strong>Approve {name} in {approval.workspaceName ?? 'this workspace'}?</strong>
+  {#if approval.location === 'local' && (name === 'bash' || name === 'bash_background')}
+    <p class="note">{localShellHint}</p>
+  {/if}
   {#if approval.hiddenCharacters || text !== approval.arguments}
     <p class="warning">This request contains hidden or direction-changing characters, shown as \u escapes. Review it carefully before approving.</p>
   {/if}

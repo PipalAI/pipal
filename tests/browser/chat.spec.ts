@@ -247,7 +247,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   const prompt = ['A sample', '', '| Approach | Details |', '| --- | ---: |', '| SDK | Runs on the backend |',
     '', '[The next step](https://example.org/next).', '', '- [x] Done', '', '![Diagram](https://example.org/diagram.png)', '', '```txt','hello','```','','<button>injected control</button>', 'seeds '.repeat(240)].join('\n');
   await sendMessage(page, prompt);
-  await expect(page.getByRole('button',{name:'Stop'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Stop response', exact:true})).toBeVisible();
   const chat = (await (await page.request.get(harness.url + '/api/v1/conversations')).json())[0];
   await expect(page).toHaveURL(harness.url + '/chats/' + chat.id);
   await page.reload();
@@ -778,7 +778,7 @@ test('opens a shared chat after sign-in and restores chat and archive views thro
 
 test('opens a live delegated transcript and keeps it readable after completion and reload', async ({page,harness}) => {
   const [parent] = await seedChats(page.request, harness, ['Review a patch']);
-  const delegation = {conversationId:'98765', title:'Review the patch', status:'running' as const};
+  const delegation = {conversationId:'98765', assignmentId:'97', title:'Review the patch', status:'running' as const};
   const child: ConversationSnapshot = {
     ...parent, id:delegation.conversationId, status:'running',
     partial:'Reading the patch.', messages:[{id:'10', role:'user', text:'Check the new cache.'}]
@@ -1029,7 +1029,7 @@ for (const location of ['chat', 'delegated transcript']) {
     const first = {name:'bash', callId:'reused', status:'running', output:prefix + toolLines(1, 150) + 'First call only.\n'};
     const replacement = {name:'bash', callId:'reused', status:'running', output:prefix + toolLines(151, 300) + 'Second call only.\n'};
     parent.status = 'running';
-    const delegation = {conversationId:'98765', title:'Review the patch', status:'running' as const};
+    const delegation = {conversationId:'98765', assignmentId:'97', title:'Review the patch', status:'running' as const};
     const snapshot = location === 'chat' ? parent : {...parent, id:delegation.conversationId};
     snapshot.runId = '101';
     snapshot.liveTools = [first];
@@ -1720,6 +1720,7 @@ test('/session opens session info without adding a conversation or message', asy
   await expect(messages.locator('dd')).toHaveText(['3', '1', '1', '0', '0', '1']);
   const id = new URL(page.url()).pathname.split('/').at(-1)!;
   await expect(dialog.locator('.identity')).toContainText(id);
+  await expect(dialog.getByText(/exclude automatic chat titles/)).toBeVisible();
   await expect(dialog.getByRole('heading', {name:'Cumulative tokens'})).toBeVisible();
   await expect(dialog.getByRole('heading', {name:'Cache activity'})).toBeVisible();
   await expect(dialog.getByRole('table', {name:'Usage by model'})).toContainText('faux-1');

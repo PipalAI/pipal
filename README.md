@@ -55,7 +55,7 @@ New web chats start with the first line of your message or an attachment name. A
 
 Drag the sidebar’s right edge to resize it on desktop. You can also focus the divider and use the left and right arrow keys. Pipal remembers the width in this browser. Double-click the divider to restore the default.
 
-Click the model name in the composer to open **Runtime**, where you can change the conversation’s model. With ChatGPT connected, the list includes your account’s visible chat models supported by Pi. Reasoning models also have a **Thinking** control. **Auto** turns thinking off when the model offers **Off**, and otherwise uses the provider’s default effort. Changing these settings applies to the next message and preserves the transcript.
+Click the model name in the composer to open **Runtime**, where you can change the conversation’s model. With ChatGPT connected, the list includes your account’s visible chat models supported by Pi. Reasoning models also have a **Thinking** control. **Auto** turns thinking off when the model offers **Off**, and otherwise uses the provider’s default effort. Changing these settings applies to the next message and preserves the transcript. The assistant sees the configured provider, model ID and thinking setting. The provider may resolve that ID to a different model.
 
 Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Shade defaults to Everforest in dark mode and Catppuccin Latte in light mode. Choose from 17 palettes and use the system font or one of two bundled fonts. The selected corner style applies across the workspace. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
 
@@ -69,11 +69,11 @@ Use **Attach files**, drop a file on the composer, or paste a screenshot. PNG, J
 
 Each message allows four images or PDFs, up to 10 MiB per file and 20 MiB combined. Each PDF can have up to 12 pages and 32,768 characters of selectable text. For longer documents, export the relevant pages. UTF-8 text files such as diffs, Markdown, or logs appear as collapsed filenames in chat. Select a filename to read it. The model receives the full text, which shares the message’s 32,768-character limit.
 
-Click the context meter beside Send to see how much of the selected model’s window the conversation occupies. Choose **Session stats** or enter `/session` in the composer for the full report. It shows the shared SQLite file and conversation ID, lifetime message and tool counts, per-model token usage, and estimated cost at API prices. The cache re-billing estimate shows how much of that cost Pipal attributes to repeated input after a cache miss.
+Click the context meter beside Send to see how much of the selected model’s window the conversation occupies. Choose **Session stats** or enter `/session` in the composer for the full report. It shows the shared SQLite file and conversation ID, lifetime message and tool counts, per-model token usage, and estimated cost at API prices. Token counts and estimated costs exclude automatic chat titles. The cache re-billing estimate shows how much of that cost Pipal attributes to repeated input after a cache miss.
 
 Every conversation uses **Pipal**, one agent for research, writing, planning, coding, review, and host diagnostics. It calls the enabled tools directly, so a request that combines research and another action stays in the same conversation. Open **Starters** in the composer toolbar for editable prompts, or type `/starter` to insert one.
 
-Use delegation for small independent tasks: Pipal can start several child agents, continue its own work, and collect their results. Children receive an explicit assignment and inherit the parent’s model, thinking level, allowed tools, and selected workspace. Their status and approval requests appear in the parent chat. Stopping the parent response leaves children running; cancel a task explicitly when it is no longer needed.
+Use delegation for small independent tasks: Pipal can start several child agents, continue its own work, and collect their results. Children receive an explicit assignment and inherit the parent’s model, thinking level, allowed tools, and selected workspace. Their status and approval requests appear in the parent chat. **Stop response** ends the parent reply and shows how many delegated tasks remain active. Choose **Cancel** on a task to stop its current assignment. This leaves background jobs running and preserves completed actions.
 
 Pipal’s instructions live in the plain Markdown file `agents/chat.md`, configured by `[agent] instructions`. It receives the host’s enabled tools, including custom modules and MCP servers. Editing the file takes effect after restart; existing chats adopt the instructions and tools on their next message. Host configuration controls capabilities, workspace access requires setup, and command approvals still apply. Actions in another app require that app’s configured tool extension or MCP connection.
 
@@ -83,7 +83,7 @@ You can also ask Pipal a question by sending a private text message to your Tele
 
 ### Routines
 
-Ask in chat to create a routine, for example: “Every morning at 7 AM IST, save a new note with the top 15 Hacker News stories from the past 24 hours.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run. Chat uses your browser’s timezone by default, so “every morning at 9 AM” means 9 AM locally; an explicitly requested timezone takes precedence.
+Try asking “Every morning at 7 AM IST, post a digest of the top 15 Hacker News stories from the past 24 hours in this chat.” Pipal can create, list, edit, pause, resume, and delete routines in the current chat. These tools are available by default, including in existing chats on their next message, without a project workspace. The reply confirms the saved schedule and next run. Chat uses your browser’s timezone by default, so “every morning at 9 AM” means 9 AM locally; an explicitly requested timezone takes precedence.
 
 Open **Routines** in the sidebar to see schedules across all chats, including archived chats. Select a chat title to manage its routines.
 
@@ -99,7 +99,7 @@ To receive routine results in a Telegram channel, configure a bot and channel on
 
 Ask Pipal to make an interactive demo, calculator, or widget. **Open preview** runs the artifact in a sandboxed frame and **Download HTML** saves its source. Ask for a revision in the same chat to publish a new version alongside the original. Artifacts are self-contained HTML documents with inline CSS and JavaScript.
 
-The preview has no storage, cookies, navigation, or popups, and its policy blocks fetches and external resources. Browsers still let its scripts open WebRTC connections, which can send data from the artifact, or text typed into it, to another host. [Web artifacts](docs/server.md#web-artifacts)
+The preview has no storage, cookies, navigation, or popups, and its policy blocks fetches and external resources. Browsers still let its scripts open WebRTC connections, which can send data from the artifact, or text typed into it, to another host. Keep sensitive information out of previews. Opening downloaded HTML separately runs it outside Pipal’s sandbox. [Web artifacts](docs/server.md#web-artifacts)
 
 ### Web search
 
@@ -111,15 +111,15 @@ Public URL reading and fallback search (`pipal.public-web`) are also enabled by 
 
 ### Project access
 
-To work locally, open **Settings → Workspace**, check **This machine**, and save. New chats can then use projects under `<storage.data_dir>/projects/`. Commands run as the Pipal service user and can read that account’s files, including chats and the saved model login.
+To work locally, open **Settings → Workspace**, check **This machine**, and save. New chats can then use projects under `<storage.data_dir>/projects/`. Commands run as the Pipal service user and can read that account’s files, including chats and the saved model login. Foreground commands and background jobs inherit only [selected environment variables](docs/deployment.md#run-projects-on-the-pipal-host).
 
 To build under another account or on another machine, open **Advanced** in the Workspace tab for SSH setup instructions. A configured **SSH machine** appears alongside **This machine**. Choose the default for new chats in **Settings → Workspace**. [Compare the two locations](docs/development-workspace-comparison.md)
 
-Click the workspace name beside the model in the composer. Choose an enabled location or **No workspace** to chat without project tools. For **This machine** and **SSH machine**, choose a project or enter a new name. Pipal suggests `pipal-scratch` on first use. Click **Use workspace** before sending the first message.
+Click the workspace name beside the model in the composer. Choose an enabled location or **No workspace** to chat without project tools. Separately enabled host tools remain available. For **This machine** and **SSH machine**, choose a project or enter a new name. Pipal suggests `pipal-scratch` on first use. Click **Use workspace** before sending the first message.
 
 To switch during a conversation, finish or stop the reply and any delegated tasks. Open the same picker, choose a destination and click **Switch workspace**. Pipal keeps the conversation, draft and model, records the switch in the chat and resets approvals to manual. Files, background jobs and existing routines stay in their original workspace. The default for new chats stays the same.
 
-Changing the default leaves existing chats and their workers on their selected projects. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
+Location settings persist across restarts. On a fresh install, enable a configured location in Settings before using it. Changing the default leaves existing chats and their workers on their selected projects. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
 
 File edits and shell commands ask for approval by default. Enable **Start new chats in YOLO mode** in **Settings → Workspace** to approve these actions automatically in new chats with workspace access. Use **Runtime → Workspace approvals** to choose the mode for a specific chat.
 

@@ -40,7 +40,7 @@ export type SpecialistRequests = ReadonlyMap<ConversationId, NonNullable<Delegat
 function delegateDetails(name: string, details: unknown, requests?: SpecialistRequests) {
   const conversationId = delegatedConversation(name, details);
   if (conversationId === undefined || !details || typeof details !== 'object' || !('title' in details) || typeof details.title !== 'string'
-      || !('status' in details) || !['running', 'waiting', 'completed', 'failed', 'stopped'].includes(String(details.status))) return {};
+      || !('status' in details) || !['running', 'waiting', 'stopping', 'completed', 'failed', 'stopped'].includes(String(details.status))) return {};
   const artifacts = 'artifacts' in details && Array.isArray(details.artifacts) ? details.artifacts.flatMap(artifactRef) : [];
   const approvals = requests?.get(conversationId);
   return { delegation: {
@@ -190,10 +190,14 @@ export function snapshot(
     ...(compactionFailure && { lastCompactionFailure: { taskId: String(compactionFailure.taskId),
       trigger: compactionFailure.trigger, reason: modelFailure(compactionFailure.error).reason } }),
     ...(resumable && { resumableRunId: String(resumable) }),
-    ...(meta.delegations?.length && { delegations: meta.delegations.map(task => ({
-      conversationId: String(task.child), title: task.title, status: task.status === 'running' && requests.get(task.child)?.length ? 'waiting' as const : task.status,
-      ...(task.artifacts?.length && { artifacts: task.artifacts }), ...(requests.get(task.child)?.length && { approvals: requests.get(task.child) })
-    })) }),
+    ...(meta.delegations?.length && { delegations: meta.delegations.map(task => {
+      const approvals = task.stopping ? undefined : requests.get(task.child);
+      return {
+        conversationId: String(task.child), assignmentId: String(task.generation), title: task.title,
+        status: task.stopping ? 'stopping' as const : approvals?.length ? 'waiting' as const : task.status,
+        ...(task.artifacts?.length && { artifacts: task.artifacts }), ...(approvals?.length && { approvals })
+      };
+    }) }),
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
     liveTools: (live.tools ?? []).map(tool => {

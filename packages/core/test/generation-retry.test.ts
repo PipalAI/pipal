@@ -65,6 +65,31 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+it('sends the current configured model and thinking setting only in the request prompt', async () => {
+  reply = (res, n) => answer(res, requests[n - 1].body.model === 'deepseek-flash');
+  const options = { dataDir, openaiModel: 'gpt-5-mini', deepseekModel: 'deepseek-flash' };
+  runtime = await createRuntime(options);
+  const { id } = await runtime.create({ thinkingLevel: 'low' });
+  for (const turn of ['first', 'second']) {
+    await runtime.submit(id, 'Which model are you?', turn);
+    await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  }
+  const [first, second] = requests.map(({ body }) => body.input as unknown[]);
+  expect(first[0]).toMatchObject({ role: 'developer', content: expect.stringContaining('openai/gpt-5-mini with thinking set to low') });
+  expect(second.slice(0, first.length)).toEqual(first);
+  await runtime.configure(id, { model: 'deepseek/deepseek-flash', thinkingLevel: null });
+  await runtime.close();
+  runtime = await createRuntime(options);
+  await runtime.submit(id, 'And now?', 'third');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  expect(requests).toHaveLength(3);
+  const messages = requests[2].body.messages as unknown[];
+  expect(messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('deepseek/deepseek-flash with thinking set to Auto') });
+  expect(JSON.stringify(messages)).not.toContain('openai/gpt-5-mini');
+  expect(JSON.stringify(requests)).not.toContain('offline-test');
+  expect(JSON.stringify((await runtime.get(id)).messages)).not.toContain('with thinking set to');
+});
+
 it('uses the instruction below a link and leaves attachment contents out of the title request', async () => {
   reply = (res, n) => answer(res, false, n === 1 ? 'Saved the guide.' : 'Save garden guide to reading list');
   runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });

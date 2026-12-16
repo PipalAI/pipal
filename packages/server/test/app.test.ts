@@ -784,14 +784,59 @@ it('cancels only a delegated task owned by the addressed parent', async () => {
   const parent = await runtime.create(), unrelated = await runtime.create();
   await runtime.submit(parent.id, 'Start a task.', 'start-child');
   await started.promise;
-  const child = (await runtime.get(parent.id)).delegations![0].conversationId;
+  const { conversationId: child, assignmentId } = (await runtime.get(parent.id)).delegations![0];
   const cancel = (id: string) => `/conversations/${id}/delegations/${child}/cancel`;
-  expect((await request('POST', cancel(unrelated.id))).status).toBe(404);
+  expect((await request('POST', cancel(unrelated.id), { assignmentId })).status).toBe(404);
+  expect((await request('POST', cancel(parent.id), {})).status).toBe(400);
+  expect((await request('POST', cancel(parent.id), { assignmentId: 'invalid' })).status).toBe(400);
   expect((await runtime.get(child)).status).toBe('running');
-  expect((await request('POST', cancel(parent.id), undefined, { Origin: 'https://other.example' })).status).toBe(403);
-  expect((await request('POST', cancel(parent.id))).status).toBe(200);
+  expect((await request('POST', cancel(parent.id), { assignmentId }, { Origin: 'https://other.example' })).status).toBe(403);
+  expect((await request('POST', cancel(parent.id), { assignmentId })).status).toBe(200);
   await vi.waitFor(async () => expect((await runtime.get(parent.id)).delegations![0].status).toBe('stopped'));
-  expect((await request('POST', cancel(parent.id))).status).toBe(200);
+  expect((await request('POST', cancel(parent.id), { assignmentId })).status).toBe(200);
+});
+
+it('rejects a delayed cancellation after a follow-up reuses the child, including across restart', async () => {
+  const write = vi.fn(async () => ({}));
+  const extension = defineExtension({ name: 'test.workspace', tools: [defineTool({
+    name: 'write', description: 'Write a file.', parameters: obj({}), replay: 'unsafe', execute: write
+  })] });
+  let child = '';
+  const options: Omit<RuntimeOptions, 'dataDir'> = {
+    extensions: [extension], workspaceApproval: { scope: 'workspace', extensions: [extension.name] },
+    mockResponse: ctx => {
+      const last = ctx.messages.at(-1);
+      if (last?.role !== 'user') return fauxAssistantMessage('Done.');
+      const input = JSON.stringify(last.content);
+      if (input.includes('First assignment')) return fauxAssistantMessage('Finished the first task.');
+      const call = input.includes('Second assignment') ? fauxToolCall('write', {})
+        : child ? fauxToolCall('continue_delegate', { id: child, task: 'Second assignment' })
+        : fauxToolCall('delegate', { task: 'First assignment' });
+      return fauxAssistantMessage(call, { stopReason: 'toolUse' });
+    }
+  };
+  await restart(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Start a task.', 'first');
+  await vi.waitFor(async () => expect(await runtime.get(id)).toMatchObject({ status: 'idle', delegations: [{ status: 'completed' }] }));
+  const first = (await runtime.get(id)).delegations![0];
+  child = first.conversationId;
+  const route = `/conversations/${id}/delegations/${child}/cancel`;
+  await runtime.submit(id, 'Give it another task.', 'second');
+  await vi.waitFor(async () => expect((await runtime.get(id)).delegations?.[0].status).toBe('waiting'));
+  const second = (await runtime.get(id)).delegations![0];
+  expect(second).toMatchObject({ conversationId: child, title: 'Second assignment' });
+  expect(second.assignmentId).not.toBe(first.assignmentId);
+  const approval = second.approvals![0].approval;
+
+  await restart(options);
+  expect((await request('POST', route, { assignmentId: first.assignmentId })).status).toBe(409);
+  expect((await runtime.get(id)).delegations).toEqual([second]);
+  expect((await runtime.get(child)).title).toBe(second.title);
+  expect((await request('POST', route, { assignmentId: second.assignmentId })).status).toBe(200);
+  await vi.waitFor(async () => expect((await runtime.get(id)).delegations![0].status).toBe('stopped'));
+  await expect(runtime.approveWorkspace(child, approval.taskId, true, approval.park)).rejects.toMatchObject({ status: 409 });
+  expect(write).not.toHaveBeenCalled();
 });
 
 it('decides a workspace request only for the park its card showed', async () => {

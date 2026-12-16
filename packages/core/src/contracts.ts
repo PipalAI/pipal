@@ -151,8 +151,10 @@ export interface HostedSearchMetadata {
 }
 export interface Delegation {
   conversationId: string;
+  /** Only the current assignment from the parent's snapshot can be cancelled. */
+  assignmentId?: string;
   title: string;
-  status: 'running' | 'waiting' | 'completed' | 'failed' | 'stopped';
+  status: 'running' | 'waiting' | 'stopping' | 'completed' | 'failed' | 'stopped';
   /** Artifacts the specialist published, on the parent's completed delegate result. */
   artifacts?: WebArtifactRef[];
   /** On the parent's live delegate call: the workspace actions the specialist waits on, which belong to its conversation. */
@@ -160,6 +162,8 @@ export interface Delegation {
 }
 /** A workspace action waiting for the user's decision in the conversation that owns `taskId`. */
 export interface WorkspaceApprovalRequest {
+  /** The action's execution location, which may differ from the chat's current selection. */
+  location?: WorkspaceChoice;
   workspaceName?: string;
   taskId: string;
   /** Which request of the task this is. A decision names it, so a request the user has not seen is never decided. */
@@ -237,7 +241,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   lastCompactionFailure?: { taskId: string; trigger: CompactionTrigger; reason: ModelFailureReason };
   /** The interrupted run a top-level chat can resume. Used to deduplicate retries and reject stale requests. */
   resumableRunId?: string;
-  delegations?: Delegation[];
+  delegations?: (Delegation & { assignmentId: string })[];
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {

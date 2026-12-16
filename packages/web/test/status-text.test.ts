@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { describeCompaction, describeRoutineRun, describeRunError } from '../src/lib/status-text';
+import { describeCompaction, describeRoutineRun, describeRunError, describeStoppedResponse } from '../src/lib/status-text';
 
 describe('status text', () => {
+  it('summarizes only outstanding tasks after the response stops', () => {
+    expect(describeStoppedResponse()).toBe('Response stopped');
+    const states = ['running', 'waiting', 'stopping', 'running', 'stopped', 'completed', 'failed'] as const;
+    expect(describeStoppedResponse(states.map((status, i) => ({ conversationId: String(i), title: 'Review', status }))))
+      .toBe('Response stopped · 2 delegated tasks running · 1 delegated task waiting for approval · 1 delegated task stopping');
+  });
+
   it('says that a run reached its time limit and keeps other errors', () => {
     expect(describeRunError('time limit reached')).toBe('This response reached its time limit.');
     expect(describeRunError('turn limit')).toBe('This response reached its turn limit.');

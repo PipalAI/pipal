@@ -56,6 +56,7 @@
       <div><dt>Tool time</dt><dd>{duration(info.timing.toolMs)}</dd></div>
       <div><dt>Est. cost at API prices</dt><dd>{dollars.format(info.cost + (info.specialists?.cost ?? 0))}</dd></div>
     </dl>
+    <p>Token counts and estimated costs exclude automatic chat titles.</p>
     <div class="groups">
       {#if usage}
         <section>

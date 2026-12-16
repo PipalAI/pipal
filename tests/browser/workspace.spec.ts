@@ -129,6 +129,7 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
     const notice = page.getByRole('status').filter({ hasText: /^Approval needed for bash\.$/ });
     await send(page, 'Check the directory.');
     await expect(approval).toContainText('"command": "pwd"');
+    await expect(approval).not.toContainText('Pipal service user');
     await expect(notice).toBeAttached();
     expect(executions()).toBe(0);
     // A decision that fails to send stays with its card and can be sent again.
@@ -310,6 +311,87 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
   });
 });
 
+test('stopping the response leaves a delegated approval visible until the task is cancelled', async ({ page }) => {
+  const { extension, agent, workspaceApproval, executions } = workspaceTools();
+  await withBrowserHost({
+    extensions: [extension], workspaceApproval, agent,
+    mockResponse: ctx => {
+      const last = ctx.messages.at(-1);
+      if (last?.role === 'toolResult') {
+        if (last.toolName !== 'delegate') return fauxAssistantMessage('Done.');
+        const id = contentText(last.content).match(/Task (\d+)/)![1];
+        return fauxAssistantMessage(fauxToolCall('wait_delegate', { id }), { stopReason: 'toolUse' });
+      }
+      const prompt = contentText(ctx.messages.find(message => message.role === 'user')?.content ?? '');
+      return fauxAssistantMessage(prompt.endsWith('Check the directory.') ? fauxToolCall('bash', { command: 'pwd' })
+        : fauxToolCall('delegate', { task: 'Check the directory.' }), { stopReason: 'toolUse' });
+    }
+  }, async host => {
+    await openWorkspace(page, host);
+    await send(page, 'Ask a specialist to check the directory.');
+    const approval = page.getByRole('region', { name: 'Workspace approval' });
+    const status = page.getByRole('status').filter({ hasText: 'Response stopped' });
+    await expect(approval).toBeVisible();
+    await page.getByRole('button', { name: 'Stop response', exact: true }).click();
+    await expect(status).toHaveText('Response stopped · 1 delegated task waiting for approval');
+    await page.reload();
+    await expect(status).toHaveText('Response stopped · 1 delegated task waiting for approval');
+    await expect(approval).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel task: Check the directory.', exact: true }).click();
+    await expect(status).toHaveText('Response stopped');
+    await expect(approval).toHaveCount(0);
+    expect(executions()).toBe(0);
+  });
+});
+
+test('a delayed Cancel from one tab cannot stop the follow-up requested in another', async ({ page, context }) => {
+  const options = locationFixture();
+  const settings = options.workspaceApproval.locations.settings();
+  settings.enabled = ['local'];
+  settings.defaultLocation = 'local';
+  let child = '';
+  await withBrowserHost({
+    ...options,
+    mockResponse: ctx => {
+      const last = ctx.messages.at(-1);
+      if (last?.role === 'toolResult') {
+        if (last.toolName === 'delegate') child = contentText(last.content).match(/Task (\d+)/)![1];
+        return fauxAssistantMessage('Done.');
+      }
+      const text = last?.role === 'user' ? contentText(last.content) : '';
+      const call = text.endsWith('First check') || text.endsWith('Second check') ? fauxToolCall('bash', { command: 'pwd' })
+        : child ? fauxToolCall('continue_delegate', { id: child, task: 'Second check' })
+        : fauxToolCall('delegate', { task: 'First check' });
+      return fauxAssistantMessage(call, { stopReason: 'toolUse' });
+    }
+  }, async host => {
+    await openWorkspace(page, host);
+    await send(page, 'Start.');
+    await expect(page.getByRole('region', { name: 'Workspace approval' })).toContainText('Pipal service user');
+    const other = await context.newPage();
+    await other.goto(page.url());
+    const release = Promise.withResolvers<void>();
+    const cancel = '**/delegations/*/cancel';
+    await page.route(cancel, async route => { await release.promise; await route.continue(); }, { times: 1 });
+    const first = page.getByRole('button', { name: 'Cancel task: First check' });
+    const second = page.getByRole('button', { name: 'Cancel task: Second check' });
+    try {
+      await first.click();
+      await expect(first).toBeDisabled();
+      await other.getByRole('button', { name: 'Deny', exact: true }).click();
+      await expect(other.getByRole('button', { name: /^First check transcript/ })).toContainText('completed');
+      await send(other, 'Continue.');
+      await expect(second).toBeEnabled();
+    } finally { release.resolve(); }
+    await expect(page.getByRole('alert')).toContainText('This task has a new assignment');
+    await expect(other.getByRole('region', { name: 'Workspace approval' })).toBeVisible();
+    await second.click();
+    await expect(other.getByRole('button', { name: /^Second check transcript/ })).toContainText('stopped');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await other.close();
+  });
+});
+
 test('shows one card for a delegated task request whether or not its transcript is open', async ({ page }) => {
   // The specialist's request stays visible after a restart that leaves the host without project tools.
   const { agent } = workspaceTools();
@@ -319,7 +401,7 @@ test('shows one card for a delegated task request whether or not its transcript 
     await expect(created).toBeOK();
     const parent: ConversationSnapshot = await created.json();
     const approval = { taskId: '27', park: 3, arguments: '{\n  "command": "pwd"\n}', stale: true as const };
-    const delegation = { conversationId: '98765', title: 'Check the directory.', status: 'running' as const };
+    const delegation = { conversationId: '98765', assignmentId: '97', title: 'Check the directory.', status: 'running' as const };
     const child: ConversationSnapshot = { ...parent, id: delegation.conversationId, status: 'running',
       messages: [{ id: '10', role: 'user', text: 'Check the directory.' }], liveTools: [{ name: 'bash', status: 'sleeping', output: '', approval }] };
     parent.status = 'running';
@@ -555,6 +637,7 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
 
     await openSettings();
     await expect(preference).not.toBeChecked();
+    await expect(preference).toHaveAccessibleDescription(/including chats and the saved model login/);
     await preference.check();
     await saveSettings();
     await expect(runtime).toHaveAccessibleName(/YOLO/);
@@ -568,6 +651,7 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
     await runtime.click();
     const mode = page.getByLabel('Workspace approvals');
     await expect(mode).toHaveValue('yolo');
+    await expect(mode).toHaveAccessibleDescription(/YOLO skips approval.*Pipal service user/);
     await mode.selectOption('ask');
     await page.getByRole('button', { name: 'Close runtime settings' }).click();
     await openSettings();
@@ -576,6 +660,13 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
     await expect(runtime).not.toHaveAccessibleName(/YOLO/);
     await send(page, 'Ask before running.');
     await expect(approval).toContainText('"command": "pwd"');
+    await expect(approval).toContainText('Local commands run as the Pipal service user');
+    await expect(approval).toContainText('including chats and the saved model login');
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: viewport.height });
+    await expect(page.getByRole('button', { name: 'Stop response', exact: true })).toBeInViewport({ ratio: 1 });
+    expect((await runtime.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    await page.setViewportSize(viewport);
     await allow.click();
     await expect(page.getByText('Command finished.', { exact: true })).toBeVisible();
 
@@ -587,6 +678,33 @@ test('starts new chats in YOLO mode by default and remembers a draft approval ov
     await expect(runtime).toHaveAccessibleName(/YOLO/);
     await send(page, '/new');
     await expect(runtime).not.toHaveAccessibleName(/YOLO/);
+  });
+});
+
+test('uses the execution location for approval warnings in identically named projects', async ({ page }) => {
+  const options = locationFixture();
+  const prefs = options.workspaceApproval.locations.settings();
+  prefs.enabled = ['local', 'ssh'];
+  prefs.defaultLocation = 'local';
+  await withBrowserHost({
+    ...options, mockResponse: ctx => ctx.messages.at(-1)?.role === 'toolResult'
+      ? fauxAssistantMessage('Done.')
+      : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' })
+  }, async host => {
+    await openWorkspace(page, host);
+    const card = page.getByRole('region', { name: 'Workspace approval' });
+    await send(page, 'Check here.');
+    await expect(card).toContainText('This machine · pipal-scratch');
+    await expect(card).toContainText('Pipal service user');
+    await card.getByRole('button', { name: 'Deny' }).click();
+    await page.getByRole('button', { name: /^Workspace, / }).click();
+    const dialog = page.getByRole('dialog', { name: 'Workspace', exact: true });
+    await expect(dialog.getByRole('radio', { name: 'No workspace' })).toHaveAccessibleDescription(/host tools remain available/);
+    await dialog.getByRole('radio', { name: 'SSH machine' }).check();
+    await dialog.getByRole('button', { name: 'Switch workspace' }).click();
+    await send(page, 'Check there.');
+    await expect(card).toContainText('SSH machine · pipal-scratch');
+    await expect(card).not.toContainText('Pipal service user');
   });
 });
 
@@ -610,8 +728,10 @@ test('labels Docker and explains shell network access in Settings and Runtime', 
     const selector = panel.getByRole('combobox', { name: 'Location', exact: true });
     await expect(selector.getByRole('option', { name: 'Docker', exact: true })).toHaveAttribute('value', 'docker');
     await expect(panel.getByText(hint, { exact: true })).toBeVisible();
+    await expect(panel.getByText(/Local commands run/)).toHaveCount(0);
     await selector.selectOption('local');
     await expect(panel.getByText(hint, { exact: true })).toBeHidden();
+    await expect(panel.getByText(/Local commands run/)).toBeVisible();
   });
 });
 

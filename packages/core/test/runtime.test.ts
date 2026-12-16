@@ -671,6 +671,29 @@ it('inherits agent effort at creation and allows an explicit provider default', 
 
 });
 
+it('reports each conversation’s own settings when a routine continues a child after an effort change', async () => {
+  const prompts = new Map<string, string>();
+  let child = '';
+  const runtime = await open({ delegationEnabled: true, mockResponse: ctx => {
+    const task = inputText(ctx.messages.findLast(message => message.role === 'user'));
+    prompts.set(task, getCurrentSystemPrompt(ctx.messages));
+    if (ctx.messages.at(-1)?.role !== 'toolResult') {
+      if (task === 'Start') return fauxAssistantMessage(fauxToolCall('delegate', { task: 'First pass' }), { stopReason: 'toolUse' });
+      if (task === 'Follow up') return fauxAssistantMessage(fauxToolCall('continue_delegate', { id: child, task: 'Second pass' }), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('Done.');
+  } });
+  const { id } = await runtime.create({ thinkingLevel: 'off' });
+  await runtime.submit(id, 'Start', 'start');
+  child = await until(runtime, id, 'first child completion', s => s.status === 'idle' && s.delegations?.[0].status === 'completed'
+    ? s.delegations[0].conversationId : undefined);
+  await runtime.configure(id, { thinkingLevel: null });
+  await runtime.routines.create(id, { name: 'Review', prompt: 'Follow up', schedule: onceIn(250) });
+  await vi.waitFor(() => expect(prompts.has('Second pass')).toBe(true), { timeout: 5000 });
+  expect(prompts.get('Follow up')).toContain('faux/faux-1 with thinking set to Auto');
+  for (const task of ['First pass', 'Second pass']) expect(prompts.get(task)).toContain('faux/faux-1 with thinking set to off');
+});
+
 it('reports a run that its wall-clock deadline ended as a failure, in the chat and in its routine', async () => {
   using setTimer = vi.spyOn(routineSchedule, 'wallClockTimer');
   const routineNotifier = recordingNotifier();
@@ -2192,7 +2215,7 @@ it('keeps a scheduled run in its original project and restores the interactive w
   expect(await runtime.routines.list(id)).toMatchObject([{ workspaceName: 'This machine · Reports' }]);
   expect(JSON.stringify(await runtime.routines.list(id))).not.toContain('local-Reports');
   const request = await approval(runtime, id);
-  expect(request.workspaceName).toBe('This machine · Reports');
+  expect(request).toMatchObject({ location: 'local', workspaceName: 'This machine · Reports' });
   expect(request.stale).toBeUndefined();
   await runtime.approveWorkspace(id, request.taskId, true, request.park);
   const finished = await settled(runtime, id);

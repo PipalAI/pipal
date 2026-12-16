@@ -204,6 +204,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
   }
+  async function delegationParent(tx: Tx, child: ConversationId) {
+    const owner = (await tx.conversation(child))?.owner;
+    if (!owner) return;
+    const meta = await tx.doc(Chat, owner.conversationId);
+    return { id: owner.conversationId, meta, stopping: meta.delegations?.some(task => task.child === child && task.stopping) };
+  }
   function workerSettings(meta: WorkspacePin, timezone?: string) {
     return { ...grants(true, boundWorkspace(meta), locationOf(meta), timezone),
       maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) };
@@ -275,9 +281,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const meta = chat && executionWorkspace(chat);
           // Read cancellation and the parent's current grant together before each execution.
           const { location, bound, autoScope } = await api.commit(async tx => {
-            const owner = (await tx.conversation(api.conversationId))?.owner;
-            const parent = owner && await tx.doc(Chat, owner.conversationId);
-            if (parent?.delegations?.some(task => task.child === api.conversationId && task.stopping)) {
+            const parent = await delegationParent(tx, api.conversationId);
+            if (parent?.stopping) {
               throw new Error('This delegated task has been cancelled.');
             }
             if (scope === undefined) return {};
@@ -290,9 +295,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             }
             const supported = backend.toolNames;
             if (supported && !supported.includes(tool.name)) throw new Error('This tool is unavailable in the selected workspace.');
-            if (owner) await authorizeDelegate(tx, owner.conversationId);
+            if (parent) await authorizeDelegate(tx, parent.id);
             // A routine in an older workspace can never revive a child's pre-switch grant.
-            const inherited = !parent || (parent.workspaceRevision === meta.workspaceRevision && parent.yoloScope === meta.yoloScope);
+            const inherited = !parent || (parent.meta.workspaceRevision === meta.workspaceRevision && parent.meta.yoloScope === meta.yoloScope);
             const autoScope = inherited ? meta.yoloScope : undefined;
             return { location, bound, autoScope };
           }, ctx);
@@ -395,7 +400,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const pin = executionWorkspace(meta);
       const current = request.workspaceScope === projectScope(pin) && workspaceToolGranted(slot.name);
       requests.set(slot, { taskId: String(slot.taskId), park, ...visibleArguments(request.arguments),
-        ...(pin.location && { workspaceName: workspaceName(pin.location, pin.project) }), ...(!current && { stale: true as const }) });
+        ...(pin.location && { location: pin.location, workspaceName: workspaceName(pin.location, pin.project) }),
+        ...(!current && { stale: true as const }) });
     }
     return requests;
   }
@@ -656,7 +662,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         for (const task of page.items) {
           if (task.abortRequested || task.state.status !== 'sleeping' ||
             !task.state.signals?.some(item => item.signal === WorkspaceDecision.name)) continue;
-          roots.add((await tx.conversation(task.conversationId))?.owner?.conversationId ?? task.conversationId);
+          const parent = await delegationParent(tx, task.conversationId);
+          if (!parent?.stopping) roots.add(parent?.id ?? task.conversationId);
         }
         cursor = page.next;
       } while (cursor);
@@ -1194,8 +1201,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             ...(prefs.defaultYolo && { defaultYolo: true as const }) }),
           ...(backend && { workspace: true as const, ...projectOptions(backend) }) }) };
     },
-    async cancelDelegation(parentId: string, childId: string) {
-      await workers.cancel(await writable(parentId), childId, context);
+    async cancelDelegation(parentId: string, childId: string, assignmentId: string) {
+      await workers.cancel(await writable(parentId), childId, assignmentId, context);
     },
     routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
@@ -1226,6 +1233,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const request = slot && approvalDetails(slot.details);
           const record = request && await tx.task(taskId);
           if (!record || record.abortRequested || record.conversationId !== conv.id || record.state.status !== 'sleeping') return;
+          if ((await delegationParent(tx, conv.id))?.stopping) return;
           // The call sleeps on the workspace it asked under, which may be a previous one.
           const key = record.state.signals?.find(item => item.signal === WorkspaceDecision.name)?.key;
           if (key === undefined) return;

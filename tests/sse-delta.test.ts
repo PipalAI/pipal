@@ -78,6 +78,7 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
     compactions: [background] };
   const next: ConversationSnapshot = {
     ...running, partial: partial + '\ud83d',
+    delegations: [{ conversationId: '2', assignmentId: '4', title: 'Review', status: 'stopping' }],
     compactions: [background, { taskId: '4', trigger: 'overflow', blocking: true, attempt: 1, retry: { from: 0, at: 42, reason: 'rate_limit' } }],
     liveTools: [{ ...tools[0], output: partial + ' tail', approval: { taskId: '4', park: 1, arguments: '{}' } }],
     liveSearches: [{ id: 'q', status: 'running', query: 'a' }]
@@ -354,8 +355,10 @@ it.each([
   ['lastCompactionFailure', { taskId: '4', trigger: 'threshold', reason: 'raw provider response' }],
   ['failureReason', 'raw provider response'],
   ['delegations', 'not an array'],
-  ['delegations', [{ conversationId: '2', title: 'Review', status: 'unknown' }]],
-  ['delegations', [{ conversationId: 2, title: 'Review', status: 'running' }]],
+  ['delegations', [{ conversationId: '2', assignmentId: '4', title: 'Review', status: 'unknown' }]],
+  ['delegations', [{ conversationId: 2, assignmentId: '4', title: 'Review', status: 'running' }]],
+  ['delegations', [{ conversationId: '2', title: 'Review', status: 'running' }]],
+  ['delegations', [{ conversationId: '2', assignmentId: 4, title: 'Review', status: 'running' }]],
   ['liveSearches', 'not an array'],
   ['liveSearches', [{ id: 'search', status: 'running', queries: [42] }]],
   ['messages', [{ ...first.messages[0], timestamp: 'now' }]],

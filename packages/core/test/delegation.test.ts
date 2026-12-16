@@ -23,7 +23,7 @@ function finished(runtime: PipalRuntime, id: string) {
     return state;
   });
 }
-function blocker() {
+function blocker(cleanup?: Promise<void>) {
   const active = new Set<string>();
   const completed = new Set<string>();
   const releases = new Map<string, () => void>();
@@ -35,7 +35,8 @@ function blocker() {
         releases.set(key, resolve);
         ctx.abortSignal?.addEventListener('abort', () => resolve(), { once: true });
       });
-      if (!ctx.abortSignal?.aborted) completed.add(key);
+      if (ctx.abortSignal?.aborted) await cleanup;
+      else completed.add(key);
       return { output: [{ type: 'text' as const, text: key + ' finished' }] };
     }
   })] });
@@ -43,7 +44,8 @@ function blocker() {
 }
 
 it('starts two workspace-free tasks concurrently, keeps the parent responsive, and cancels only an owned task', async () => {
-  const hold = blocker();
+  const cleanup = Promise.withResolvers<void>();
+  const hold = blocker(cleanup.promise);
   const childTools: string[][] = [];
   const runtime = await open({ extensions: [hold.extension], mockResponse: ctx => {
     const input = text(ctx);
@@ -68,8 +70,11 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   expect(childTools.every(names => !names.some(name => /^(?:create_routine|list_routines|update_routine|pause_routine|delete_routine)$/.test(name)))).toBe(true);
   expect(await runtime.list()).toHaveLength(1);
   const stranger = await runtime.create();
-  await expect(runtime.cancelDelegation(stranger.id, a.conversationId)).rejects.toMatchObject({ status: 404 });
-  await runtime.cancelDelegation(parent.id, a.conversationId);
+  await expect(runtime.cancelDelegation(stranger.id, a.conversationId, a.assignmentId)).rejects.toMatchObject({ status: 404 });
+  try {
+    await runtime.cancelDelegation(parent.id, a.conversationId, a.assignmentId);
+    expect((await runtime.get(parent.id)).delegations?.[0]).toEqual({ ...a, status: 'stopping' });
+  } finally { cleanup.resolve(); }
   await vi.waitFor(async () => expect((await runtime.get(parent.id)).delegations?.[0].status).toBe('stopped'));
   expect(hold.completed.has('A')).toBe(false);
   expect((await runtime.get(parent.id)).delegations?.[1].status).toBe('running');

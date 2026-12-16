@@ -39,7 +39,7 @@ for (const mode of ['blocking', 'background']) {
         await expect(activity).toBeVisible();
         if (blocking) {
           await expect(page.getByText('Waiting for response…')).toHaveCount(0);
-          await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+          await expect(page.getByRole('button', { name: 'Stop response', exact: true })).toBeEnabled();
         } else {
           await expect(page.getByText('Here is the answer.')).toBeVisible();
           await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Another request');

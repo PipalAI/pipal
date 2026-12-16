@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { developmentProjectName, workspaceName, type AgentInfo, type WorkspaceChoice } from '@pipal/core/contracts';
-  import { dockerShellHint, preferredProject } from './workspace-choice';
+  import { dockerShellHint, localShellHint, preferredProject } from './workspace-choice';
   import Icon from './Icon.svelte';
 
   let { agent, location, project, existing, disabled, tasksRunning, apply, manage, refresh }: {
@@ -17,10 +17,10 @@
   } = $props();
 
   const descriptions = {
-    local: 'Commands run on the Pipal server and can access its chats and saved model login.',
+    local: localShellHint,
     ssh: 'Commands run under the configured account on the SSH machine.',
     docker: dockerShellHint,
-    none: 'Chat without project files or shell commands.'
+    none: 'Turns off project tools for this chat. Separately enabled host tools remain available.'
   };
   const id = $props.id();
   let dialog: HTMLDialogElement;

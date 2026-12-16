@@ -48,6 +48,9 @@ test('publishes, previews and downloads an isolated web artifact', async ({ page
     const iframe = card.locator('iframe');
     await expect(card).toBeVisible();
     await expect(iframe).toHaveCount(0);
+    await expect(card.getByText(/can send data over WebRTC/)).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Open preview' })).toHaveAccessibleDescription(/Don’t enter sensitive information/);
+    await expect(card.getByRole('link', { name: 'Download HTML' })).toHaveAccessibleDescription(/outside Pipal’s sandbox/);
     await card.getByRole('button', { name: 'Open preview' }).click();
     await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
     const preview = iframe.contentFrame();
@@ -79,6 +82,7 @@ test('publishes, previews and downloads an isolated web artifact', async ({ page
     expect(await readFile(await file.path(), 'utf8')).toBe(html);
     await page.reload();
     await expect(card.getByRole('button', { name: 'Open preview' })).toBeVisible();
+    await expect(card.getByText(/can send data over WebRTC/)).toBeVisible();
     await expect(iframe).toHaveCount(0);
     expect(probes).toEqual([]);
   });
@@ -121,6 +125,8 @@ test('shows a child task’s artifact and revises it from the parent chat', asyn
     await expect(page.getByText('Revised the counter.', { exact: true })).toBeVisible();
     const revision = page.getByRole('region', { name: 'Blue counter' });
     await expect(revision).toBeVisible();
+    await expect(revision.getByText(/can send data over WebRTC/)).toBeVisible();
+    await expect(revision.locator('iframe')).toHaveCount(0);
     await revision.getByRole('button', { name: 'Open preview' }).click();
     await expect(revision.locator('iframe').contentFrame().getByRole('button', { name: 'Count 0' })).toBeVisible();
   });

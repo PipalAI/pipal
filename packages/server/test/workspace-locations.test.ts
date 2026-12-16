@@ -119,6 +119,7 @@ localTest('enables local execution through Settings, revokes outstanding approva
   const { id } = await created.json() as ConversationSnapshot;
   await start(id, 'bash', { command: 'printf hello > marker.txt' });
   const first = await approval(id);
+  expect(first).toMatchObject({ location: 'local', workspaceName: 'This machine · Example App' });
   const file = join(dataDir, 'projects', 'Example App', 'marker.txt');
   expect(existsSync(file)).toBe(false);
   await runtime.approveWorkspace(id, first.taskId, true, first.park);
@@ -252,6 +253,30 @@ localTest('runs local project commands independently of the Pipal service build 
   } finally { vi.unstubAllEnvs(); }
 });
 
+localTest('passes only project settings to local foreground and background commands', async () => {
+  const shared = { HOME: dataDir, LANG: 'C', XDG_RUNTIME_DIR: dataDir, DOCKER_HOST: 'unix://' + join(dataDir, 'docker.sock') };
+  const privateNames = ['OPENAI_API_KEY', 'DEEPSEEK_API_KEY', 'PIPAL_TELEGRAM_BOT_TOKEN', 'SSH_AUTH_SOCK', 'CUSTOM_CONNECTOR_VALUE'];
+  try {
+    for (const [name, value] of Object.entries(shared)) vi.stubEnv(name, value);
+    for (const name of privateNames) vi.stubEnv(name, 'service-only');
+    await open();
+    expect((await save(['local'], 'local')).status).toBe(200);
+    const chat = await runtime.create({ yolo: true });
+    // Only inspect the fixture variables. Running node by name also exercises PATH.
+    const keys = JSON.stringify([...Object.keys(shared), ...privateNames]);
+    const command = `node -p 'JSON.stringify(process.env, ${keys})'`;
+    expect(await run(chat.id, 'bash', { command })).toContain(JSON.stringify(shared));
+    const { id } = JSON.parse(await run(chat.id, 'bash_background', { command }));
+    const job = await vi.waitFor(async () => {
+      const status = JSON.parse(await run(chat.id, 'background_jobs', { id }));
+      expect(status).toMatchObject({ state: 'exited', exitCode: 0 });
+      return status;
+    }, { timeout: 5000, interval: 200 });
+    expect(JSON.parse(job.outputTail)).toEqual(shared);
+    for (const name of privateNames) expect(process.env[name]).toBe('service-only');
+  } finally { vi.unstubAllEnvs(); }
+}, 30_000);
+
 localTest('disabling local execution terminates a running foreground process', async () => {
   await open();
   expect((await save(['local'], 'local')).status).toBe(200);
@@ -274,6 +299,7 @@ localTest('approves and starts a local job, then inspects and stops it from anot
     command: 'printf started > started; printf "building\\n"; exec sleep 45', description: 'Build the project', timeout: 45
   });
   const launch = await approval(first.id);
+  expect(launch).toMatchObject({ location: 'local', workspaceName: 'This machine · Background build' });
   expect(existsSync(marker)).toBe(false);
   await runtime.approveWorkspace(first.id, launch.taskId, true, launch.park);
   const started = (await settled(first.id)).messages.findLast(msg => msg.role === 'tool');

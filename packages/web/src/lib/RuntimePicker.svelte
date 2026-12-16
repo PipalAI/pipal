@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dockerShellHint, projectAccess, workspaceLabel } from './workspace-choice';
+  import { dockerShellHint, localShellHint, projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
   import type { ConversationPatch, ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
@@ -145,7 +145,11 @@
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => change({ thinkingLevel: levels.find(level => level === id) ?? null }))}
   {/if}
   {#if location ? hasWorkspace && agent?.locations : agent?.workspace}
-    {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => change({ yolo: id === 'yolo' }), workspaceUnavailable)}
+    {@render field('Workspace approvals', yolo ? 'yolo' : 'ask', approvalOptions, id => change({ yolo: id === 'yolo' }),
+      workspaceUnavailable, location === 'local' ? panelId + '-local' : undefined)}
+    {#if location === 'local'}
+      <p class="project-hint" id={panelId + '-local'}>YOLO skips approval for edits and commands. {localShellHint}</p>
+    {/if}
   {/if}
   {#if usingChatGPTPlan}
     <p class="plan-usage">Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>

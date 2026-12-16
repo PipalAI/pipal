@@ -192,6 +192,12 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
   .controls .runtime-chip { justify-self:start; }
   .controls:has(.workspace-chip) .send-controls { grid-column:4; }
 }
+@container (max-width:23rem) {
+  .controls:has(.stop) { display:grid; grid-template-columns:auto auto repeat(2,minmax(0,1fr)); }
+  .controls:has(.stop) .runtime-chip { grid-area:1 / 1 / 2 / 4; }
+  .controls:has(.stop) .workspace-chip { grid-area:1 / 4; }
+  .controls:has(.stop) .send-controls { grid-column:3 / -1; }
+}
 .extension-actions:empty { display:none; }
 .send-controls { margin-inline-start:auto; flex:none; }
 .send { height:var(--composer-control); width:var(--composer-control); flex:none; padding:0; display:inline-flex; align-items:center; justify-content:center; gap:5px; }

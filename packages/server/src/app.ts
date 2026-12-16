@@ -17,7 +17,9 @@ import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
-const resumeRun = compileRequest(obj({ runId: str({ pattern: '^[1-9][0-9]{0,15}$' }) }));
+const taskId = str({ pattern: '^[1-9][0-9]{0,15}$' });
+const resumeRun = compileRequest(obj({ runId: taskId }));
+const cancelAssignment = compileRequest(obj({ assignmentId: taskId }));
 // The sandbox gives the preview an opaque origin without storage, cookies, popups or top-level navigation.
 // default-src 'none' blocks fetches and external subresources. No directive stops WebRTC.
 const artifactPreviewPolicy = "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
@@ -212,7 +214,8 @@ export function createApp(options: {
     return c.json({ ok: true });
   });
   chat.post('/delegations/:child/cancel', async c => {
-    await runtime.cancelDelegation(c.req.param('id'), c.req.param('child'));
+    const { assignmentId } = await body(c, cancelAssignment);
+    await runtime.cancelDelegation(c.req.param('id'), c.req.param('child'), assignmentId);
     return c.json({ ok: true });
   });
   chat.post('/stop', async c => {

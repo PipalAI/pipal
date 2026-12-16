@@ -45,6 +45,16 @@ export async function createLocalTools(directory: string, jobsDirectory: string,
   return persistentTools({ host: 'local', user: account, projects_root: directory }, lifecycle, { jobsDirectory, machine });
 }
 
+// The runner starts both foreground commands and detached jobs. MCP credentials can
+// have arbitrary names, so pass only the settings needed by local project tools.
+function localProjectEnvironment() {
+  const names = [
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'TZ',
+    'XDG_RUNTIME_DIR', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'
+  ];
+  return Object.fromEntries(names.map(name => [name, process.env[name]]));
+}
+
 async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
   const [runner, fileWorker] = await Promise.all(['development-runner.mjs', 'project-files.mjs'].map(name =>
     readFile(new URL(name, import.meta.url), 'utf8')));
@@ -58,9 +68,8 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?: AbortSignal, output?: (text: string) => void) {
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
-    // The service runs in production mode. Project commands choose their own build mode.
     const child = local
-      ? spawn(process.execPath, runnerArgs, { env: { ...process.env, NODE_ENV: undefined } })
+      ? spawn(process.execPath, runnerArgs, { env: localProjectEnvironment() })
       : spawn('ssh', runnerArgs, { windowsHide: true });
     let stdout = '', stderr = '', overflow = false;
     child.stdout.setEncoding('utf8').on('data', (part: string) => {

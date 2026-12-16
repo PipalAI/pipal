@@ -2,6 +2,7 @@ import { defaultDevelopmentProject, developmentProjectName, workspaceName, type 
 
 export const workspaceSettingsKey = 'pipal.workspace:' + import.meta.env.BASE_URL;
 export const dockerShellHint = 'Shell commands run without network access.';
+export const localShellHint = 'Local commands run as the Pipal service user and can read its files, including chats and the saved model login.';
 
 export const workspaceLabel = workspaceName;
 

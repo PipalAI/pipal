@@ -1,4 +1,4 @@
-import { modelFailureReasons, timeLimitError, type ChatCompaction, type ModelFailureReason, type RetrySchedule, type RoutineRun } from '@pipal/core/contracts';
+import { modelFailureReasons, timeLimitError, type ChatCompaction, type Delegation, type ModelFailureReason, type RetrySchedule, type RoutineRun } from '@pipal/core/contracts';
 
 function waitLabel(retry: RetrySchedule, now: number) {
   // A client clock behind the host still shows the scheduled window, not the skew.
@@ -23,6 +23,15 @@ export function describeRunError(error: string, reason?: ModelFailureReason) {
   if (error === 'model error' && reason) return modelFailureReasons[reason];
   if (error === 'turn limit') return 'This response reached its turn limit.';
   return error === timeLimitError ? 'This response reached its time limit.' : error;
+}
+
+export function describeStoppedResponse(tasks: Delegation[] = []) {
+  const parts = ['Response stopped'];
+  for (const status of ['running', 'waiting', 'stopping'] as const) {
+    const count = tasks.filter(task => task.status === status).length;
+    if (count) parts.push(`${count} delegated task${count === 1 ? '' : 's'} ${status === 'waiting' ? 'waiting for approval' : status}`);
+  }
+  return parts.join(' · ');
 }
 
 /** A routine's last run as its list shows it. A run that waits for a workspace decision asks for one. */

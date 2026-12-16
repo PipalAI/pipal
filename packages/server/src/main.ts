@@ -28,7 +28,7 @@ async function start() {
   const { mcpServers, routineChannel, dmUserId, ...config } = await loadConfig();
   const routineNotifier = telegramRoutineNotifier(routineChannel);
   const dms = telegramDirectMessages(dmUserId);
-  // Only the Telegram client needs the token. Local workspace commands inherit the server environment.
+  // Only the Telegram client needs the token.
   delete process.env.PIPAL_TELEGRAM_BOT_TOKEN;
   const recovery = process.env.PIPAL_PASSKEY_RECOVERY === '1';
   if (recovery && config.authMode !== 'passkey') throw new Error('Passkey recovery requires server.auth = "passkey".');

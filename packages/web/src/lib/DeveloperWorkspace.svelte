@@ -102,7 +102,8 @@
         </label>
       {/if}
       <label class="option">
-        <input type="checkbox" bind:checked={defaultYolo} aria-describedby="default-yolo-description"
+        <input type="checkbox" bind:checked={defaultYolo}
+          aria-describedby={enabled.includes('local') ? 'default-yolo-description workspace-local' : 'default-yolo-description'}
           onchange={() => feedback = undefined}>
         Start new chats in YOLO mode
       </label>

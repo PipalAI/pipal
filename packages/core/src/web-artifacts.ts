@@ -15,7 +15,7 @@ export const FileArtifactEntry = defineEntry<FileArtifact>('pipal.file-artifact'
 const PublishedArtifact = defineDoc<{ entryId?: EntryId }>({
   kind: 'pipal.published-artifact', version: 1, scope: 'task', initial: () => ({}), checkpointWhen: () => true
 });
-const previewLimits = 'The preview runs in a sandboxed frame that blocks fetches and external subresources, with no storage (localStorage, sessionStorage, IndexedDB, cookies), and no navigation or popups. Inline scripts and styles, eval, WebAssembly, forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work.';
+const previewLimits = 'The sandbox blocks fetches, external subresources, storage, cookies, navigation and popups. WebRTC can still send data. Do not embed secrets or ask for them. Inline scripts and styles, eval, WebAssembly, forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work.';
 
 // A delegation tree is a top-level chat and the specialist conversations its tool calls own.
 async function treeRoot(tx: Tx, id: ConversationId) {

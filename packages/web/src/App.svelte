@@ -28,7 +28,7 @@
   import { Transcript } from './lib/transcript.svelte';
   import { watchConversation } from './lib/watch-conversation';
   import { api, ApiError, request, setUnauthorizedHandler } from './lib/api';
-  import { describeRunError } from './lib/status-text';
+  import { describeRunError, describeStoppedResponse } from './lib/status-text';
   import { createScrollFollower } from './lib/scroll-follow';
   import { addAttachment, draftTextFiles, readAttachment, uploadAttachments, type Draft, type DraftSettings } from './lib/attachments';
   import { Drafts, messageDigest } from './lib/drafts';
@@ -232,7 +232,7 @@
   let approvalNotice = $derived((liveTools ?? []).flatMap(({ name, approval }) =>
     approval ? [`Approval needed for ${name}.`] : [])
     .concat((delegations ?? []).flatMap(delegationNotice)).join(' '));
-  let responseStatus = $derived(current?.status === 'stopped' ? 'Response stopped' :
+  let responseStatus = $derived(current?.status === 'stopped' ? describeStoppedResponse(delegations) :
     current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
@@ -932,16 +932,15 @@
     catch(e) { report(e); }
     finally { await returnToComposer(id, trigger); }
   }
-  async function cancelDelegation(childId: string) {
+  async function cancelDelegation({ conversationId, assignmentId }: Delegation) {
     const id = selected;
-    if (!id || cancellingDelegates.has(childId)) return;
-    cancellingDelegates.add(childId);
+    if (!id || !assignmentId || cancellingDelegates.has(assignmentId)) return;
+    error = '';
+    cancellingDelegates.add(assignmentId);
     try {
-      await api(`conversations/${id}/delegations/${childId}/cancel`, 'POST', {});
-      const next = await api<ConversationSnapshot>('conversations/' + id);
-      if (selected === id) chat.apply(next);
-    } catch (cause) { report(cause); }
-    finally { cancellingDelegates.delete(childId); }
+      await api(`conversations/${id}/delegations/${conversationId}/cancel`, 'POST', { assignmentId });
+    } catch (cause) { if (selected === id || isUnauthorized(cause)) report(cause); }
+    finally { cancellingDelegates.delete(assignmentId); }
   }
   async function resume() {
     const runId = current?.resumableRunId;
@@ -963,7 +962,7 @@
 {/snippet}
 
 {#snippet delegateActivity(child: Delegation, live: boolean, result?: string)}
-  {@const { title: name, conversationId, status } = child}
+  {@const { title: name, conversationId, assignmentId, status } = child}
   {@const expanded = expandedDelegates.has(conversationId)}
   {@const waiting = live && !!child.approvals?.length}
   <div class="delegation">
@@ -972,8 +971,10 @@
         if (expanded) expandedDelegates.delete(conversationId);
         else expandedDelegates.add(conversationId);
       }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
-      {#if live}
-        <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(conversationId)} onclick={() => cancelDelegation(conversationId)}>Cancel</button>
+      {#if live && assignmentId && status !== 'stopping'}
+        {#key assignmentId}
+          <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(assignmentId)} onclick={() => cancelDelegation(child)}>Cancel</button>
+        {/key}
       {/if}
     </div>
     {#if expanded}
@@ -1143,7 +1144,7 @@
             {#if agent?.locations && workspaceChoice}
               {#key [selected, workspaceChoice, selectedRow?.workspaceRevision].join('-')}
                 <WorkspacePicker {agent} location={workspaceChoice} {project} existing={!!selected}
-                  disabled={controlsDisabled || chatArchived} tasksRunning={!!delegations?.some(task => task.status === 'running' || task.status === 'waiting')}
+                  disabled={controlsDisabled || chatArchived} tasksRunning={!!delegations?.some(task => task.status === 'running' || task.status === 'waiting' || task.status === 'stopping')}
                   apply={chooseWorkspace} manage={() => panel = 'workspace-settings'} refresh={() => void refreshAgent(epoch)}/>
               {/key}
             {/if}
@@ -1152,7 +1153,7 @@
               {#if current?.contextWindow}
                 <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => panel = 'session'}/>
               {/if}
-              {#if running}<button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop</button>
+              {#if running}<button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
               {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
             </div>
           </ComposerInput>

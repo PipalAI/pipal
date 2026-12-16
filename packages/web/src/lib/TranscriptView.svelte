@@ -48,7 +48,7 @@
 {#if snapshot}
   {#if delegateActivity}
     {#each delegations ?? [] as child (child.conversationId)}
-      {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting')}
+      {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting' || child.status === 'stopping')}
     {/each}
   {/if}
   {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}

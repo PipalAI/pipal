@@ -61,13 +61,16 @@ const search = shape({
   query: optional(string), queries: optional(list(string)), url: optional(string), pattern: optional(string)
 });
 const approval = shape({
-  taskId: string, workspaceName: optional(string), park: index, arguments: string, hiddenCharacters: optional(flag), stale: optional(flag)
+  taskId: string, location: optional(oneOf(...workspaceLocations, 'none')), workspaceName: optional(string),
+  park: index, arguments: string, hiddenCharacters: optional(flag), stale: optional(flag)
 });
 const artifact = shape({ id: string, conversationId: string, title: string, revises: optional(string) });
-const delegation = shape({
-  conversationId: string, title: string, status: oneOf('running', 'waiting', 'failed', 'completed', 'stopped'), artifacts: optional(list(artifact)),
+const delegationFields = {
+  conversationId: string, title: string, status: oneOf('running', 'waiting', 'stopping', 'failed', 'completed', 'stopped'), artifacts: optional(list(artifact)),
   approvals: optional(list(shape({ name: string, approval })))
-});
+};
+const delegation = shape(delegationFields);
+const assignment = shape({ ...delegationFields, assignmentId: string });
 const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
   workspaceChange: optional(flag), routineName: optional(string), workspaceName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean),
@@ -84,7 +87,7 @@ const liveSearches = optional(list(search));
 const snapshotHeader = shape({
   title: string, archived: boolean, model: string, createdAt: Number.isFinite,
   thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
-  runId: optional(string), resumableRunId: optional(string), delegations: optional(list(delegation)),
+  runId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
   project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
   workspaceRevision: optional(index), workspaceUnavailable: optional(flag), yolo: optional(flag),
   contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),

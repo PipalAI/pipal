@@ -7,7 +7,7 @@ import {
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Chat, type Metadata } from './view.ts';
 import { RuntimeError } from './errors.ts';
-import { messageLimit, timeLimitError, type WebArtifactRef } from './contracts.ts';
+import { messageLimit, timeLimitError, type Delegation, type WebArtifactRef } from './contracts.ts';
 import { approvalDetails } from './workspace-approval.ts';
 import { collectArtifactRefs } from './web-artifacts.ts';
 
@@ -108,8 +108,8 @@ export function createWorkers(options: {
   }
   async function describe(tx: Tx, w: Worker) {
     let detail = w.error ?? '';
-    let status: Worker['status'] | 'waiting' = w.status;
-    if (w.status === 'running') {
+    let status: Delegation['status'] = w.stopping ? 'stopping' : w.status;
+    if (status === 'running') {
       const live = await tx.doc(LiveDoc, w.child);
       if (live.tools?.some(t => t.status === 'sleeping' && approvalDetails(t.details))) status = 'waiting';
       detail = (live.tools ?? []).filter(t => t.status !== 'done').map(t =>
@@ -140,6 +140,7 @@ export function createWorkers(options: {
       }
       if (slots.owners.length >= options.maxWorkers) throw new Error('All delegated task slots are busy. Wait for a task to finish.');
       let w: Worker;
+      const title = prompt.trim().slice(0, 160);
       if (existing) {
         const child = await tx.doc(Chat, existing.child);
         if (child.workspaceRevision !== (parent.routineWorkspace ?? parent).workspaceRevision) {
@@ -147,13 +148,13 @@ export function createWorkers(options: {
         }
         const next = 'next-' + key(existing);
         if (await tx.signal(existing.owner, Changed, next, {}) !== 'delivered') throw new Error('This delegated task can no longer accept a follow-up.');
+        child.title = existing.title = title;
         existing.generation = api.taskId; existing.prompt = prompt; existing.status = 'running';
         delete existing.submission; delete existing.error; delete existing.artifacts;
         w = existing;
       } else {
         const owner = await tx.createTask(Supervisor, null, { conversationId: api.conversationId, ownership: { kind: 'conversation' }, background: true });
         const { id: child } = await tx.createConversation({ ownership: { kind: 'task', taskId: owner } });
-        const title = prompt.trim().slice(0, 160);
         await options.prepare(tx, api.conversationId, parent, child, title);
         w = { owner, child, title, generation: api.taskId, status: 'running', prompt };
         if (!parent.delegations) parent.delegations = [];
@@ -165,9 +166,8 @@ export function createWorkers(options: {
         details: { conversationId: w.child, title: w.title, status: w.status } };
     }, ctx);
   }
-  async function markCancelled(tx: Tx, parent: ConversationId, id: string) {
-    const w = owned(await tx.doc(Chat, parent), id);
-    if (w.status === 'running') {
+  async function markCancelled(tx: Tx, w: Worker) {
+    if (w.status === 'running' && !w.stopping) {
       w.stopping = true;
       await tx.signal(w.owner, Changed, 'cancel-' + key(w), {});
     }
@@ -218,12 +218,17 @@ export function createWorkers(options: {
       description: 'Cancel a delegated task’s current assignment. Its transcript remains available. Managed services already started in its workspace keep running.',
       parameters: obj({ id: handle }),
       async execute({ id }, api, ctx) {
-        await api.commit(tx => markCancelled(tx, api.conversationId, id), ctx);
+        await api.commit(async tx => markCancelled(tx, owned(await tx.doc(Chat, api.conversationId), id)), ctx);
         return { output: [{ type: 'text', text: 'Task cancellation acknowledged.' }] };
       }
     })
   ] });
-  return { extension, async cancel(parent: Conversation, id: string, ctx: Context) {
-    await parent.commit(tx => markCancelled(tx, parent.id, id), ctx);
+  return { extension, async cancel(parent: Conversation, id: string, assignmentId: string, ctx: Context) {
+    await parent.commit(async tx => {
+      const w = owned(await tx.doc(Chat, parent.id), id);
+      // A follow-up reuses the child. Compare the assignment the user saw in the same commit as the signal.
+      if (key(w) !== assignmentId) throw new RuntimeError(409, 'This task has a new assignment. Review it before cancelling.');
+      await markCancelled(tx, w);
+    }, ctx);
   } };
 }

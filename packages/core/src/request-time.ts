@@ -8,7 +8,7 @@ function requestTimeContext(timestamp: number) {
 }
 
 /** Request-only context: old messages retain their original, cache-stable time. */
-export function withRequestTimes(messages: readonly Message[]): readonly Message[] {
+export function withRequestTimes(messages: readonly Message[]): Message[] {
   return messages.map(message => {
     if (message.role !== 'user') return message;
     const context = requestTimeContext(message.timestamp);
