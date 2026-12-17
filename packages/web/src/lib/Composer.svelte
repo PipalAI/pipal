@@ -1,0 +1,203 @@
+<script lang="ts">
+  import { tick, type Snippet } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { formatMessageText, messageLimit } from '@pipal/core/contracts';
+  import type { ChatWorkspace } from './chat-workspace.svelte';
+  import { api } from './api';
+  import { addAttachment, draftTextFiles, readAttachment } from './attachments';
+  import { slashCommands, type Action } from './commands';
+  import { describeRunError, describeStoppedResponse } from './status-text';
+  import { workspaceLabel } from './workspace-choice';
+  import ComposerInput from './ComposerInput.svelte';
+  import ContextMeter from './ContextMeter.svelte';
+  import Icon from './Icon.svelte';
+  import RuntimePicker from './RuntimePicker.svelte';
+
+  let { workspace, actions, scrollToLatest, openPanel, openProvider, workspacePicker, children }: {
+    workspace: ChatWorkspace;
+    actions: Action[];
+    scrollToLatest: () => void;
+    openPanel: (name: 'session' | 'workspace-settings') => void;
+    openProvider: () => void;
+    workspacePicker: Snippet;
+    children: Snippet;
+  } = $props();
+
+  let composer = $state<HTMLTextAreaElement>();
+  let runtimePicker: ReturnType<typeof RuntimePicker>;
+  const removingSteers = new SvelteSet<string>();
+  let { active, runtime, pending, busy, composingDisabled, controlsDisabled, report, change, error } = $derived(workspace);
+  let { id: selected, current, running, archived: chatArchived, connection, delegations, loadingFiles } = $derived(active);
+  let { draft, agent, models: catalog, model, thinkingLevel, activeModel, provider, location: workspaceChoice,
+    locations, project, yolo, unavailableReason, invalidProject } = $derived(runtime);
+  let steering = $derived(current?.steering);
+  let commands = $derived(slashCommands(actions, executeCommand));
+  let attachments = $derived(draft.attachments);
+  let hasBinary = $derived(attachments.some(file => file.kind === 'upload'));
+  let needsVision = $derived(!activeModel?.supportsImages && attachments.some(file =>
+    file.kind === 'upload' && file.mimeType.startsWith('image/')));
+  let textFiles = $derived(draftTextFiles(attachments));
+  let fileLength = $derived(formatMessageText('', textFiles).length);
+  let prompt = $derived(draft.text.trim());
+  // The prompt and the first file are separated by a blank line when both are present.
+  let messageLength = $derived(prompt.length + fileLength + (prompt && fileLength ? 2 : 0));
+  let responseStatus = $derived(current?.status === 'stopped' ? describeStoppedResponse(delegations) :
+    current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
+    current?.status === 'failed' && !current.error ? 'Response failed' : '');
+  // A run that reached its time limit failed with an error. A run the user stopped has none.
+  let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
+  let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
+  let canSend = $derived(!composingDisabled && (!running || (!!steering && !attachments.length)) && !chatArchived
+    && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason)
+    && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
+
+  export function focus() {
+    composer?.focus({ preventScroll: true });
+  }
+
+  export function openRuntime(field: 'model' | 'thinking') {
+    runtimePicker?.open(field);
+  }
+
+  async function attachFiles(files: File[]) {
+    if (!files.length || loadingFiles || busy || chatArchived) return;
+    const owner = active;
+    owner.loadingFiles = true;
+    workspace.error = '';
+    const staged = [...attachments];
+    try {
+      for (const file of files) {
+        const added = await readAttachment(file);
+        if (owner !== active) return;
+        addAttachment(staged, added, draft.text);
+      }
+      runtime.updateDraft({ ...draft, attachments: staged });
+    } catch (e) { if (owner === active) report(e); }
+    finally { owner.loadingFiles = false; }
+  }
+
+  function executeCommand(action: Action) {
+    if (action.available === false) { workspace.error = action.command + ' is unavailable here.'; return; }
+    runtime.clearCommand(action.command);
+    workspace.error = '';
+    return action.run();
+  }
+
+  // A response or upload can finish after navigation. Never steal focus from another chat or dialog.
+  async function restoreFocus(owner: typeof active | undefined, trigger: Element | null) {
+    await tick();
+    if (owner === active && (document.activeElement === document.body || document.activeElement === trigger)) focus();
+  }
+  async function send(event?: SubmitEvent) {
+    event?.preventDefault();
+    if (loadingFiles || busy) return;
+    const action = !attachments.length && actions.find(item => item.command === prompt);
+    if (action) return executeCommand(action);
+    if (!canSend) return;
+    const trigger = document.activeElement, origin = active;
+    void tick().then(() => { if (origin === active) scrollToLatest(); });
+    await restoreFocus(await workspace.send(), trigger);
+  }
+
+  async function runControl(request: () => Promise<unknown>) {
+    const owner = active, trigger = document.activeElement;
+    workspace.error = '';
+    try { await request(); }
+    catch (e) { if (owner === active) report(e); }
+    finally { await restoreFocus(owner, trigger); }
+  }
+  export function stop() {
+    if (!running) return;
+    const run = current?.runId;
+    return runControl(() => api('conversations/' + selected + '/stop' + (run ? '?runId=' + encodeURIComponent(run) : ''), 'POST', {}));
+  }
+  async function resume() {
+    const runId = current?.resumableRunId;
+    if (!runId || controlsDisabled || chatArchived) return;
+    const owner = active;
+    owner.busy = true;
+    await runControl(async () => {
+      try { await api('conversations/' + selected + '/resume', 'POST', { runId }); }
+      finally { owner.busy = false; }
+      await tick();
+      if (owner === active) scrollToLatest();
+    });
+  }
+  async function removeSteer(submission: string) {
+    removingSteers.add(submission);
+    await runControl(() => api(`conversations/${selected}/steering/${submission}`, 'DELETE'));
+    removingSteers.delete(submission);
+  }
+</script>
+
+<footer class="dock"><div class="dock-inner">
+  <div class:resume-status={current?.resumableRunId && !chatArchived}>
+    {#if selected}
+      <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
+        {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening'))
+          : connection === 'Disconnected' ? connection : connection + '…'}
+      </p>
+    {/if}
+    {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
+    {#if current?.resumableRunId && !chatArchived}
+      <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
+    {/if}
+  </div>
+  {#if !busy && !error && draft.attempt}<p role="status">Delivery is unconfirmed. Check this chat before retrying.</p>{/if}
+  {#if runtime.unsaved}<p role="status">This browser could not save your draft for reload.</p>{/if}
+  {#if messageLength > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
+  {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
+  {#if unavailableReason && workspaceChoice}
+    <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
+      {#if selected}Restore access in Settings or switch workspaces beside the chat title.{:else if locations.length}Choose an available location in Runtime.{/if}
+      <button type="button" onclick={() => openPanel('workspace-settings')}>{selected ? 'Open' : 'Review'} workspace settings</button>
+    </p>
+  {/if}
+  {#if invalidProject}<p role="status" class="error">Choose a valid project name in runtime settings.</p>{/if}
+  {#if steering?.queued.length}
+    <div class="steering-queue" role="status">
+      {#each steering.queued as { id, text } (id)}
+        <p class="connection-status">
+          <span id={'queued-' + id} title={text}>Queued · {text}</span>
+          <button type="button" aria-label="Remove queued message" title="Remove queued message" aria-describedby={'queued-' + id}
+            disabled={removingSteers.has(id)} onclick={() => removeSteer(id)}><Icon name="close" /></button>
+        </p>
+      {/each}
+    </div>
+  {/if}
+  {#if steering && attachments.length}<p role="status" class="connection-status">Files can be sent once this response finishes.</p>{/if}
+  <form data-pipal-region="composer" class="composer" onsubmit={send}
+    ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+    ondrop={event => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      void attachFiles(Array.from(event.dataTransfer.files));
+    }}>
+    <ComposerInput bind:element={composer} draft={pending?.preview ? { text: '', attachments: [] } : draft}
+      update={next => runtime.updateDraft(next)} {loadingFiles} uploading={!!pending?.uploading} steering={!!steering}
+      supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} {commands} {send} {busy} archived={chatArchived}>
+      <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
+        onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}
+        location={workspaceChoice === 'none' && !runtime.managed ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
+        {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
+      {#if !selected}{@render workspacePicker()}{/if}
+      <div class="extension-actions">{@render children()}</div>
+      <div class="send-controls">
+        {#if current?.contextWindow}
+          <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
+        {/if}
+        {#if running}
+          {#if steering && prompt && !attachments.length}
+            <button class="primary send steer" title="Queue for the next step" disabled={!canSend}>Steer</button>
+          {/if}
+          <button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
+        {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
+      </div>
+    </ComposerInput>
+  </form>
+  {#if !selected && model === 'faux/faux-1'}
+    <p class="echo-hint">Local echo repeats your message for testing.
+      {#if provider.enabled && !provider.connected}<button type="button" onclick={openProvider}>Connect ChatGPT</button>{/if}
+    </p>
+  {/if}
+</div></footer>

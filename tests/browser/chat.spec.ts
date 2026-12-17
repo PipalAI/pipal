@@ -843,10 +843,14 @@ test('opens a shared chat after sign-in and restores chat and archive views thro
   await archiveFilter.click();
   await expect(page).toHaveURL(recentUrl + '?view=archived');
   await page.reload();
+  await page.getByRole('heading', {name:recent.title}).dblclick();
+  const editor = page.getByRole('textbox', {name:'Conversation title'});
+  await editor.fill('Unfinished rename');
   if (isMobile) await openNav.click();
   await expect(page.getByRole('button', {name:'Back to recent', exact:true})).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(recentUrl);
+  await expect(editor).toHaveValue('Unfinished rename');
   await page.goBack();
   await expect(page.getByRole('heading', {name:shared.title})).toBeVisible();
   await expect(page).toHaveURL(url);
@@ -865,6 +869,58 @@ test('opens a shared chat after sign-in and restores chat and archive views thro
   await expect(page.getByRole('alert')).toContainText(/conversation not found/i);
   await expect(page).toHaveURL(harness.url + '/chats/new');
 });
+
+for (const operation of ['messages', 'history']) {
+  test(`leaving a chat with a pending ${operation} request keeps the other composer usable`, async ({page,harness,isMobile,message}) => {
+    const [first, second] = await seedChats(page.request, harness, ['First chat', 'Second chat']);
+    if (operation === 'history') {
+      second.before = 2;
+      second.messages = [{ id: '3.0', role: 'user', text: 'Most recent entry' }];
+      await streamSnapshot(page, second);
+    }
+    await page.goto(harness.url + '/chats/' + first.id);
+    await message.fill('First draft');
+    if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+    await page.getByRole('link', {name:second.title}).click();
+    await expect(page.getByRole('heading', {name:second.title})).toBeVisible();
+
+    const path = '**/conversations/' + second.id + '/' + operation + '*';
+    const release = Promise.withResolvers<void>();
+    await page.route(path, async route => {
+      await release.promise;
+      await route.fulfill({status:503, json:{error:'Second chat failure'}});
+    });
+    const requested = page.waitForRequest(path);
+    try {
+      if (operation === 'messages') await sendMessage(page, 'Second draft');
+      else await page.getByRole('button', {name:'Load earlier messages'}).click();
+      await requested;
+      await page.goBack();
+      await expect(page.getByRole('heading', {name:first.title})).toBeVisible();
+      await expect(message).toHaveValue('First draft');
+      await expect(message).toBeEditable();
+      if (operation === 'messages') {
+        // Returning to the same in-flight send must not allow a duplicate submission.
+        await page.goForward();
+        await expect(page.getByRole('heading', {name:second.title})).toBeVisible();
+        await expect(message).not.toBeEditable();
+        await page.goBack();
+        await expect(message).toHaveValue('First draft');
+      }
+      await message.fill('Edited independently');
+    } finally {
+      release.resolve();
+    }
+    await page.unrouteAll({behavior:'wait'});
+    await expect(message).toHaveValue('Edited independently');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    if (operation === 'messages') {
+      await page.goForward();
+      await expect(message).toHaveValue('Second draft');
+      await expect(message).toBeEditable();
+    }
+  });
+}
 
 test('opens a live delegated transcript and keeps it readable after completion and reload', async ({page,harness}) => {
   const [parent] = await seedChats(page.request, harness, ['Review a patch']);

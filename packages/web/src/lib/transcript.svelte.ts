@@ -1,5 +1,5 @@
 import type { ChatMessage, ConversationSnapshot } from '@pipal/core/contracts';
-import { api } from './api';
+import { request } from './api';
 
 type Page = Pick<ConversationSnapshot, 'messages' | 'before'>;
 export type ToolCall = NonNullable<ChatMessage['calls']>[number];
@@ -104,10 +104,10 @@ export class Transcript {
     return incoming.map(message => previous.get(message.id) ?? message);
   }
 
-  fetchEarlier(id: string, before: number) {
+  fetchEarlier(id: string, before: number, signal?: AbortSignal) {
     // Start retaining displaced messages before the page request goes in flight.
     this.#history ??= { messages: [], before };
-    return api<Page>('conversations/' + id + '/history?before=' + before);
+    return request<Page>('conversations/' + id + '/history?before=' + before, { signal });
   }
 
   prepend(page: Page, requested: number) {

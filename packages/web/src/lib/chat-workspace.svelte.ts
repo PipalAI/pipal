@@ -1,0 +1,315 @@
+import type { ConversationPatch, ConversationSnapshot, ConversationSummary, Delegation, WorkspaceChoice } from '@pipal/core/contracts';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { Transcript } from './transcript.svelte';
+import { watchConversation } from './watch-conversation';
+import { api, ApiError } from './api';
+import { ChatRuntime } from './chat-runtime.svelte';
+import { Drafts } from './drafts';
+import { createConversation, postMessage } from './message-delivery';
+import { workspaceSettingsKey } from './workspace-choice';
+
+export type MessageJump = { id: string; deadline: number };
+type Preview = { text: string; files: string[]; previousUser?: string; messageId?: string };
+
+function delegationNotice(child: Delegation) {
+  const names = child.approvals?.map(item => item.name).join(', ');
+  return names ? [`${child.title} needs approval for ${names}.`] : [];
+}
+
+// One instance per selection, even when returning to the same chat. Closing
+// the selection releases the stream and anyone waiting for its first snapshot.
+class ActiveConversation {
+  readonly id: string;
+  readonly transcript = new Transcript();
+  readonly shown = Promise.withResolvers<void>();
+  watch?: ReturnType<typeof watchConversation>;
+  connection = $state('Connecting');
+  follow = $state(true);
+  messageJump = $state.raw<MessageJump>();
+  loadingFiles = $state(false);
+  loadingHistory = $state.raw<Promise<void>>();
+  busy = $state(false);
+  current = $derived(this.transcript.snapshot);
+  running = $derived(this.current?.status === 'running');
+  archived = $derived(!!this.current?.archived);
+  latestUser = $derived(this.current?.messages.findLast(item => item.role === 'user')?.id);
+  // Text-only deltas retain both arrays, so they need no new approval announcement.
+  #liveTools = $derived(this.current?.liveTools);
+  delegations = $derived(this.current?.delegations);
+  approvalNotice = $derived((this.#liveTools ?? []).flatMap(({ name, approval }) =>
+    approval ? [`Approval needed for ${name}.`] : [])
+    .concat((this.delegations ?? []).flatMap(delegationNotice)).join(' '));
+
+  // A receipt can precede the stream. Never insert this preview into the
+  // transcript, whose messages must remain usable for paging and links.
+  accepted = $state.raw<Preview>();
+
+  constructor(id = '') {
+    this.id = id;
+  }
+
+  reached(messageId: string) {
+    // Entry IDs increase even if a busy run pushes the input out of the latest page.
+    const tail = this.current?.messages.at(-1);
+    return tail && Number(tail.id.split('.')[0]) >= Number(messageId.split('.')[0]);
+  }
+
+  close() {
+    this.shown.resolve();
+    this.watch?.();
+  }
+}
+
+const basePath = import.meta.env.BASE_URL;
+const chatsPath = basePath + 'chats/';
+const currentKey = 'pipal.current:v2';
+export function chatPath(id: string) {
+  return chatsPath + (id ? encodeURIComponent(id) : 'new');
+}
+
+class PendingSend {
+  uploading = $state(false);
+  preview = $state.raw<Preview>();
+}
+
+// The list, drafts and pending sends survive navigation. Each selection gets
+// its own stream, history requests and transient UI state.
+export class ChatWorkspace {
+  rows = $state<ConversationSummary[]>([]);
+  byId = $derived(new Map(this.rows.map(row => [row.id, row])));
+  readonly waiting = new SvelteSet<string>();
+  search = $state('');
+  searchRevision = $state(0);
+  readonly drafts = new Drafts();
+  readonly runtime = new ChatRuntime(this);
+  active = $state.raw(new ActiveConversation());
+  archived = $state(false);
+  error = $state('');
+  #outbox = new SvelteMap<string, PendingSend>();
+  #onSelect: (changed: boolean) => void;
+  #unauthorized: (cause: unknown) => boolean;
+  #session = 0;
+
+  constructor(onSelect: (changed: boolean) => void, unauthorized: (cause: unknown) => boolean) {
+    this.#onSelect = onSelect;
+    this.#unauthorized = unauthorized;
+  }
+
+  pending = $derived(this.#outbox.get(this.active.id));
+  sending = $derived(this.#outbox.size > 0);
+  // The stream can deliver the committed user message before the POST returns.
+  preview = $derived(this.active.accepted ??
+    (this.pending?.preview && this.pending.preview.previousUser === this.active.latestUser ? this.pending.preview : undefined));
+  busy = $derived(!!this.pending || this.active.busy || !!this.active.loadingHistory);
+  composingDisabled = $derived(this.busy || !!this.active.accepted || (!!this.active.id && !this.active.current));
+  controlsDisabled = $derived(this.composingDisabled || this.active.running);
+
+  report = (cause: unknown) => {
+    if (!this.#unauthorized(cause)) this.error = cause instanceof Error ? cause.message : 'Could not reach Pipal.';
+  };
+
+  // Keep the summary's identity stable as partial replies stream in.
+  remember(s: ConversationSummary) {
+    const { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision } = s;
+    const row = this.byId.get(id);
+    if (row && (row.workspaceRevision ?? 0) > (workspaceRevision ?? 0)) return;
+    const summary = { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision };
+    if (row) Object.assign(row, summary);
+    else this.rows = [summary, ...this.rows].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  #reset(id = '') {
+    const { current, id: previous, approvalNotice } = this.active;
+    if (current) {
+      if (approvalNotice) this.waiting.add(previous);
+      else this.waiting.delete(previous);
+    }
+    this.active.close();
+    this.active = new ActiveConversation(id);
+    this.error = '';
+    this.#onSelect(true);
+  }
+  clear() {
+    ++this.#session;
+    this.#reset();
+    this.runtime.invalidate(true);
+    this.rows = [];
+    this.waiting.clear();
+    this.search = '';
+    this.#outbox.clear();
+    this.drafts.clear();
+  }
+
+  #write(id: string, replace = false, hash = '') {
+    let path = chatPath(id);
+    if (this.archived !== !!this.byId.get(id)?.archived) path += this.archived ? '?view=archived' : '?view=recent';
+    if (location.pathname + location.search === path) return;
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', path + hash);
+  }
+
+  restore(initial = false) {
+    const path = location.pathname.replace(/\/$/, '');
+    const home = path === basePath.slice(0, -1) || path === basePath + 'index.html';
+    let row: ConversationSummary | undefined;
+    if (home) {
+      let saved: string | null = null;
+      try { saved = sessionStorage.getItem(currentKey); } catch { /* Storage is optional. */ }
+      row = this.byId.get(saved ?? '') ?? this.rows.find(item => !item.archived);
+    } else if (path.startsWith(chatsPath)) row = this.byId.get(path.slice(chatsPath.length));
+    const missing = !home && path !== chatPath('') && !row;
+    const view = new URLSearchParams(location.search).get('view');
+    const id = row?.id ?? '';
+    if (initial || this.active.id !== id || missing) this.#select(id, undefined, !initial);
+    else this.#onSelect(false);
+    this.archived = !missing && (view === 'archived' || (view !== 'recent' && !!row?.archived));
+    const hash = row && !home ? location.hash : '';
+    this.#write(id, true, hash);
+    const message = /^#message-([1-9]\d*\.\d+)$/.exec(hash);
+    // Bound automatic paging for links that may no longer point to a message.
+    if (message) this.viewMessage(message[1], performance.now() + 30_000);
+    else this.active.messageJump = undefined;
+    if (missing) this.error = 'Conversation not found.';
+  }
+  viewMessage(id: string, deadline = Infinity) {
+    this.active.follow = false;
+    this.error = '';
+    this.active.messageJump = { id, deadline };
+  }
+
+  toggleArchiveFilter() {
+    this.archived = !this.archived;
+    this.#write(this.active.id);
+  }
+  choose({ id, archived }: Pick<ConversationSummary, 'id' | 'archived'>) {
+    this.archived = archived;
+    this.#write(id);
+    if (!id || id !== this.active.id) this.#select(id);
+  }
+  #select(id: string, initial?: ConversationSnapshot, refresh = true) {
+    this.#reset(id);
+    this.runtime.invalidate();
+    try {
+      if (id) sessionStorage.setItem(currentKey, id);
+      else sessionStorage.removeItem(currentKey);
+    } catch { /* Storage is optional. */ }
+    if (!id) {
+      this.search = '';
+      this.runtime.openDraft();
+      if (refresh && this.runtime.managed) void this.runtime.refreshAgent(true);
+      return;
+    }
+    const chat = this.active;
+    const apply = (snapshot: ConversationSnapshot) => {
+      chat.transcript.apply(snapshot, !chat.follow);
+      if (chat.accepted?.messageId && chat.reached(chat.accepted.messageId)) chat.accepted = undefined;
+      this.remember(snapshot);
+      chat.shown.resolve();
+    };
+    const bound = initial ?? this.byId.get(id);
+    this.runtime.rememberProject(bound?.project, bound?.location);
+    if (initial) apply(initial);
+    chat.watch = watchConversation(id, next => {
+      chat.connection = 'Connected';
+      apply(next);
+    }, () => { chat.connection = 'Reconnecting'; },
+    () => { chat.connection = 'Disconnected'; this.error = 'Reload to use this server version.'; },
+    () => void this.runtime.refreshAgent());
+  }
+  workspaceChanged = async () => {
+    try { localStorage.setItem(workspaceSettingsKey, crypto.randomUUID()); } catch { /* Storage is optional. */ }
+    await this.runtime.refreshAgent(true);
+  };
+
+  chooseWorkspace = (location: WorkspaceChoice, project?: string) => {
+    if (this.active.id || location !== this.runtime.location) void this.change({ location, project });
+    else if (project !== undefined) void this.change({ project });
+  };
+
+  change = async (patch: ConversationPatch) => {
+    if (!this.active.id) {
+      this.runtime.changeDraft(patch);
+      if (patch.location !== undefined) this.error = '';
+      return;
+    }
+    if (patch.location !== undefined || (patch.yolo !== undefined && this.runtime.managed)) {
+      patch = { ...patch, workspaceRevision: this.runtime.row?.workspaceRevision ?? 0 };
+    }
+    await this.saveConversation(this.active.id, patch);
+  };
+
+  saveConversation = async (id: string, patch: ConversationPatch) => {
+    const owner = this.active;
+    const session = this.#session;
+    const before = owner.current;
+    owner.busy = true;
+    this.error = '';
+    try {
+      const result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
+      if (session !== this.#session) return false;
+      if (id !== this.active.id || this.active.current === before || patch.location !== undefined) this.remember(result);
+      if (patch.location !== undefined) this.runtime.rememberProject(result.project, result.location);
+      if (owner === this.active && id === owner.id && patch.archived !== undefined) {
+        this.archived = result.archived;
+        this.#write(id, true);
+      } else if (id !== this.active.id && this.search.trim()) this.searchRevision++;
+      return true;
+    } catch (e) {
+      if (owner === this.active) this.report(e);
+      return false;
+    } finally { owner.busy = false; }
+  };
+
+  // A send survives Back/Forward. Keep its draft locked by id, moving the lock
+  // from the new-chat draft to the server id before starting the message POST.
+  async send() {
+    let owner = this.active;
+    let id = owner.id;
+    if (this.busy) return;
+    let draft = this.runtime.draft;
+    const workspaceRevision = this.runtime.managed ? this.runtime.row?.workspaceRevision ?? 0 : undefined;
+    const steerId = owner.current?.steering?.inputId;
+    const input = { text: draft.text.trim(), files: draft.attachments.map(file => file.name), previousUser: owner.latestUser };
+    const pending = new PendingSend();
+    // A retry may already be in the transcript. Steers belong to the queue until picked up.
+    if (!steerId && !draft.attempt) pending.preview = input;
+    this.#outbox.set(id, pending);
+    this.error = '';
+    try {
+      if (!id) {
+        const created = await createConversation(this.drafts, draft, this.runtime.creationSettings, workspaceRevision);
+        if (!created || this.#outbox.get(id) !== pending) return;
+        if (!created.draft) {
+          this.remember(created.snapshot);
+          throw new Error(created.error);
+        }
+        this.#outbox.delete(id);
+        id = created.snapshot.id;
+        this.#outbox.set(id, pending);
+        draft = created.draft;
+        if (owner === this.active) {
+          this.archived = false;
+          this.#write(id, true);
+          this.#select(id, created.snapshot);
+          owner = this.active;
+        } else this.remember(created.snapshot);
+      }
+      pending.uploading = draft.attachments.some(file => file.kind === 'upload' && !file.uploadId);
+      const receipt = await postMessage(this.drafts, id, draft, {
+        workspaceRevision, steerId,
+        onUploaded() { pending.uploading = false; },
+        onEditedRetry() { pending.preview = input; }
+      });
+      if (receipt?.messageId && id === this.active.id && this.#outbox.get(id) === pending) {
+        if (!this.active.reached(receipt.messageId)) this.active.accepted = { ...input, messageId: receipt.messageId };
+      }
+    } catch (cause) {
+      if (id === this.active.id && this.#outbox.get(id) === pending) {
+        if (!id && cause instanceof ApiError && cause.status !== 401 && this.runtime.location) void this.runtime.refreshAgent();
+        this.report(cause);
+      }
+    } finally {
+      if (this.#outbox.get(id) === pending) this.#outbox.delete(id);
+    }
+    return owner;
+  }
+}

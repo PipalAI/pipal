@@ -1,0 +1,184 @@
+<script lang="ts">
+  import { getAbortSignal, onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import type { Delegation } from '@pipal/core/contracts';
+  import { api } from './api';
+  import { createScrollFollower } from './scroll-follow';
+  import type { ChatWorkspace, MessageJump } from './chat-workspace.svelte';
+  import DelegateTranscript from './DelegateTranscript.svelte';
+  import Icon from './Icon.svelte';
+  import SentMessage from './SentMessage.svelte';
+  import TranscriptView from './TranscriptView.svelte';
+  import WebArtifact from './WebArtifact.svelte';
+  import WorkspaceApproval from './WorkspaceApproval.svelte';
+
+  let { workspace, onmissing, children }: { workspace: ChatWorkspace; onmissing: () => void; children: Snippet } = $props();
+  let { busy, preview, report } = $derived(workspace);
+  // Keyed by selection, so late callbacks always refer to the old chat.
+  const owner = untrack(() => workspace.active);
+  const { transcript: chat, id: selected } = owner;
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  const followsTranscript = createScrollFollower(72);
+  let transcript: HTMLDivElement;
+  let ready = $derived(!!chat.snapshot);
+
+  // Follow new snapshots after message rendering. Scrolling near the end alone should not move the reader.
+  $effect(() => {
+    if (!chat.snapshot || !untrack(() => owner.follow)) return;
+    void tick().then(() => {
+      if (!lifetime.signal.aborted && owner.follow) scrollToLatest();
+    });
+  });
+
+  export function scrollToLatest() {
+    owner.messageJump = undefined;
+    transcript.scrollTop = transcript.scrollHeight;
+    // A reader can scroll before the programmatic scroll event arrives.
+    followsTranscript(transcript);
+    owner.follow = true;
+  }
+  let transcriptHeight: number | undefined;
+  function resizeTranscript(height: number) {
+    if (transcriptHeight !== undefined && height !== transcriptHeight && selected && transcript && owner.follow) scrollToLatest();
+    transcriptHeight = height;
+  }
+
+  export function focusApproval() {
+    scrollToLatest();
+    // The dialog that held the focused button is gone, so focus moves to the request.
+    const card = transcript.querySelector<HTMLElement>('section[aria-label="Workspace approval"]');
+    if (!card) return;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+  }
+
+  // A second message link can take over the current page request without starting another one.
+  function loadOlder() {
+    if (owner.loadingHistory) return owner.loadingHistory;
+    if (!chat.before || busy) return;
+    return owner.loadingHistory = prependHistory(chat.before).finally(() => owner.loadingHistory = undefined);
+  }
+
+  async function prependHistory(cursor: number) {
+    const { signal } = lifetime;
+    try {
+      const page = await chat.fetchEarlier(selected, cursor, signal);
+      if (signal.aborted) return;
+      const height = transcript.scrollHeight;
+      chat.prepend(page, cursor);
+      await tick();
+      if (signal.aborted) return;
+      transcript.scrollTop += transcript.scrollHeight - height;
+      followsTranscript(transcript);
+    } catch (cause) {
+      if (!signal.aborted) report(cause);
+    }
+  }
+
+  // A direct link or View in chat can arrive before the first snapshot.
+  $effect(() => {
+    if (owner.messageJump && ready) void jumpToMessage(owner.messageJump, getAbortSignal());
+  });
+
+  async function jumpToMessage({ id, deadline }: MessageJump, signal: AbortSignal) {
+    await tick();
+    if (owner.loadingHistory) await owner.loadingHistory;
+    const anchor = () => document.getElementById('message-' + id);
+    // Message IDs are entry.index. The cursor is the largest remaining entry ID.
+    const entry = Number(id.split('.')[0]);
+    while (!signal.aborted && !anchor()) {
+      const before = chat.before;
+      if (!before || entry > before || performance.now() >= deadline) break;
+      await loadOlder();
+      if (chat.before && chat.before >= before) break;
+    }
+    if (signal.aborted) return;
+    owner.messageJump = undefined;
+    const target = anchor();
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      owner.follow = followsTranscript(transcript);
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.animate([{ outline: '2px solid var(--pipal-accent)' }, { outline: '2px solid transparent' }], 1900);
+    } else {
+      scrollToLatest();
+      workspace.error ||= chat.before && entry <= chat.before ? 'Could not show that message. Load earlier messages to find it.'
+        : 'Could not show that message in this chat.';
+      onmissing();
+    }
+  }
+
+  const expandedDelegates = new SvelteSet<string>();
+  const cancellingDelegates = new SvelteSet<string>();
+  async function cancelDelegation({ conversationId, assignmentId }: Delegation) {
+    const id = selected;
+    if (!id || !assignmentId || cancellingDelegates.has(assignmentId)) return;
+    workspace.error = '';
+    cancellingDelegates.add(assignmentId);
+    try {
+      await api(`conversations/${id}/delegations/${conversationId}/cancel`, 'POST', { assignmentId });
+    } catch (cause) { if (!lifetime.signal.aborted) report(cause); }
+    finally { cancellingDelegates.delete(assignmentId); }
+  }
+</script>
+
+{#snippet delegateActivity(child: Delegation, live: boolean, result?: string)}
+  {@const { title: name, conversationId, assignmentId, status } = child}
+  {@const expanded = expandedDelegates.has(conversationId)}
+  {@const waiting = live && !!child.approvals?.length}
+  <div class="delegation">
+    <div class="delegation-head">
+      <button type="button" aria-expanded={expanded} onclick={() => {
+        if (expanded) expandedDelegates.delete(conversationId);
+        else expandedDelegates.add(conversationId);
+      }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
+      {#if live && assignmentId && status !== 'stopping'}
+        {#key assignmentId}
+          <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(assignmentId)} onclick={() => cancelDelegation(child)}>Cancel</button>
+        {/key}
+      {/if}
+    </div>
+    {#if expanded}
+      {#key conversationId}
+        <DelegateTranscript id={conversationId} {name} {live} failure={status === 'failed' ? result : undefined}/>
+      {/key}
+    {:else if waiting}
+      <div class="delegate-approvals">
+        {#each child.approvals ?? [] as { name, approval } (approval.taskId)}
+          <WorkspaceApproval id={conversationId} {name} {approval}/>
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {#each child.artifacts ?? [] as artifact (artifact.id)}<WebArtifact {artifact}/>{/each}
+{/snippet}
+
+<div class="thread-area">
+  <div data-pipal-region="transcript" data-pipal-message-links class="transcript" bind:this={transcript}
+    bind:clientHeight={null, resizeTranscript} onscroll={event => {
+      // A queued scroll from the previous location must not resume following during a jump.
+      if (!owner.messageJump) owner.follow = followsTranscript(event.currentTarget);
+    }}>
+    {#if !selected && !preview}
+      {@render children()}
+    {:else}
+      <div class="thread transcript-flow">
+        {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
+        <TranscriptView transcript={chat} {delegateActivity} connected={owner.connection === 'Connected'} anchor/>
+        {#if preview}
+          <article class="user">
+            <SentMessage speaker="You" text={preview.text} pendingFiles={preview.files}
+              delivery={preview.messageId ? 'Sent' : 'Sending…'}/>
+          </article>
+        {/if}
+      </div>
+    {/if}
+  </div>
+  {#if selected && !owner.follow}
+    <button class="jump" title="Latest message" aria-label="Latest message" onclick={scrollToLatest}>
+      <Icon name="down"/><span>Latest message</span>
+    </button>
+  {/if}
+</div>

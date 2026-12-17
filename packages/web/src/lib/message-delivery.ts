@@ -1,0 +1,90 @@
+import type { ConversationSnapshot } from '@pipal/core/contracts';
+import { api, ApiError } from './api';
+import { draftTextFiles, uploadAttachment, type Draft, type DraftSettings } from './attachments';
+import { messageDigest, type Drafts } from './drafts';
+
+// A lost create reply must be retried with the original payload. A different
+// workspace needs a new request because its binding must be set at creation.
+export async function createConversation(drafts: Drafts, draft: Draft, settings: DraftSettings & { yolo: boolean },
+  workspaceRevision?: number) {
+  if (drafts.get('') !== draft) return;
+  const title = (draft.text.trim() || draft.attachments[0].name).split(/\r?\n/, 1)[0].slice(0, 72);
+  const attempt = draft.creation;
+  const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
+  const creation = sameBinding ? attempt : { ...settings, title, autoTitle: true, requestId: crypto.randomUUID() };
+  const pending = { ...draft, creation };
+  drafts.set('', pending);
+  let snapshot: ConversationSnapshot | undefined;
+  try {
+    snapshot = await api<ConversationSnapshot>('conversations', 'POST', creation);
+    if (drafts.get('') !== pending) return;
+    // Apply any model or approval changes made before retrying to the recovered chat.
+    const changed = creation.model !== settings.model || creation.thinkingLevel !== settings.thinkingLevel
+      || !!creation.yolo !== settings.yolo;
+    if (!snapshot.workspaceRevision && !drafts.has(snapshot.id) && (changed || (snapshot.yolo && !settings.yolo))) {
+      const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
+        : { yolo: false };
+      snapshot = await api<ConversationSnapshot>('conversations/' + snapshot.id, 'PATCH', { ...patch, workspaceRevision });
+      if (drafts.get('') !== pending) return;
+    }
+  } catch (error) {
+    if (drafts.get('') !== pending) return;
+    // A failed PATCH still needs the original creation key to recover the same chat.
+    if (!snapshot && error instanceof ApiError && error.status === 400) drafts.set('', { ...pending, creation: undefined });
+    throw error;
+  }
+  if (snapshot.workspaceRevision || drafts.has(snapshot.id)) {
+    drafts.set('', { ...pending, creation: undefined });
+    const reason = snapshot.workspaceRevision ? 'changed workspaces' : 'already has a draft';
+    return { snapshot, error: `The original chat ${reason}. Review it in the sidebar or send again to start a new chat.` };
+  }
+  const moved = { text: draft.text, attachments: draft.attachments };
+  drafts.set(snapshot.id, moved);
+  drafts.delete('');
+  return { snapshot, draft: moved };
+}
+
+function browserTimezone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; }
+  catch { return undefined; }
+}
+
+export async function postMessage(drafts: Drafts, id: string, draft: Draft, options: {
+  workspaceRevision?: number; steerId?: string; onUploaded: () => void; onEditedRetry: () => void;
+}) {
+  const { workspaceRevision, steerId } = options;
+  let pending = draft;
+  try {
+    const ids: string[] = [];
+    for (const item of draft.attachments) {
+      if (item.kind !== 'upload') continue;
+      if (!item.uploadId) {
+        const uploadId = await uploadAttachment(item);
+        if (drafts.get(id) !== draft) return;
+        item.uploadId = uploadId;
+        drafts.set(id, draft);
+      }
+      ids.push(item.uploadId);
+    }
+    options.onUploaded();
+    const files = draftTextFiles(draft.attachments);
+    const message = { text: draft.text.trim(), ...(files.length && { textFiles: files }), ...(ids.length && { attachmentIds: ids }) };
+    const digest = await messageDigest(message);
+    if (drafts.get(id) !== draft) return;
+    // Keep the original target and timezone across retries, even after a reload.
+    const attempt = draft.attempt?.digest === digest ? draft.attempt
+      : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone(), steerId };
+    if (draft.attempt && draft.attempt !== attempt && !steerId) options.onEditedRetry();
+    pending = { ...draft, attempt };
+    drafts.set(id, pending);
+    const receipt = await api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST',
+      { ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
+    if (drafts.get(id) !== pending) return;
+    drafts.delete(id);
+    return receipt;
+  } catch (error) {
+    if (drafts.get(id) !== pending) return;
+    if (error instanceof ApiError && error.status === 409 && pending.attempt) drafts.set(id, { ...pending, attempt: undefined });
+    throw error;
+  }
+}
