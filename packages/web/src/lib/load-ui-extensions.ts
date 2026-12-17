@@ -32,6 +32,19 @@ export function installedModules(): Record<string, Loader> {
   return modules;
 }
 
+const descriptions = new Map([
+  ['prompt-starters', 'Insert a prompt in a new chat with the Starters menu or /starter.'],
+  ['shade', 'Customize themes and fonts, see workspace details in new chats and keep Markdown notes.']
+]);
+
+export function extensionDetails(id: string) {
+  const metadata = document.querySelector<HTMLMetaElement>(`meta[name="pipal-extension"][content="${CSS.escape(id)}"]`);
+  return {
+    name: metadata?.dataset.label || (id === 'prompt-starters' ? 'Prompt starters' : id),
+    description: metadata?.dataset.description || descriptions.get(id) || 'No description provided.'
+  };
+}
+
 /** Vite bundles each extension separately so a failed import leaves the workspace usable. */
 export async function loadUiExtensions(
   reservedCommands: readonly string[],

@@ -13,6 +13,7 @@ For example, a publisher could lay out a checklist extension like this. Include 
 ```text
 pipal-checklist/
   README.md               # Installation steps and compatible Pipal versions
+  package.json            # Optional display name and description for Settings
   index.ts                # UI entry point (index.js also works)
   ChecklistButton.svelte  # Optional composer control
   host/
@@ -20,6 +21,8 @@ pipal-checklist/
 ```
 
 Provide one UI entry point, either `index.ts` or `index.js`, at the root of the extension repository. Start with the [checklist command below](#write-your-first-ui-command). Commit the files it imports, including any Svelte components and styles. The approval pins files in that Git commit. Keep extension imports within the repository or use dependencies provided by the Pipal build. Repositories containing symlinks or submodules are unsupported. Keep host imports out of the UI entry point. Pipal loads the host module separately in Node.js when the operator enables it.
+
+To describe the extension in **Settings → Extensions**, add `displayName` and `description` strings to the root `package.json`. For example, use `"displayName": "Checklist"` and `"description": "Turn a draft into a checklist with /checklist."`. Pipal includes these fields in the public web build so people can read them even when the extension is off.
 
 ## What installing an extension authorizes
 
@@ -51,7 +54,7 @@ UI extension modules may evaluate before sign-in because their chunks are public
 
 ### Update, roll back or disable
 
-To turn an installed UI extension off in your browser, uncheck its ID under **Settings → Extensions** and choose **Reload to apply**. You can enable it again in the same list. This preference covers the extension’s commands, components, search and palettes. Host tools are configured separately in TOML.
+To turn an installed UI extension off in your browser, uncheck it under **Settings → Extensions** and choose **Reload to apply**. You can enable it again in the same list. This preference covers the extension’s commands, components, search and palettes. Host tools are configured separately in TOML.
 
 Fetch the publisher’s next release into the sibling checkout, find its full commit ID, and inspect the diff against the active commit. Run the same `enable` command with the new commit. To roll back, enable the previous commit. To remove the extension from the UI, run `pnpm ui-extension disable checklist`. Rebuild and reload after each change. Disabling removes the active record. Previously approved snapshots remain on disk for rollback.
 

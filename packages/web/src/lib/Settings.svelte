@@ -4,6 +4,7 @@
   import { version } from '../../../../package.json';
   import type { ProviderStatus } from './ChatGPTLogin.svelte';
   import { readDisabledExtensions, setExtensionEnabled } from './extension-preferences';
+  import { extensionDetails } from './load-ui-extensions';
   import Icon from './Icon.svelte';
   import DeveloperWorkspace from './DeveloperWorkspace.svelte';
   import Passkeys from './Passkeys.svelte';
@@ -110,15 +111,24 @@
           {#if signOutError}<p class="error" role="alert">{signOutError}</p>{/if}
         {:else if section === 'Extensions'}
           <section class="extensions" aria-labelledby="extensions-title">
-            <h3 id="extensions-title">Browser extensions</h3>
-            <p>Changes apply in this browser when you reload the workspace.</p>
+            <div class="extension-heading">
+              <h3 id="extensions-title">Browser extensions</h3>
+              <span>{installedExtensions.length - savedDisabled.size} of {installedExtensions.length} enabled</span>
+            </div>
+            <p class="trust"><strong>Only enable extensions you trust.</strong> They can read your chats, send messages and change settings. Disabling them won’t undo those changes.</p>
             {#each installedExtensions as id (id)}
-              <label>
-                <span>{id}</span>
+              {@const details = extensionDetails(id)}
+              <label title={id}>
                 <input type="checkbox" checked={!savedDisabled.has(id)}
+                  aria-labelledby={'extension-name-' + id} aria-describedby={'extension-description-' + id}
                   onchange={event => toggleExtension(id, event.currentTarget)} />
+                <span>
+                  <strong id={'extension-name-' + id} class:identifier={details.name === id}>{details.name}</strong>
+                  <span id={'extension-description-' + id}>{details.description}</span>
+                </span>
               </label>
             {/each}
+            <p>Changes apply in this browser after you reload.</p>
             {#if needsReload}
               {#if unsavedDrafts}<p>This browser could not save all your drafts for reload.</p>{/if}
               {#if reattachFiles}<p>Reattach local files after reloading.</p>{/if}
@@ -157,9 +167,16 @@
   h3 { margin:0; font-size:.95rem; font-weight:600; }
   .setting-row span { display:block; margin-top:.2rem; color:var(--muted); font-size:.78rem; }
   .setting-row button { display:flex; align-items:center; gap:.4rem; font-size:.8rem; }
-  .extensions p { margin:.25rem 0 .5rem; color:var(--muted); font-size:.78rem; }
-  .extensions label { display:flex; align-items:center; justify-content:space-between; gap:.85rem; min-height:2.25rem; font-size:.84rem; cursor:pointer; }
-  .extensions label span { overflow-wrap:anywhere; }
+  .extension-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.2rem .5rem; }
+  .extensions p,.extensions span { color:var(--muted); font-size:.78rem; line-height:1.45; text-wrap:pretty; }
+  .extensions p { margin:.65rem 0 0; }
+  .extensions .trust { margin:.4rem 0 .9rem; }
+  .extensions strong { color:var(--pipal-foreground); font-weight:600; }
+  .extensions label { display:flex; align-items:center; gap:.8rem; padding:.7rem .85rem; margin-top:.55rem;
+    border:1px solid color-mix(in srgb,var(--pipal-foreground) 24%,transparent); border-radius:var(--radius); cursor:pointer; overflow-wrap:anywhere; }
+  .extensions label:hover { background:var(--tint); border-color:var(--control-border); }
+  .extensions label strong { display:block; margin-bottom:.15rem; font-size:.88rem; }
+  .identifier::first-letter { text-transform:uppercase; }
   .extensions input { flex:none; width:1rem; height:1rem; margin:0; accent-color:var(--pipal-accent); }
   .extensions button { margin-top:.4rem; font-size:.8rem; }
   .extensions .error { color:var(--danger); }
@@ -171,5 +188,5 @@
     [role="tab"] { flex:1; min-height:44px; text-align:center; padding:.5rem .2rem; border:0; border-bottom:2px solid transparent; }
     [role="tabpanel"] { padding:1rem 1.1rem calc(1rem + var(--dialog-bottom,0px)); }
   }
-  @media (pointer:coarse) { .extensions label { min-height:44px; } }
+  @media (max-width:375px) { .extensions label { gap:.6rem; padding:.6rem; } }
 </style>

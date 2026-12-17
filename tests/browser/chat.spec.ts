@@ -462,7 +462,8 @@ test('disables and re-enables an installed browser extension in Settings', async
   await openWorkspace(page, harness);
   const starter = page.getByRole('button', {name:'Conversation starters', exact:true});
   const settings = page.getByRole('dialog', {name:'Settings', exact:true});
-  const enabled = settings.getByRole('checkbox', {name:'prompt-starters', exact:true});
+  const enabled = settings.getByRole('checkbox', {name:'Prompt starters', exact:true});
+  const description = 'Insert a prompt in a new chat with the Starters menu or /starter.';
   const apply = settings.getByRole('button', {name:'Reload to apply'});
   async function openSettings() {
     if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
@@ -473,9 +474,16 @@ test('disables and re-enables an installed browser extension in Settings', async
   await expect(starter).toBeVisible();
   await message.fill('Unsent draft');
   await openSettings();
+  const installed = await settings.getByRole('checkbox').count();
+  await expect(settings.getByText('Only enable extensions you trust.')).toBeVisible();
+  await expect(settings.getByText(`${installed} of ${installed} enabled`)).toBeVisible();
+  await expect(enabled).toHaveAccessibleDescription(description);
   await expect(enabled).toBeChecked();
-  await enabled.uncheck();
-  await enabled.check();
+  await settings.getByText(description).click();
+  await expect(enabled).not.toBeChecked();
+  await expect(settings.getByText(`${installed - 1} of ${installed} enabled`)).toBeVisible();
+  await enabled.press('Space');
+  await expect(enabled).toBeChecked();
   await expect(apply).toHaveCount(0);
   await enabled.uncheck();
   await apply.click();
@@ -490,6 +498,8 @@ test('disables and re-enables an installed browser extension in Settings', async
 
   await openSettings();
   await expect(enabled).not.toBeChecked();
+  await expect(enabled).toHaveAccessibleDescription(description);
+  await expect(settings.getByText(`${installed - 1} of ${installed} enabled`)).toBeVisible();
   await expect(apply).toHaveCount(0);
   await enabled.check();
   await apply.click();

@@ -115,6 +115,16 @@ function workspaceAssets(): Plugin {
       catalog = [];
       const seen = new Set<string>();
       for (const { path: root, extension } of themeRoots()) {
+        // Every active extension has a root here, even without themes. Read only its public
+        // labels so Settings can describe it without importing disabled JavaScript.
+        const manifest = new URL(`.${root}/../package.json`, import.meta.url);
+        if (extension && existsSync(manifest)) {
+          const { displayName, description } = JSON.parse(readFileSync(manifest, 'utf8').trim()) ?? {};
+          const attrs: Record<string, string> = { name: 'pipal-extension', content: extension };
+          if (typeof displayName === 'string') attrs['data-label'] = displayName.trim();
+          if (typeof description === 'string') attrs['data-description'] = description.trim();
+          if (attrs['data-label'] || attrs['data-description']) catalog.push({ tag: 'meta', injectTo: 'head', attrs });
+        }
         const files: string[] = [];
         for (const scheme of schemes) {
           const path = `${root}/${scheme}/`;
