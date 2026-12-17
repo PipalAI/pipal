@@ -3,6 +3,7 @@ import { text } from 'node:stream/consumers';
 import { SseDecoder } from '@earendil-works/pi-ai/utils/sse';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, bool, compile, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { publicWebSearchTool } from '@pipal/core/contracts';
 import { publicWebExtensionName } from './extension-names.ts';
 import { jsonToolResult } from './extensions.ts';
 
@@ -128,7 +129,7 @@ export const publicWebExtension = defineExtension({
   name: publicWebExtensionName,
   tools: [
     defineTool({
-      name: 'search_public_web',
+      name: publicWebSearchTool,
       description: 'Search the public web with Exa when provider-hosted search is unavailable. Returns source URLs, titles and excerpts. Send only public search terms.',
       parameters: obj({ query: str({ minLength: 1, maxLength: maxQueryLength }) }),
       replay: 'unsafe', // Repeating the request consumes provider quota again.
@@ -150,7 +151,7 @@ export const publicWebExtension = defineExtension({
     }),
     defineTool({
       name: 'read_url',
-      description: 'Read one public HTTPS page through Jina Reader and return its URL and extracted Markdown. Send only public URLs.',
+      description: 'Use only when existing results and built-in web tools cannot provide the page content you need. Sends a public HTTPS URL to Jina Reader and returns extracted Markdown.',
       parameters: obj({ url: str({ minLength: 1, maxLength: maxUrlLength }) }),
       replay: 'unsafe',
       async execute({ url }, _api, ctx) {

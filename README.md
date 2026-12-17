@@ -105,11 +105,11 @@ The preview has no storage, cookies, navigation, or popups, and its policy block
 
 ### Web search
 
-For a known public site, Pipal reads the page directly and uses search when it needs to discover sources. Request timestamps ground relative dates without a separate clock call; `current_time` remains available for a fresh reading.
+Pipal prefers the model provider’s built-in tools for searching and opening pages. Including a URL in a message does not automatically send it to Jina Reader. Request timestamps ground relative dates without a separate clock call. `current_time` remains available for a fresh reading.
 
 Hosted search (`pipal.web-search`) is enabled by default, including when you configure extra tools with `extensions.add`. Compatible OpenAI models support hosted search through ChatGPT sign-in or an API key, and DeepSeek Flash supports it through a DeepSeek API key. Expand the search activity in the transcript to see the reported queries or pages. Source links supplied by the provider stay with the answer when you reopen the conversation.
 
-Public URL reading and fallback search (`pipal.public-web`) are also enabled by default. Existing strict `extensions.enabled` lists retain only the capabilities they name; see the [migration guidance](docs/server.md#configuration). Jina Reader receives page URLs, and Exa receives fallback search queries. Both work without API keys. The built-in `pipal.clock` tool provides current UTC time for requests such as “the past 24 hours.” Pipal can use either web extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
+Public URL reading and fallback search (`pipal.public-web`) are also enabled by default. Pipal offers Exa search only when hosted search is disabled or unavailable for that request. The model can call Jina Reader as a last resort if it still needs the contents of a public page. Both services work without API keys. Existing strict `extensions.enabled` lists retain only the capabilities they name. See the [migration guidance](docs/server.md#configuration). The built-in `pipal.clock` tool provides current UTC time for requests such as “the past 24 hours.” Pipal can use either web extension in a Docker chat while its shell stays offline. [Configure web access](docs/server.md#configuration)
 
 ### Project access
 

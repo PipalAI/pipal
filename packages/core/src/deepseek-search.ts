@@ -6,14 +6,16 @@ import { HostedSearchAdapter, record, searchAction, text } from './hosted-search
 export class DeepSeekSearch extends HostedSearchAdapter {
   readonly toolType = 'deepseek_web_search';
 
-  shouldAddTool(body: Record<string, unknown>, tools: readonly unknown[]): boolean {
+  toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]) {
     const format = record(body.response_format).type;
     if ((format && format !== 'text') || body.web_search_options != null
-      || body.logprobs != null || body.top_logprobs != null) return false;
-    return tools.every(tool => {
+      || body.logprobs != null || body.top_logprobs != null) return;
+    if (tools.some(tool => record(tool).type === this.toolType)) return tools;
+    for (const tool of tools) {
       const type = record(tool).type;
-      return type === 'function' || type === 'deepseek_read_url';
-    });
+      if (type !== 'function' && type !== 'deepseek_read_url') return;
+    }
+    return [{ type: this.toolType }, ...tools];
   }
 
   private call(value: unknown, running: boolean) {

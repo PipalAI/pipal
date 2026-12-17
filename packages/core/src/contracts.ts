@@ -1,5 +1,6 @@
 // These JSON types are shared with the browser. Provider and runtime objects stay server-side.
 export const hostedSearchExtensionName = 'pipal.web-search';
+export const publicWebSearchTool = 'search_public_web';
 export const messageLimit = 32_768;
 export const conversationHeartbeatMs = 15_000;
 export const searchQueryLimit = 256;

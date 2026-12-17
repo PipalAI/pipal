@@ -13,7 +13,7 @@ import {
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
-import { createHostedSearchExtension } from './hosted-search.ts';
+import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { createTurnContext } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -21,7 +21,7 @@ import type {
   AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, AgentConfig, TextFile, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
+import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
@@ -154,7 +154,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 1_200_000, clock = systemClock
   } = options;
   const extensions = [...options.extensions ?? []];
-  if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension());
+  const publicWeb = extensions.find(extension => extension.name === 'pipal.public-web');
+  if (options.hostedSearchEnabled) extensions.push(createHostedSearchExtension(!!publicWeb));
   // Resolve capabilities once, after host modules have loaded. The readers share a tool name.
   const enabled = extensions.some(ext => ext.name === 'pipal.coding')
     ? extensions.filter(ext => ext.name !== 'pipal.project-read') : extensions;
@@ -285,6 +286,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             if (parent?.stopping) {
               throw new Error('This delegated task has been cancelled.');
             }
+            if (extension === publicWeb && tool.name === publicWebSearchTool) await checkSearchFallback(tx, api.conversationId);
             if (scope === undefined) return {};
             const location = meta && locationOf(meta);
             const backend = meta && boundWorkspace(meta, location);

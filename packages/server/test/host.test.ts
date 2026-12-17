@@ -23,6 +23,7 @@ let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pipal-host-')); });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -172,6 +173,87 @@ it('offers the clock, web fallback and enabled app tools together without specia
     expect(results.map(result => [result.name, result.failed])).toEqual([['current_time', false], ['read_url', false], ['save_note', false]]);
     expect(Date.parse(results[0].text)).not.toBeNaN();
     expect(save).toHaveBeenCalledOnce();
+  } finally { await runtime.close(); }
+});
+
+function modelResponse(id: string, ...output: { type: string }[]) {
+  const events = [
+    ...output.flatMap((item, output_index) => [
+      { type: 'response.output_item.added', output_index, item: item.type === 'message' ? { ...item, content: [] } : item },
+      { type: 'response.output_item.done', output_index, item }
+    ]),
+    { type: 'response.completed', response: { id, status: 'completed', output } }
+  ];
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+it('lets the model open a supplied URL natively without calling Jina', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'sk-offline-test');
+  const url = 'https://example.org/guide';
+  const search = { id: 'ws_1', type: 'web_search_call', status: 'completed', action: { type: 'open_page', url } };
+  const answer = { id: 'msg_1', type: 'message', role: 'assistant', content: [
+    { type: 'output_text', text: 'The guide covers setup.', annotations: [] }
+  ] };
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(modelResponse('resp_1', search, answer));
+  const runtime = await createRuntime({
+    dataDir: root, agent: await loadAgent(instructionsFile), openaiModel: 'gpt-5.5', hostedSearchEnabled: true,
+    extensions: [publicWebExtension], delegationEnabled: false, routinesEnabled: false
+  });
+  try {
+    const { id } = await runtime.create();
+    await runtime.submit(id, 'Summarize ' + url, 'read-page');
+    const view = await finished(runtime, id);
+    expect(view.messages.at(-1)).toMatchObject({ text: 'The guide covers setup.', searches: [{ action: 'open_page', url }] });
+    expect(request).toHaveBeenCalledExactlyOnceWith('https://api.openai.com/v1/responses', expect.anything());
+    const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+    expect(body.tool_choice ?? 'auto').toBe('auto');
+    expect(JSON.stringify(body.input)).toMatch(/read_url.{0,50}last resort/);
+    expect(body.tools).toEqual([{ type: 'web_search' }, expect.objectContaining({
+      name: 'read_url', description: expect.stringContaining('only when')
+    })]);
+  } finally { await runtime.close(); }
+});
+
+it('switches between native search and Exa per request and rejects stale Exa calls', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'sk-offline-test');
+  const queries: string[] = [];
+  const offers: string[][] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url) === 'https://mcp.exa.ai/mcp') {
+      queries.push(body.params.arguments.query);
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { content: [
+        { type: 'text', text: 'No search results found. Please try a different query.' }
+      ] } });
+    }
+    expect(String(url)).toBe('https://api.openai.com/v1/responses');
+    const n = offers.push(body.tools.map((tool: { name?: string; type: string }) => tool.name ?? tool.type));
+    // Replay a function seen on an earlier turn even after the host stops advertising it.
+    const item = n % 2
+      ? { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: 'search_public_web',
+          arguments: JSON.stringify({ query: 'query ' + n }) }
+      : { type: 'message', id: 'msg_' + n, role: 'assistant', content: [{ type: 'output_text', text: 'Done.', annotations: [] }] };
+    return modelResponse('resp_' + n, item);
+  });
+  const runtime = await createRuntime({
+    dataDir: root, openaiModel: 'gpt-5', hostedSearchEnabled: true, extensions: [publicWebExtension],
+    delegationEnabled: false, routinesEnabled: false
+  });
+  try {
+    const { id } = await runtime.create();
+    for (const thinkingLevel of ['minimal', 'high', 'minimal'] as const) {
+      await runtime.configure(id, { thinkingLevel });
+      await runtime.submit(id, 'Search again.', 'search-' + offers.length);
+      expect((await finished(runtime, id)).status).toBe('idle');
+    }
+    const fallback = ['search_public_web', 'read_url'];
+    const native = ['web_search', 'read_url'];
+    expect(offers).toEqual([fallback, fallback, native, native, fallback, fallback]);
+    expect(queries).toEqual(['query 1', 'query 5']);
+    const calls = (await runtime.get(id)).messages.filter(message => message.role === 'tool');
+    expect(calls.map(call => call.failed)).toEqual([false, true, false]);
+    expect(calls[1].text).toContain('built-in web search');
   } finally { await runtime.close(); }
 });
 

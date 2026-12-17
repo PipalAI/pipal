@@ -1,11 +1,31 @@
 import type { Api, AssistantMessage, Model, StreamOptions } from '@earendil-works/pi-ai';
 import type { Provider } from '@earendil-works/pi-ai/models';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
-import { defineExtension, GenerationTask, hook } from '@earendil-works/pi-durable';
-import { hostedSearchExtensionName } from './contracts.ts';
+import { defineExtension, GenerationTask, hook, LiveDoc, type ConversationId, type Tx } from '@earendil-works/pi-durable';
+import { hostedSearchExtensionName, publicWebSearchTool } from './contracts.ts';
 import { hostedSearchAdapter } from './hosted-search-capabilities.ts';
 import { withSearchMetadata } from './search-metadata.ts';
 import { record } from './hosted-search-adapter.ts';
+
+function isNotFallbackSearch(value: unknown) {
+  const tool = record(value);
+  // Responses names functions directly, Chat Completions nests their definitions.
+  return tool.type !== 'function' || (tool.name ?? record(tool.function).name) !== publicWebSearchTool;
+}
+
+function withoutFallbackDeclarations(input: readonly unknown[]) {
+  // Newer Responses models declare functions in the transcript. Filter every
+  // declaration batch, leaving past function calls and their results intact.
+  return input.flatMap(value => {
+    const item = record(value);
+    if ((item.type !== 'additional_tools' && item.type !== 'tool_search_output') || !Array.isArray(item.tools)) return [value];
+    const tools = item.tools.filter(isNotFallbackSearch);
+    if (tools.length === item.tools.length) return [value];
+    // A tool search output must still answer its matching call, even if empty.
+    if (!tools.length && item.type === 'additional_tools') return [];
+    return [{ ...item, tools }];
+  });
+}
 
 export function hostedSearchPayload(payload: unknown, model: Model<Api>) {
   const Adapter = hostedSearchAdapter(model);
@@ -13,21 +33,34 @@ export function hostedSearchPayload(payload: unknown, model: Model<Api>) {
   const body = record(payload);
   // Pi's additional_tools models can require a function outside body.tools.
   if (body.tool_choice != null && body.tool_choice !== 'auto') return payload;
-  const tools = Array.isArray(body.tools) ? body.tools : [];
-  const adapter = new Adapter();
-  if (!adapter.shouldAddTool(body, tools)) return payload;
-  return { ...body, tools: [{ type: adapter.toolType }, ...tools] };
+  const tools = new Adapter().toolsWithSearch(body, Array.isArray(body.tools) ? body.tools : []);
+  if (!tools) return payload;
+  return {
+    ...body, tools: tools.filter(isNotFallbackSearch),
+    ...(Array.isArray(body.input) && { input: withoutFallbackDeclarations(body.input) })
+  };
 }
 
-export function createHostedSearchExtension() {
+export function createHostedSearchExtension(hasFallback = false) {
   return defineExtension({
     name: hostedSearchExtensionName,
     hooks: [hook(GenerationTask, {
-      beforeProviderRequest({ payload, model }) {
-        return { payload: hostedSearchPayload(payload, model) };
+      async beforeProviderRequest({ payload, model }, api, ctx) {
+        const next = hostedSearchPayload(payload, model);
+        // Pi validates calls against saved declarations. Remember the actual
+        // route for this generation so a stale call cannot send a query to Exa.
+        if (hasFallback && next !== payload) await api.memo(hostedSearchExtensionName, true, ctx);
+        return { payload: next };
       }
     })]
   });
+}
+
+export async function checkSearchFallback(tx: Tx, id: ConversationId) {
+  const { run } = await tx.doc(LiveDoc, id);
+  if (run && (await tx.task(run.taskId))?.memos?.[hostedSearchExtensionName]) {
+    throw new Error('Use the provider’s built-in web search for this request.');
+  }
 }
 
 export function withHostedSearch<A extends Api>(provider: Provider<A>): Provider<A> {

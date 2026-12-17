@@ -26,8 +26,8 @@ export function searchAction(value: unknown) {
 }
 
 export abstract class HostedSearchAdapter {
-  abstract readonly toolType: string;
-  abstract shouldAddTool(body: Record<string, unknown>, tools: readonly unknown[]): boolean;
+  /** Preserve any existing search settings. Return undefined when this request cannot use hosted search. */
+  abstract toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]): readonly unknown[] | undefined;
   abstract observe(event: unknown): void;
 
   readonly metadata: HostedSearchMetadata = {};

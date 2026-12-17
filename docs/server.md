@@ -78,7 +78,11 @@ For API-key access with OpenAI Platform billing, set `runtime.openai_model` to i
 
 Pipal can search through a compatible model provider with `pipal.web-search`, which is enabled by default. Put it in `extensions.disabled` to turn hosted search off. The provider receives the queries. Compaction runs without this grant.
 
-The independent `pipal.public-web` extension is also enabled by default. Put it in `extensions.disabled` to turn both of its tools off, then restart. The `read_url` tool sends a public page URL to Jina Reader for Markdown extraction, and the `search_public_web` tool sends a query to Exa. Both use keyless access and are subject to provider rate limits. When both grants apply, Pipal’s instructions favor hosted search and use Exa as a fallback. These tools run outside the project, so the Docker workspace shell stays offline.
+The independent `pipal.public-web` extension is also enabled by default. Its `read_url` tool sends public page URLs to Jina Reader for Markdown extraction. Its `search_public_web` tool sends queries to Exa. Both use keyless access and are subject to provider rate limits. These tools run outside the project, so the Docker workspace shell stays offline.
+
+Pipal selects the search backend for each model request. When the model and request settings support hosted search, Pipal withholds Exa. A hosted search error does not resend the query to Exa. For models or settings without hosted search, Pipal offers Exa.
+
+The model decides whether to call `read_url`. The default instructions reserve it for page content that existing results and the provider’s built-in tools cannot supply. Pipal sends a URL to Jina Reader only when the tool runs. To use Exa even on compatible models, disable `pipal.web-search`. To turn off both Exa and Jina Reader, disable `pipal.public-web`. Restart after changing the extension list.
 
 The default `pipal.clock` extension supplies current UTC time so Pipal can calculate date windows without relying on model knowledge.
 

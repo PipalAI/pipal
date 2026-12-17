@@ -8,9 +8,9 @@ import { readSearchMetadata } from '../src/search-metadata.ts';
 
 const modelId = 'deepseek-flash';
 const context = { messages: [
-  { role: 'system' as const, content: '', timestamp: 0, toolsAdded: [
-    { name: 'local_read', description: 'Read a file', parameters: { type: 'object', properties: {} } }
-  ] },
+  { role: 'system' as const, content: '', timestamp: 0, toolsAdded: ['search_public_web', 'read_url'].map(name => ({
+    name, description: name, parameters: { type: 'object', properties: {} }
+  })) },
   { role: 'user' as const, content: 'Search for Pipal.', timestamp: 1 }
 ] };
 const search = { index: 0, id: 'search_1', type: 'deepseek_web_search', kind: 'search',
@@ -62,7 +62,7 @@ it('shows streamed DeepSeek searches and persists final calls and cited URLs', a
   expect(liveStatuses).toContain('running');
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     tools: [{ type: 'deepseek_web_search' }, expect.objectContaining({
-      type: 'function', function: expect.objectContaining({ name: 'local_read' })
+      type: 'function', function: expect.objectContaining({ name: 'read_url' })
     })]
   }));
   const message = await stream.result();
@@ -87,6 +87,9 @@ it('keeps an unfinished DeepSeek search in the record when the stream ends witho
 
 it.each([
   { response_format: { type: 'json_object' } },
+  { web_search_options: {} },
+  { logprobs: true },
+  { top_logprobs: 2 },
   { tool_choice: 'required' }
 ])('preserves explicit DeepSeek request options %j', async overrides => {
   const model = registry.models.getModel('deepseek', modelId)!;
@@ -97,6 +100,16 @@ it.each([
   });
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     ...overrides,
-    tools: [expect.objectContaining({ type: 'function' })]
+    tools: ['search_public_web', 'read_url'].map(name => expect.objectContaining({
+      type: 'function', function: expect.objectContaining({ name })
+    }))
   }));
+});
+
+it('keeps existing DeepSeek tools and removes only the external search function', () => {
+  const model = registry.models.getModel('deepseek', modelId)!;
+  const native = { type: 'deepseek_web_search' };
+  const reader = { type: 'deepseek_read_url' };
+  const fallback = { type: 'function', function: { name: 'search_public_web' } };
+  expect(hostedSearchPayload({ tools: [native, fallback, reader] }, model)).toEqual({ tools: [native, reader] });
 });

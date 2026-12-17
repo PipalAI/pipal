@@ -10,10 +10,14 @@ import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-
 import { modelRegistry } from '../src/models.ts';
 
 const modelId = 'gpt-5.5';
+const localTools = ['local_read', 'search_public_web', 'read_url'].map(name => ({
+  name, description: name, parameters: { type: 'object', properties: {} }
+}));
+const localRead = expect.objectContaining({ type: 'function', name: 'local_read' });
+const exa = expect.objectContaining({ type: 'function', name: 'search_public_web' });
+const readUrl = expect.objectContaining({ type: 'function', name: 'read_url' });
 const context = { messages: [
-  { role: 'system' as const, content: '', timestamp: 0, toolsAdded: [
-    { name: 'local_read', description: 'Read a file', parameters: { type: 'object', properties: {} } }
-  ] },
+  { role: 'system' as const, content: '', timestamp: 0, toolsAdded: localTools },
   { role: 'user' as const, content: 'Search for Pipal', timestamp: 1 }
 ] };
 
@@ -65,7 +69,7 @@ it('merges progress, terminal-only searches and URL citations while preserving l
     ] } }
   ], request) });
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    tools: [{ type: 'web_search' }, expect.objectContaining({ type: 'function', name: 'local_read' })]
+    tools: [{ type: 'web_search' }, localRead, readUrl]
   }));
   expect(result).toMatchObject({
     stopReason: 'stop', content: [],
@@ -107,8 +111,43 @@ it.each([
   expect(result.stopReason).toBe('stop');
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     max_output_tokens: 128,
-    tools: [...(supportsSearch ? [{ type: 'web_search' }] : []), expect.objectContaining({ type: 'function', name: 'local_read' })]
+    tools: supportsSearch ? [{ type: 'web_search' }, localRead, readUrl] : [localRead, exa, readUrl]
   }));
+});
+
+it('filters every batch of Astra’s incremental tools and omits empty declarations', async () => {
+  await registry.close();
+  vi.stubEnv('OPENAI_API_KEY', 'sk-test-only');
+  const id = 'gpt-6.3-astra';
+  registry = modelRegistry({ hostedSearchEnabled: true, dataDir: dir, openaiModel: id });
+  const model = registry.models.getModel('openai', id)!;
+  const request = vi.fn();
+  await registry.models.completeSimple(model, { messages: [
+    ...context.messages, { role: 'system', content: '', timestamp: 2, toolsAdded: [localTools[1]] }
+  ] }, {
+    onPayload: hostedSearchPayload,
+    fetch: transport([{ type: 'response.completed', response: { status: 'completed', output: [] } }], request)
+  });
+  const body = request.mock.calls[0][0];
+  expect(body.tools).toEqual([{ type: 'web_search' }]);
+  expect(body.input.filter((item: { type?: string }) => item.type === 'additional_tools')).toEqual([
+    expect.objectContaining({ tools: [localRead, readUrl] })
+  ]);
+});
+
+it('preserves past function calls, results and matching tool discovery outputs', () => {
+  const model = registry.models.getModel('openai', modelId)!;
+  const history = [
+    { type: 'function_call', name: 'search_public_web', call_id: 'call_1', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'Earlier results' },
+    { type: 'tool_search_call', call_id: 'call_2', execution: 'client' }
+  ];
+  const output = { type: 'tool_search_output', call_id: 'call_2', tools: [{ type: 'function', name: 'search_public_web' }] };
+  const payload = { input: [...history, output], tool_choice: 'auto' };
+  expect(hostedSearchPayload(payload, model)).toEqual({
+    tool_choice: 'auto', tools: [{ type: 'web_search' }], input: [...history, { ...output, tools: [] }]
+  });
+  expect(output.tools).toHaveLength(1);
 });
 
 it('retains the required local function list on an API-key request', async () => {
@@ -121,7 +160,7 @@ it('retains the required local function list on an API-key request', async () =>
     { type: 'response.completed', response: { status: 'completed', output: [] } }
   ], request) });
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    tool_choice: 'required', tools: [expect.objectContaining({ type: 'function', name: 'local_read' })]
+    tool_choice: 'required', tools: [localRead, exa, readUrl]
   }));
 });
 
@@ -131,7 +170,9 @@ it.each(['web_search', 'web_search_2025_08_26', 'web_search_preview'])(
     const tool = { type, search_context_size: 'low' };
     const request = vi.fn();
     await registry.models.completeSimple(model, context, {
-      onPayload: payload => hostedSearchPayload({ ...payload as object, tools: [tool] }, model),
+      onPayload: payload => hostedSearchPayload({
+        ...payload as object, tools: [tool, { type: 'function', name: 'search_public_web' }]
+      }, model),
       fetch: transport([{ type: 'response.completed', response: { status: 'completed', output: [] } }], request)
     });
     expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tools: [tool] }));

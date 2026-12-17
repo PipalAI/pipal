@@ -2,16 +2,16 @@ import type { WebSearchActivity } from './contracts.ts';
 import { HostedSearchAdapter, record, searchAction, text } from './hosted-search-adapter.ts';
 
 export class ResponsesSearch extends HostedSearchAdapter {
-  readonly toolType = 'web_search';
   private slots = new Map<number, number>();
 
-  shouldAddTool(body: Record<string, unknown>, tools: readonly unknown[]) {
-    if (record(body.reasoning).effort === 'minimal') return false;
+  toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]) {
+    if (record(body.reasoning).effort === 'minimal') return;
     // A dated or preview tool may already carry domain or network restrictions.
-    return !tools.some(tool => {
+    const existing = tools.some(tool => {
       const type = text(record(tool).type);
-      return type === this.toolType || type?.startsWith('web_search_');
+      return type === 'web_search' || type?.startsWith('web_search_');
     });
+    return existing ? tools : [{ type: 'web_search' }, ...tools];
   }
 
   private annotation(value: unknown) {
