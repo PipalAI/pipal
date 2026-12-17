@@ -10,6 +10,7 @@
   let fromEnd = $derived(status === 'running' || status === 'failed');
   let autoOpen = $derived((name === 'bash' || name === 'powershell') && fromEnd);
   let open = $derived(autoOpen);
+  let compact = $derived(!open && (status === 'completed' || status === 'done' || status === 'result'));
   // A carriage return rewinds to the start of the line, so each progress update replaces the one before it, as in a terminal.
   let body = $derived(status === 'call' ? args ?? output : output);
   let text = $derived(body.includes('\r') ? body.split('\n').map(line =>
@@ -39,15 +40,16 @@
 </script>
 
 <details class="tool-activity" bind:open>
-  <summary class="activity-heading">
+  <summary class="activity-heading" class:compact>
     <span class="caret"><Icon name="chevron"/></span>
+    <span class="tool" title={name}>{name} <span class="status" class:visually-hidden={compact} class:failed={status === 'failed'}>· {status}</span></span>
     {#if purpose || preview}
       <span class="milestone">
         {#if purpose}<strong>{purpose}</strong>{/if}
         {#if preview}<span class="preview">{preview}</span>{/if}
       </span>
     {/if}
-    <span class="tool">{name} <span class="status" class:failed={status === 'failed'}>· {status}</span></span>
+    {#if compact}<span class="success" title="Completed"><Icon name="check"/></span>{/if}
   </summary>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable output needs keyboard focus.) -->
   <pre bind:this={box} tabindex="0" onscroll={(event) => {
@@ -72,7 +74,13 @@
   .milestone > * { display:-webkit-box; -webkit-line-clamp:2; line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .milestone strong { color:var(--pipal-foreground); font-weight:550; }
   .preview, .tool { color:var(--muted); }
-  .milestone + .tool { flex:none; max-width:38%; font-size:.72rem; text-align:end; }
+  summary:not(.compact) .tool:has(+ .milestone) { order:1; flex:none; max-width:38%; font-size:.72rem; text-align:end; }
+  .compact .tool, .compact .milestone { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .compact .tool { font-weight:600; color:var(--pipal-foreground); }
+  .compact .tool:has(+ .milestone) { max-width:40%; }
+  .compact .milestone > * { display:inline; color:var(--muted); font-weight:400; }
+  .compact strong + .preview::before { content:' · '; }
+  .success { display:flex; flex:none; margin-inline-start:auto; color:var(--syntax-green); }
   .status { color:var(--muted); }
   .failed { color:var(--danger); }
   pre { max-height:min(24rem,50dvh); white-space:pre-wrap; }

@@ -30,6 +30,7 @@ const cases = {
   'setext headings': 'A plain paragraph\nsecond line\n===========\n\nA different heading\n---\n\n----',
   tables: '| Item | Count |\n| :--- | ---: |\n| **One** | 1 |\n| Two | 2 |\n\nNot a header\n| --- | --- |',
   fences: '```diff\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old\n+new\n```\n\n~~~js\nconst value = 123;\n~~~\n\n    indented code',
+  'shell comments': '```bash\necho "a # literal" # note\n# <em>comment</em>\n```\n\n```yaml\nkey: "#123" # color\n```',
   quotes: '> First paragraph\n>\n> > Nested quote\nlazy continuation\n>\n> - [ ] Item\n\nOutside the quote',
   'forward references': '[Docs][ref] and ![Image][ref]\n\nUnrelated paragraph.\n\n[ref]:\n  https://example.org/docs\n  "Reference title"',
   'backward references': '> [ref]: https://example.org/docs\n\nAn earlier paragraph.\n\n[Docs][ref] and [ref]',
@@ -172,7 +173,9 @@ test('sanitizes hostile content on append and on full fallback', async ({ page }
   const previous = await root.locator('p').first().elementHandle();
   await page.evaluate(text => window.markdownFixture.update(text), hostile);
   expect(await previous.evaluate(el => el.isConnected)).toBe(false);
-  await expect(root.locator('script, svg, img, [onclick], [onerror], [data-secret], code[class]')).toHaveCount(0);
+  // Only the two toolbar icons created by the renderer after sanitization may be SVGs.
+  await expect(root.locator('script, svg:not(.code-bar > button > svg), img, [onclick], [onerror], [data-secret], code[class]')).toHaveCount(0);
+  await expect(root.locator('.code-bar > button > svg[aria-hidden="true"]')).toHaveCount(2);
   await expect(root.locator('a[href]')).toHaveCount(1);
   await expect(root.getByRole('button', { name: 'Injected control' })).toHaveCount(0);
   await expect(root.locator('.code-bar')).toHaveCount(1);

@@ -49,7 +49,7 @@ Press **⌘K** (Mac) or **Ctrl+K** (Windows/Linux) to open the quick switcher. S
 
 Type `/` at the start of an empty message to see available commands above the composer. Keep typing to filter the list, then use ↑ or ↓ to highlight a command. Enter or a tap runs it, Tab fills it in, and Escape dismisses the list while preserving your text.
 
-Use **Search chats** in the sidebar to find a conversation by its title or by words in a saved message. Message matches show an excerpt. Search covers the chats in view: recent chats, or the archive after you choose **Archived** at the foot of the sidebar. It runs locally. The shortcut button beside **Settings** also opens the quick switcher.
+Use **Search chats** in the sidebar to find a conversation by its title or by words in a saved message. Message matches show an excerpt. Search covers the chats in view: recent chats, or the archive after you choose **Archived** at the foot of the sidebar. It runs locally. The shortcut button at the right of **Search chats** opens the quick switcher.
 
 New web chats start with the first line of your message or an attachment name. After the first and fifth successful replies, Pipal asks the chat’s model for a short title in the background. Rename a chat to keep your own title. Local echo skips title generation.
 
@@ -59,7 +59,9 @@ Click the model name in the composer to open **Runtime**, where you can change t
 
 Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Shade defaults to Everforest in dark mode and Catppuccin Latte in light mode. Choose from 17 palettes and use the system font or one of two bundled fonts. The selected corner style applies across the workspace. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
 
-The browser supports streaming Markdown, code copying, tool-call details, stop, token usage, and conversation rename, archive and restore. Older messages load on demand. On touchscreens, Return inserts a newline and **Send** submits the message.
+Successful commands collapse to a single line with a check mark. Expand the row to read the full output and inspect **Arguments**. In a code block, **Wrap long lines** changes how the code fits on screen. **Copy** keeps the original line breaks.
+
+The browser supports streaming Markdown, stop, token usage, and conversation rename, archive and restore. Older messages load on demand. On touchscreens, Return inserts a newline and **Send** submits the message.
 
 To return to a specific message, select its timestamp and choose **Copy message link**. Opening the link loads earlier messages as needed and highlights the one you linked. Anyone opening it needs access to the same Pipal instance.
 
@@ -117,9 +119,9 @@ To work locally, open **Settings → Workspace**, check **This machine**, and sa
 
 To build under another account or on another machine, open **Advanced** in the Workspace tab for SSH setup instructions. A configured **SSH machine** appears alongside **This machine**. Choose the default for new chats in **Settings → Workspace**. [Compare the two locations](docs/development-workspace-comparison.md)
 
-Click the workspace name beside the model in the composer. Choose an enabled location or **No workspace** to chat without project tools. Separately enabled host tools remain available. For **This machine** and **SSH machine**, choose a project or enter a new name. Pipal suggests `pipal-scratch` on first use. Click **Use workspace** before sending the first message.
+In a new chat, click the workspace name beside the model in the composer. Choose an enabled location or **No workspace** to chat without project tools. Separately enabled host tools remain available. For **This machine** and **SSH machine**, choose a project or enter a new name. Pipal suggests `pipal-scratch` on first use. Click **Use workspace** before sending the first message.
 
-To switch during a conversation, finish or stop the reply and any delegated tasks. Open the same picker, choose a destination and click **Switch workspace**. Pipal keeps the conversation, draft and model, records the switch in the chat and resets approvals to manual. Files, background jobs and existing routines stay in their original workspace. The default for new chats stays the same.
+To switch during a conversation, finish or stop the reply and any delegated tasks. Click the workspace name beside the chat title, choose a destination and click **Switch workspace**. Pipal keeps the conversation, draft and model, records the switch in the chat and resets approvals to manual. Files, background jobs and existing routines stay in their original workspace. The default for new chats stays the same.
 
 Location settings persist across restarts. On a fresh install, enable a configured location in Settings before using it. Changing the default leaves existing chats and their workers on their selected projects. Disabling the location cancels outstanding workspace actions. A detached Docker service keeps running on the machine that started it. [Deployment guide](docs/deployment.md#configure-a-developer-workspace) · [Project tools and shells](docs/server.md#project-tools-and-shells)
 

@@ -1006,6 +1006,16 @@
   <p role="alert">Pipal was updated. Reload to continue.</p>
 {/snippet}
 
+{#snippet workspacePicker()}
+  {#if agent?.locations && workspaceChoice}
+    {#key [selected, workspaceChoice, selectedRow?.workspaceRevision].join('-')}
+      <WorkspacePicker {agent} location={workspaceChoice} {project} existing={!!selected}
+        disabled={controlsDisabled || chatArchived} tasksRunning={!!delegations?.some(task => task.status === 'running' || task.status === 'waiting' || task.status === 'stopping')}
+        apply={chooseWorkspace} manage={() => panel = 'workspace-settings'} refresh={() => void refreshAgent(epoch)}/>
+    {/key}
+  {/if}
+{/snippet}
+
 {#snippet delegateActivity(child: Delegation, live: boolean, result?: string)}
   {@const { title: name, conversationId, assignmentId, status } = child}
   {@const expanded = expandedDelegates.has(conversationId)}
@@ -1057,21 +1067,23 @@
       role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label="Workspace navigation">
       <div class="sidebar-head">
         <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
-        <button class="sidebar-new" onclick={newChat} disabled={busy}><Icon name="plus" /> New chat</button>
         <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={() => setDrawer(false)}><Icon name="close" /></button>
       </div>
+      <button class="sidebar-new" onclick={newChat} disabled={busy}><Icon name="plus" /> New chat</button>
       <button class="sidebar-routines" aria-label="All routines" aria-haspopup="dialog" disabled={busy}
         onclick={() => { drawer = false; panel = 'all-routines'; }}><Icon name="calendar"/> Routines</button>
-      <label class="chat-search">
-        <Icon name="search" />
-        <input type="search" aria-label="Search chats" title="Search titles and messages"
+      <div class="chat-search">
+        <label for="chat-search"><Icon name="search" /></label>
+        <input id="chat-search" type="search" aria-label="Search chats" title="Search titles and messages"
           placeholder="Search chats" maxlength={searchQueryLimit} bind:value={chatSearch}
           onkeydown={event => {
             if (event.key === 'Escape' && chatSearch && !event.isComposing) {
               event.preventDefault(); event.stopPropagation(); chatSearch = '';
             }
           }}/>
-      </label>
+        <button class="sidebar-switcher" aria-haspopup="dialog" aria-label="Open quick switcher" title={'Quick switcher (' + shortcut + ')'}
+          aria-keyshortcuts="Meta+K Control+K" onclick={() => panel = 'switcher'}><kbd>{shortcut}</kbd></button>
+      </div>
       <nav id="sidebar-conversations" aria-label="Conversations" aria-busy={chatQuery && searchStatus === 'loading' ? true : undefined}>
         {#each historyGroups as group (group.label)}
           <h2 class="list-heading">{group.label}</h2>
@@ -1105,10 +1117,10 @@
       </nav>
       <ExtensionSlot extensions={uiRegistry.sidebar} context={uiContext} />
       <div class="sidebar-foot">
-        <button aria-controls="sidebar-conversations" onclick={toggleArchiveFilter}>{archived ? 'Back to recent' : 'Archived'}</button>
-        <button aria-haspopup="dialog" onclick={() => panel = 'settings'}>Settings</button>
-        <button class="sidebar-switcher" aria-haspopup="dialog" aria-label="Open quick switcher" title={'Quick switcher (' + shortcut + ')'}
-          aria-keyshortcuts="Meta+K Control+K" onclick={() => panel = 'switcher'}><kbd>{shortcut}</kbd></button>
+        <button aria-controls="sidebar-conversations" onclick={toggleArchiveFilter}>
+          <Icon name={archived ? 'chats' : 'archive'}/>{archived ? 'Back to recent' : 'Archived'}
+        </button>
+        <button aria-haspopup="dialog" onclick={() => panel = 'settings'}><Icon name="settings"/>Settings</button>
       </div>
       <SidebarResizer resize={width => { sidebarWidth = width; }} />
     </aside>
@@ -1121,6 +1133,7 @@
             <button disabled={busy || !title?.trim()}>Save</button><button type="button" disabled={busy} onclick={cancelRename}>Cancel</button>
           </form>
         {:else if selected}
+          {@render workspacePicker()}
           <h1 tabindex="-1" bind:this={heading} title={currentTitle === undefined ? undefined : currentTitle + ' · Double-click to rename'}
             ondblclick={startRename}>{currentTitle ?? 'Opening conversation…'}</h1>
         {/if}
@@ -1152,7 +1165,9 @@
           {/if}
         </div>
         {#if selected && !follow}
-          <button class="jump" onclick={scrollToLatest}>↓ Latest message</button>
+          <button class="jump" title="Latest message" aria-label="Latest message" onclick={scrollToLatest}>
+            <Icon name="down"/><span>Latest message</span>
+          </button>
         {/if}
       </div>
       <footer class="dock"><div class="dock-inner">
@@ -1174,7 +1189,7 @@
         {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
         {#if unavailableReason && workspaceChoice}
           <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
-            {#if selected}Restore access in Settings or switch workspaces below.{:else if locations.length}Choose an available location in Runtime.{/if}
+            {#if selected}Restore access in Settings or switch workspaces beside the chat title.{:else if locations.length}Choose an available location in Runtime.{/if}
             <button type="button" onclick={() => panel = 'workspace-settings'}>{selected ? 'Open' : 'Review'} workspace settings</button>
           </p>
         {/if}
@@ -1205,13 +1220,7 @@
               onopen={() => { if (provider.enabled) void refreshCatalog().catch(report); }}
               location={workspaceChoice === 'none' && !managedWorkspaces ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
               {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
-            {#if agent?.locations && workspaceChoice}
-              {#key [selected, workspaceChoice, selectedRow?.workspaceRevision].join('-')}
-                <WorkspacePicker {agent} location={workspaceChoice} {project} existing={!!selected}
-                  disabled={controlsDisabled || chatArchived} tasksRunning={!!delegations?.some(task => task.status === 'running' || task.status === 'waiting' || task.status === 'stopping')}
-                  apply={chooseWorkspace} manage={() => panel = 'workspace-settings'} refresh={() => void refreshAgent(epoch)}/>
-              {/key}
-            {/if}
+            {#if !selected}{@render workspacePicker()}{/if}
             <div class="extension-actions"><ExtensionSlot extensions={uiRegistry.composerActions} context={uiContext} /></div>
             <div class="send-controls">
               {#if current?.contextWindow}

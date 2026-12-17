@@ -263,7 +263,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await expect(page.locator('.markdown img')).toHaveCount(0);
   const table = page.locator('.markdown table');
   await expect(table.getByRole('cell', { name:'Runs on the backend' })).toHaveCSS('text-align', /right$/);
-  const gaps = await table.evaluate(el => {
+  const gaps = await table.locator('..').evaluate(el => {
     const rect = el.getBoundingClientRect();
     return [rect.top - el.previousElementSibling!.getBoundingClientRect().bottom,
       el.nextElementSibling!.getBoundingClientRect().top - rect.bottom];
@@ -278,8 +278,13 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
     const root = document.scrollingElement!;
     return root.scrollHeight - root.clientHeight;
   })).toBe(0);
-  expect((await latest.boundingBox())!.y).toBeGreaterThanOrEqual(
-    await transcript.evaluate(el => el.getBoundingClientRect().bottom));
+  const jump = (await latest.boundingBox())!;
+  if (isMobile) {
+    expect(jump.y).toBeGreaterThanOrEqual(await transcript.evaluate(el => el.getBoundingClientRect().bottom));
+  } else {
+    const thread = transcript.locator('.thread');
+    expect(jump.x).toBeGreaterThanOrEqual(await thread.evaluate(el => el.getBoundingClientRect().right));
+  }
   await latest.click();
   await expect(latest).toBeHidden();
   expect(await fromEnd(transcript)).toBeLessThan(2);
@@ -915,6 +920,66 @@ test('opens a live delegated transcript and keeps it readable after completion a
   await expect(transcript.getByText('Clear the cache on writes.')).toBeVisible();
 });
 
+test('keeps the model, approval mode and steering controls readable on narrow screens', async ({page,harness,message}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Review a change']);
+  snapshot.status = 'running';
+  snapshot.model = 'provider/a-long-model-name';
+  snapshot.location = 'ssh';
+  snapshot.project = 'pipal-scratch';
+  snapshot.yolo = true;
+  snapshot.steering = {inputId:'1', queued:[]};
+  snapshot.contextWindow = {used:1000, limit:1000, source:'reported'};
+  await page.route('**/api/v1/conversations', route => route.fulfill({json:[snapshot]}));
+  await openSnapshot(page, harness, snapshot);
+  await message.fill('Use bullets.');
+  const chip = page.locator('.runtime-chip');
+  await expect(chip.locator('.yolo')).toBeVisible();
+  const workspace = page.locator('.workspace-chip');
+  await expect(workspace).toHaveAccessibleName('Workspace, SSH machine · pipal-scratch');
+  for (const width of [320, 412]) {
+    await page.setViewportSize({width, height:760});
+    await expect(workspace).toHaveText('SSH · pipal-scratch', {useInnerText:true});
+    await expect(page.getByRole('button', {name:'Steer', exact:true})).toBeInViewport({ratio:1});
+    await expect(page.getByRole('button', {name:'Stop response', exact:true})).toBeInViewport({ratio:1});
+    expect(await chip.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await chip.locator('.model').boundingBox())!.width).toBeGreaterThan(44);
+    expect(await page.locator('.controls').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
+test('keeps successful commands on one line with their output and arguments available', async ({page,harness,isMobile}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Check commands']);
+  const command = 'rg -n search ' + 'src/long-path/'.repeat(15);
+  const call = {id:'bash-call', name:'bash', arguments:JSON.stringify({command})};
+  snapshot.messages = [
+    {id:'1', role:'assistant', text:'', calls:[call]},
+    {id:'2', role:'tool', name:call.name, callId:call.id, text:'First result\nLast result\n});'},
+    {id:'3', role:'assistant', text:'Done.'}
+  ];
+  await openSnapshot(page, harness, snapshot);
+  const row = page.locator('.tool-activity');
+  const summary = row.locator(':scope > summary');
+  await expect(summary).toHaveAccessibleName(/bash · completed/);
+  await expect(summary.locator('.success')).toBeVisible();
+  await expect(summary.locator('.preview')).toHaveText('Last result');
+  const line = summary.locator('.milestone');
+  expect(await line.evaluate(el => el.scrollWidth > el.clientWidth && el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)))).toBe(true);
+  const name = page.locator('.thread > article .assistant-name');
+  const response = page.locator('.markdown');
+  if (isMobile) {
+    expect((await name.boundingBox())!.y).toBeLessThan((await response.boundingBox())!.y);
+  } else {
+    expect(await name.evaluate(el => el.getBoundingClientRect().right)).toBeLessThan((await response.boundingBox())!.x);
+  }
+  await summary.press('Enter');
+  await expect(row.locator(':scope > pre')).toHaveText('First result\nLast result\n});');
+  await row.locator('.arguments summary').click();
+  await expect(row.locator('.arguments pre')).toContainText(command);
+  await summary.press('Space');
+  await expect(row).not.toHaveAttribute('open');
+  await expect(summary.locator('.success')).toBeVisible();
+});
+
 test('groups consecutive tool rounds and starts a new row after assistant prose', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['System health']);
   const calls = ['system_overview', 'top_processes', 'top_processes'].map((name, index) => ({
@@ -1325,6 +1390,33 @@ test('opens message links across history pages and follows same-chat navigation'
   finally { release.resolve(); }
   await expect(page.locator('article[data-message-id="10.0"]')).toBeFocused();
   expect(requests).toEqual([12, 11, 10]);
+});
+
+test('keeps wide tables inside the reply and copies commented commands verbatim', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Review a script']);
+  const command = [
+    'echo "a # in quotes" \\# https://example.org/#docs  # <img src=x>',
+    "echo 'another # string'  # last comment", ''
+  ].join('\n');
+  snapshot.messages = [{id:'1', role:'assistant', text:[
+    '| Package | Checksum |', '| --- | --- |', '| web | ' + 'b94d27b9'.repeat(32) + ' |', '',
+    '```sh', command + '```', '', '```yml', 'value: "#abc"  # color', '```'
+  ].join('\n')}];
+  await openSnapshot(page, harness, snapshot);
+  const reply = page.locator('.markdown');
+  const scroller = reply.locator('.table-scroll');
+  await expect(scroller.getByRole('columnheader')).toHaveText(['Package', 'Checksum']);
+  expect(await scroller.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await page.locator('.transcript').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(reply.locator('.code-comment')).toHaveText(['# <img src=x>', '# last comment', '# color']);
+  await expect(reply.locator('img')).toHaveCount(0);
+  const copied = await captureClipboard(page);
+  const wrap = reply.getByRole('button', {name:'Wrap long lines'}).first();
+  await wrap.click();
+  await expect(wrap).toHaveAttribute('aria-pressed', 'true');
+  await expect(reply.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
+  await reply.getByRole('button', {name:'Copy code'}).first().click();
+  await expect.poll(copied).toBe(command);
 });
 
 test('highlights fenced diffs and copies the original patch', async ({page,harness,isMobile}) => {

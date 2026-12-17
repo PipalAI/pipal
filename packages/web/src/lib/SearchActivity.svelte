@@ -78,7 +78,7 @@
   .caret { align-items:center; flex:none; color:var(--muted); }
   strong { font-weight:550; }
   .count, .group-status, .preview, .extra, .status { color:var(--muted); }
-  .success { color:var(--pipal-accent); }
+  .success { color:var(--syntax-green); }
   ol { margin:0; padding:.35rem .7rem; list-style:none; border-top:1px solid var(--line); }
   li { position:relative; display:grid; grid-template-columns:1rem minmax(0,1fr) auto; align-items:start; column-gap:.45rem; }
   li:not(:last-child)::before { content:''; position:absolute; inset-inline-start:.5rem; top:1.3rem; bottom:-.4rem; border-inline-start:1px solid var(--line); }

@@ -100,7 +100,7 @@
   {/if}
   {#if yolo}<span class="yolo">YOLO</span>{/if}
   {#if levels.length}
-    <span class="effort">{thinkingName}</span>
+    <span class="effort">{thinkingName}<span>{' effort'}</span></span>
   {/if}
   <svg class="chevron" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
     <path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -161,10 +161,11 @@
   .plan-usage a { color:var(--pipal-accent); }
   .runtime-chip {
     anchor-name:--pipal-runtime; display:inline-flex; align-items:center; gap:7px; min-width:0;
-    max-width:100%; height:var(--composer-control); padding:0 .5rem; background:transparent; border:0;
+    max-width:100%; height:var(--composer-control); padding:0 .6rem; background:var(--surface); border:1px solid var(--control-line);
     font:500 .8rem/1.2 var(--pipal-font); color:var(--muted);
   }
   .runtime-chip svg { flex:none; }
+  .runtime-chip:hover:enabled { border-color:var(--control-border); }
   .runtime-chip:has(+ .runtime-panel:popover-open) {
     background:var(--tint); color:var(--pipal-accent);
   }
@@ -172,7 +173,7 @@
   .model,.detail { max-width:24ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .destination { max-width:38ch; }
   .model { color:var(--pipal-foreground); font-weight:600; }
-  .effort { border-inline-start:1px solid var(--line); padding-inline-start:7px; }
+  .effort { border-inline-start:1px solid var(--line); padding-inline-start:7px; white-space:nowrap; font-weight:400; }
   .yolo {
     flex:none; padding:1px 5px; border:1px solid var(--danger); border-radius:var(--radius-sm);
     color:var(--danger); font-size:.7rem; font-weight:700; letter-spacing:.04em;
@@ -215,6 +216,7 @@
   .runtime-panel select:hover:enabled { border-color:var(--muted); }
   .runtime-panel select:disabled { color:var(--muted); cursor:default; }
   .select-wrap:has(select:disabled)::after { display:none; }
+  @container (max-width:40rem) { .effort span { display:none; } }
   @container (max-width:32rem) { .effort, .secondary { display:none; } }
   @media (max-width:760px) {
     .runtime-chip { gap:5px; padding-inline:5px; }

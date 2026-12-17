@@ -48,7 +48,7 @@ export function toolOutcome(name: string, text: string, failed: boolean) {
   const error = failed && output.find(line => /\b(?:\w*error|fatal):\s/i.test(line));
   if (error) return excerpt(error);
 
-  const substantive = (line: string) => /[^\s[\]{},]/.test(line);
+  const substantive = (line: string) => /[^\s[\]{}(),;]/.test(line);
   const showTail = failed || name === 'bash' || name === 'powershell' || name === 'git_clone';
   const line = showTail ? output.findLast(substantive) : output.find(substantive);
   return excerpt(line ?? output.find(line => line.trim()) ?? diagnostic ?? '');

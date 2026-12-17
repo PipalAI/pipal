@@ -112,11 +112,12 @@ test('Shade saves, searches and inserts notes, including interactive Markdown ta
   await expect(message).toBeFocused();
 });
 
-test('saving a selection links the note to its source message', async ({ page, harness }) => {
+test('saving a selection preserves tables, code and the link to the source message', async ({ page, harness }) => {
   await openWorkspace(page, harness);
-  await send(page, 'Remember this');
-  const reply = page.locator('.transcript .markdown p');
-  await expect(reply).toHaveText('Local echo: Remember this');
+  const text = 'Remember this\n\n| Step | Command |\n| --- | --- |\n| Test | `pnpm test` |\n\n```bash\npnpm build  # Build the UI\n```';
+  await send(page, text);
+  const reply = page.locator('.transcript .markdown');
+  await expect(reply.locator('.code-comment')).toHaveText('# Build the UI');
   const source = await reply.evaluate(node => {
     const selection = document.getSelection()!;
     selection.selectAllChildren(node);
@@ -124,7 +125,7 @@ test('saving a selection links the note to its source message', async ({ page, h
   });
   await page.getByRole('button', { name: 'Save note', exact: true }).click();
   const notes = page.getByRole('dialog', { name: 'Notes', exact: true });
-  await expect(notes.getByRole('textbox', { name: 'Note', exact: true })).toHaveValue('Local echo: Remember this');
+  await expect(notes.getByRole('textbox', { name: 'Note', exact: true })).toHaveValue('Local echo: ' + text);
   await expect(notes.getByRole('link')).toHaveAttribute('href', source);
 });
 

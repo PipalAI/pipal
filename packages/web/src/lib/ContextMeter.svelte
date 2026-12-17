@@ -59,6 +59,9 @@
   .close { display:grid; place-items:center; padding:.3rem; }
   .stats { margin-top:.85rem; padding:.45rem .7rem; font-size:.78rem; font-weight:600; }
   .last-failure { margin-top:.85rem; font-size:.8rem; }
+  @container (max-width:22rem) {
+    .trigger { min-width:44px; padding-inline:0; justify-content:center; }
+  }
   @media (max-width:760px) {
     .context-panel { inset:auto .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:0; }
     .stats,.close { min-height:40px; }

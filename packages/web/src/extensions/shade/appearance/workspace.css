@@ -28,8 +28,8 @@
     color-mix(in srgb,var(--pipal-foreground) 78%,var(--pipal-background))
   );
   --shade-hover:color-mix(in srgb,var(--pipal-foreground) 8%,var(--pipal-background));
-  --shade-selected:color-mix(in srgb,var(--pipal-foreground) 18%,var(--pipal-background));
-  --shade-border:color-mix(in srgb,var(--pipal-foreground) 25%,var(--pipal-background));
+  --shade-selected:color-mix(in srgb,var(--pipal-accent) 13%,var(--sidebar));
+  --shade-border:var(--control-line);
 }
 :root[data-shade-size="compact"] {
   --shade-text:.8125rem;
@@ -56,7 +56,12 @@ html:root[data-shade-accent] {
     color-mix(in srgb,var(--palette-fg) 84%,var(--palette-bg))
   );
   --tint:var(--shade-hover);
+  --sidebar-accent:var(--shade-accent-ink);
   --sidebar-selection:var(--shade-selected);
+  --syntax-green:light-dark(
+    oklch(from var(--palette-green) min(l, .43) c h),
+    oklch(from color-mix(in srgb,var(--palette-green),var(--palette-cyan)) max(l, .78) c h)
+  );
 }
 
 :root[data-shade-accent] {
@@ -74,7 +79,7 @@ html:root[data-shade-accent="blue"] { --palette-accent:var(--palette-blue); --pa
 html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta); --palette-on:var(--shade-on-magenta); }
 
 /* Only explicit Compact or Comfortable choices change Pipal's chat layout. */
-:root[data-shade-size] [data-pipal-region="composer"] { box-shadow:none; background:var(--surface); }
+:root[data-shade-size] [data-pipal-region="composer"] { box-shadow:none; }
 :root[data-shade-size] [data-pipal-region="composer"]:has(textarea:focus) {
   outline:1px solid var(--pipal-accent); outline-offset:-1px;
 }
@@ -106,16 +111,16 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   :is(h4,h5,h6) { font-size:1em; }
   > :first-child { margin-top:0; }
   > :last-child { margin-bottom:0; }
-  :not(pre) > code { font-size:.92em; padding:.08em .35em; border:1px solid var(--line); background:var(--surface); }
   blockquote { margin-inline:0; padding-inline-start:.9em; color:var(--muted); }
   table { font-size:var(--shade-code); }
   .code-bar { min-height:var(--shade-control); font-size:var(--shade-meta); }
 }
-:root[data-shade-size] [data-pipal-region="transcript"] pre { font-size:var(--shade-code); line-height:1.65; padding:1rem 1.1rem; }
+:root[data-shade-size] [data-pipal-region="transcript"] pre { font-size:var(--shade-code); line-height:1.65; padding:.875rem 1rem; }
 :root[data-shade-size] [data-pipal-region="transcript"] pre code { font-size:inherit; }
 :root[data-shade-size] .thread :is(.tool-activity,.tool-group,.search-activity,.delegation) { font-size:var(--shade-ui); line-height:1.5; }
-:root[data-shade-size] .thread .activity-heading { min-height:var(--shade-control); font-size:var(--shade-ui); }
+:root[data-shade-size] .thread .activity-heading { min-height:max(36px,var(--shade-control)); font-size:var(--shade-ui); }
 :root[data-shade-size] .thread .activity-heading:not(.call-heading) { padding:.4rem .7rem; }
+:root[data-shade-size] .thread .activity-heading.compact { font-size:var(--shade-meta); }
 :root[data-shade-size] .activity-heading > :is(.statuses,.group-status) { font-size:var(--shade-meta); }
 
 /* Compact, aligned chrome. Keep duplicate-title dates and search snippets visible. */
@@ -126,24 +131,20 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] #workspace-navigation > nav a[aria-current="page"] { font-weight:600; }
 :root[data-shade-size] :is(.nav-time,.nav-snippet,.sidebar-foot button) { font-size:var(--shade-meta); color:var(--shade-subtle); }
 :root[data-shade-size] [aria-current="page"] :is(.nav-time,.nav-snippet) { color:var(--pipal-foreground); }
-:root[data-shade-size] .list-heading { font-size:var(--shade-meta); color:var(--muted); font-weight:600; letter-spacing:.06em; }
-:root[data-shade-size] .sidebar-new { background:var(--surface); border:1px solid var(--line); }
-:root[data-shade-size] [data-pipal-region="header"] button { min-height:var(--shade-control); min-width:var(--shade-control); padding:.35rem; }
+:root[data-shade-size] .list-heading { font-size:.6875rem; color:var(--shade-subtle); }
+:root[data-shade-size] [data-pipal-region="header"] > button:not(.workspace-chip) { min-height:var(--shade-control); min-width:var(--shade-control); padding:.35rem; }
 :root[data-shade-size] [data-pipal-region="composer"] { --composer-control:var(--shade-control); border-color:var(--control-border); }
 :root[data-shade-size] .composer-body { padding:.6rem .75rem; }
 :root[data-shade-size] .new-conversation .composer-body { padding:.9rem 1rem .7rem; }
 :root[data-shade-size] [data-pipal-region="composer"] textarea { font-size:var(--shade-text); line-height:1.6; }
-:root[data-shade-size] [data-pipal-region="composer"] .controls { gap:4px; }
 :root[data-shade-size] :is(.runtime-chip,.workspace-chip) {
-  border:1px solid var(--control-border);
   font-size:var(--shade-meta);
-  &:hover:not(:disabled) { border-color:var(--shade-border); }
   &:has(+ .runtime-panel:popover-open, + .workspace-dialog[open]) { border-color:var(--pipal-accent); }
 }
 :root[data-shade-size] [data-pipal-region="composer"] :is(.attach-files,.send) > svg { width:15px; height:15px; }
-:root[data-shade-size] [data-pipal-region="composer"] :is(.runtime-panel,.workspace-dialog) { font-size:var(--shade-ui); }
-:root[data-shade-size] [data-pipal-region="composer"] .workspace-dialog :is(p,small) { font-size:var(--shade-meta); }
-:root[data-shade-size] [data-pipal-region="composer"] .workspace-dialog footer button { font-size:var(--shade-ui); }
+:root[data-shade-size] :is(.runtime-panel,.workspace-chip + .workspace-dialog) { font-size:var(--shade-ui); }
+:root[data-shade-size] .workspace-chip + .workspace-dialog :is(p,small) { font-size:var(--shade-meta); }
+:root[data-shade-size] .workspace-chip + .workspace-dialog footer button { font-size:var(--shade-ui); }
 :root[data-shade-size] .runtime-panel :is(select,input) { font-size:var(--shade-ui); min-height:var(--shade-control); }
 
 @media (hover:hover) and (pointer:fine) {
@@ -160,8 +161,8 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   :root[data-shade-font] { --shade-control:44px; }
   :root[data-shade-size] :is(.sidebar-new,.sidebar-routines,.chat-search input,.sidebar-foot button,#workspace-navigation > nav a) { min-height:44px; }
   :root[data-shade-size] [data-pipal-region="transcript"] :is(.actions button,.code-bar button) { min-height:44px; min-width:44px; }
-  :root[data-shade-size] [data-pipal-region="composer"] .workspace-dialog :is(button,.project-field input,.project-field select) { min-height:44px; }
-  :root[data-shade-size] [data-pipal-region="composer"] :is(.workspace-dialog .close,.runtime-panel .panel-heading button) { min-width:44px; min-height:44px; }
+  :root[data-shade-size] .workspace-chip + .workspace-dialog :is(button,.project-field input,.project-field select) { min-height:44px; }
+  :root[data-shade-size] :is(.workspace-chip + .workspace-dialog .close,.runtime-panel .panel-heading button) { min-width:44px; min-height:44px; }
 }
 .work.new-conversation:has(.shade-home) [data-pipal-region="transcript"] { scrollbar-gutter:stable both-edges; }
 /* Share the free space above and below the welcome and composer. */

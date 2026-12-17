@@ -54,9 +54,16 @@
   }
 </script>
 
-<button type="button" class="workspace-chip" aria-haspopup="dialog" aria-label={'Workspace, ' + current}
+<button type="button" class="workspace-chip" class:existing aria-haspopup="dialog" aria-label={'Workspace, ' + current}
   title={current} {disabled} onclick={open}>
-  <span>{workspaceName(location)}{#if project}<span class="project">{' · ' + project}</span>{/if}</span>
+  {#if existing}<Icon name="folder"/>{/if}
+  <span>
+    {#if existing && project && (location === 'local' || location === 'ssh')}
+      {#if location === 'ssh'}<span class="short-location">{'SSH · '}</span>{/if}<span class="full-location">{workspaceName(location) + ' · '}</span>{project}
+    {:else}
+      {workspaceName(location)}{#if project}<span class="project">{' · ' + project}</span>{/if}
+    {/if}
+  </span>
   <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
     <path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
@@ -112,13 +119,29 @@
 <style>
   .workspace-chip {
     display:inline-flex; align-items:center; min-width:0; gap:5px; height:var(--composer-control);
-    padding:0 .4rem; border:0; background:transparent; color:var(--muted); font:500 .8rem/1.2 var(--pipal-font);
+    padding:0 .45rem; border:1px solid var(--control-line); background:var(--surface); color:var(--muted); font:500 .8rem/1.2 var(--pipal-font);
   }
+  .workspace-chip.existing { max-width:36%; height:var(--header-control); font-size:.75rem; }
+  .short-location { display:none; }
   .workspace-chip > span { max-width:32ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .workspace-chip:hover:enabled { border-color:var(--control-border); }
   .workspace-chip:has(+ dialog[open]) { background:var(--tint); color:var(--pipal-accent); }
-  .workspace-chip:has(+ dialog[open]) svg { transform:rotate(180deg); }
-  svg { flex:none; }
-  @container (32rem < width <= 38rem) { .project { display:none; } }
+  .workspace-chip:has(+ dialog[open]) > svg { transform:rotate(180deg); }
+  .workspace-chip :global(svg) { flex:none; }
+  @container (32rem < width <= 38rem) { .workspace-chip:not(.existing) .project { display:none; } }
+  @container (max-width:45rem) {
+    .full-location { display:none; }
+    .short-location { display:inline; }
+  }
+  @media (max-width:760px) {
+    .workspace-chip.existing {
+      padding-inline:.25rem; gap:4px; border-color:transparent; background:transparent; color:var(--sidebar-accent);
+    }
+    .workspace-chip.existing::after { content:''; height:1.125rem; border-inline-end:1px solid var(--control-line); margin-inline-start:.35rem; }
+  }
+  @media (max-width:480px) {
+    .workspace-chip.existing > :global(svg:first-child) { display:none; }
+  }
   dialog { padding:1.1rem 1.1rem max(1.1rem, var(--dialog-bottom, 0px)); overflow-wrap:anywhere; font-size:.84rem; }
   header,footer { display:flex; gap:.5rem; align-items:center; }
   header { justify-content:space-between; }

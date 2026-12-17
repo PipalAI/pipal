@@ -147,7 +147,8 @@
   strong { flex:none; }
   .suggestions span { color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .attach-files, .remove-file { display:inline-grid; place-items:center; flex:none; padding:0; color:var(--muted); background:transparent; border:0; }
-  .attach-files { width:var(--composer-control); height:var(--composer-control); }
+  .attach-files { width:var(--composer-control); height:var(--composer-control); background:var(--surface); border:1px solid var(--control-line); }
+  .attach-files:hover:enabled { border-color:var(--control-border); }
   .attachments { display:flex; flex-wrap:wrap; gap:.35rem; max-height:20dvh; overflow-y:auto; list-style:none; margin:0; padding:.35rem; }
   .attachments li { display:flex; align-items:center; gap:.35rem; min-width:0; max-width:100%; padding-inline:.5rem .1rem; background:var(--sidebar);
     border:1px solid var(--line); border-radius:var(--radius-sm); font-size:.76rem; }

@@ -1,6 +1,7 @@
 <script module lang="ts">
   import DOMPurify from 'dompurify';
   import { Marked, type Token, type Tokens } from 'marked';
+  import { paths } from './Icon.svelte';
   const parser = new Marked({ renderer: {
     checkbox: ({ checked }) => checked ? '☑ ' : '☐ ',
     image(token) {
@@ -47,14 +48,55 @@
     code.replaceChildren(fragment);
   }
 
+  // Highlight comments in command examples and configuration without parsing
+  // the code as HTML. Keep quoted hashes, escapes and URL fragments literal.
+  function highlightComments(code: Element) {
+    const source = code.textContent ?? '';
+    if (!source.includes('#') || code.childElementCount) return;
+    const fragment = document.createDocumentFragment();
+    let start = 0;
+    let quote = '';
+    for (let i = 0; i < source.length; i++) {
+      const char = source[i];
+      if (char === '\\' && quote !== "'") { i++; continue; }
+      if (quote) {
+        if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '"' || char === "'" || char === '`') { quote = char; continue; }
+      if (char !== '#' || (i && !/\s/.test(source[i - 1]))) continue;
+      const newline = source.indexOf('\n', i);
+      const end = newline === -1 ? source.length : newline;
+      const comment = document.createElement('span');
+      comment.className = 'code-comment';
+      comment.textContent = source.slice(i, end);
+      fragment.append(source.slice(start, i), comment);
+      start = end;
+      i = end;
+    }
+    if (start) code.replaceChildren(fragment, source.slice(start));
+  }
+
+  function codeButton(icon: 'wrap' | 'copy', label: string) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', paths[icon]);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(path);
+    button.append(svg);
+    return button;
+  }
+
   function createToolbar() {
     const bar = document.createElement('div');
     bar.className = 'code-bar';
     const language = document.createElement('span');
-    const wrap = document.createElement('button');
-    wrap.type = 'button';
-    wrap.textContent = 'Wrap';
-    wrap.setAttribute('aria-label', 'Wrap long lines');
+    const wrap = codeButton('wrap', 'Wrap long lines');
     let wrapped = false;
     try { wrapped = localStorage.getItem(wrapPreference) === 'true'; } catch { /* Storage is optional. */ }
     wrap.setAttribute('aria-pressed', String(wrapped));
@@ -64,16 +106,21 @@
       try { localStorage.setItem(wrapPreference, String(wrapped)); } catch { /* Keep the per-block choice. */ }
     };
 
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.textContent = 'Copy code';
+    const copy = codeButton('copy', 'Copy code');
+    const label = document.createElement('span');
+    label.setAttribute('aria-live', 'polite');
+    label.textContent = 'Copy';
+    copy.append(label);
+    let reset: number;
     copy.onclick = async () => {
       try {
         await navigator.clipboard.writeText(bar.nextElementSibling?.textContent ?? '');
-        copy.textContent = 'Copied';
+        label.textContent = 'Copied';
       } catch {
-        copy.textContent = 'Copy unavailable';
+        label.textContent = 'Copy unavailable';
       }
+      clearTimeout(reset);
+      reset = window.setTimeout(() => label.textContent = 'Copy', 2200);
     };
     bar.append(language, wrap, copy);
     return bar;
@@ -89,13 +136,21 @@
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener noreferrer');
     }
+    for (const table of content.querySelectorAll('table')) {
+      const scroll = document.createElement('div');
+      scroll.className = 'table-scroll';
+      table.before(scroll);
+      scroll.append(table);
+    }
     // Read Marked's fence language, then discard every content-supplied class before mounting.
     const languages = new Map<Element, string>();
     for (const code of content.querySelectorAll('code[class]')) {
       const name = /^language-([\w.+#-]{1,40})$/.exec(code.className)?.[1]?.toLowerCase();
       if (name && code.parentElement?.tagName === 'PRE') {
-        languages.set(code.parentElement, languageNames.get(name) ?? name);
-        if (name === 'diff') highlightDiff(code);
+        const language = languageNames.get(name) ?? name;
+        languages.set(code.parentElement, language);
+        if (language === 'diff') highlightDiff(code);
+        else if (['bash', 'shell', 'zsh', 'yaml', 'toml'].includes(language)) highlightComments(code);
       }
       code.removeAttribute('class');
     }
@@ -217,17 +272,23 @@
     padding: .2rem .45rem .2rem .75rem;
     border: 1px solid var(--line);
     border-radius: var(--radius) var(--radius) 0 0;
-    background: var(--sidebar);
+    background: color-mix(in srgb, var(--pipal-foreground) 5%, var(--sidebar));
     color: var(--muted);
     font: .72rem var(--pipal-font-mono);
   }
   .markdown :global(.code-bar:first-child) { margin-top: 0; }
-  .markdown :global(.code-bar span) { margin-inline-end: auto; font-weight: 600; }
+  .markdown :global(.code-bar > span) { margin-inline-end:auto; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .markdown :global(.code-bar button) {
-    min-height: 24px;
+    display:inline-flex; align-items:center; justify-content:center; gap:.35rem;
+    min-height: 26px;
     padding: .2rem .4rem;
     border: 0;
     background: transparent;
+  }
+  .markdown :global(.code-bar button:hover) { color:var(--pipal-foreground); background:var(--tint); }
+  .markdown :global(.code-bar svg) {
+    width:14px; height:14px; flex:none; fill:none; stroke:currentColor;
+    stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;
   }
   @media (pointer:coarse), (max-width:760px) {
     .markdown :global(.code-bar button) { min-width:44px; min-height:44px; }
@@ -235,6 +296,12 @@
   .markdown :global(.code-bar button[aria-pressed="true"]) { background: var(--tint); color: var(--pipal-accent); }
   .markdown :global(.code-bar + pre) { margin-top: 0; border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
   .markdown :global(.code-bar:has([aria-pressed="true"]) + pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .markdown :global(.code-comment) {
+    color:light-dark(
+      color-mix(in srgb, var(--pipal-foreground) 90%, var(--sidebar)),
+      color-mix(in srgb, var(--pipal-foreground) 74%, var(--sidebar))
+    );
+  }
   .markdown :global(.diff-added) { color: light-dark(#186535, #9de5b0); }
   .markdown :global(.diff-removed) { color: light-dark(#a32a37, #f3a4ab); }
   .markdown :global(.diff-hunk) { color: light-dark(#145e8c, #9ac8f8); }

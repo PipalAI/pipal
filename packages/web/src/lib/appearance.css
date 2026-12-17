@@ -29,6 +29,7 @@
   --sidebar-selection:var(--tint);
   --danger:color-mix(in srgb, var(--palette-red) 80%, var(--palette-fg));
   --control-border:color-mix(in srgb, var(--pipal-foreground) 40%, var(--pipal-background));
+  --control-line:color-mix(in srgb, var(--pipal-foreground) 25%, var(--pipal-background));
   --inactive:color-mix(in srgb, var(--sidebar) 80%, var(--line));
   --syntax-blue:color-mix(in srgb, var(--palette-blue) 80%, var(--palette-fg));
   --syntax-green:color-mix(in srgb, var(--palette-green) 60%, var(--palette-fg));

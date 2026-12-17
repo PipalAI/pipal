@@ -45,6 +45,6 @@
   strong { flex:none; font-weight:550; color:var(--pipal-foreground); }
   .names { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .failed { color:var(--danger); }
-  .success { display:inline-flex; color:var(--pipal-accent); }
+  .success { display:inline-flex; color:var(--syntax-green); }
   .tool-group > :global(.tool-activity) { margin:0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }
 </style>

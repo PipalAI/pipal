@@ -29,7 +29,7 @@
       <div class="speaker">System</div>
       <div class="plain">{msg.text}</div>
     {:else}
-      <div class="speaker"><Mark size={20} />{assistantName}</div>
+      <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
       {#if msg.text}<Markdown text={msg.text} />{/if}
       {@const sources = msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url))}
