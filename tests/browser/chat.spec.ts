@@ -1911,13 +1911,20 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     clipboardData.setData('text/plain', text);
     field.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
   }, value);
+  const pasteButton = dialog.getByRole('button', {name:'Paste and connect'});
+  await page.evaluate(() => { navigator.clipboard.readText = async () => { throw new Error('Denied'); }; });
+  await pasteButton.click();
+  await expect(dialog.getByRole('alert')).toContainText('Paste the return link manually');
   await paste('unrelated clipboard text');
   await expect(dialog.getByRole('alert')).toContainText('Copy the entire address');
   await paste(callback.replace('test-only', 'previous-attempt'));
   await expect(dialog.getByRole('alert')).toContainText('another sign-in');
   expect(callbackPosts).toBe(0);
-  await paste(callback.replace('http://', ''));
-  if (!isMobile) {
+  if (isMobile) {
+    await page.evaluate(link => { navigator.clipboard.readText = async () => link; }, callback);
+    await pasteButton.click();
+  } else {
+    await paste(callback.replace('http://', ''));
     await expect(dialog.getByRole('alert')).toHaveText('Please try again.');
     await dialog.getByRole('button',{name:'Finish connecting'}).click();
   }

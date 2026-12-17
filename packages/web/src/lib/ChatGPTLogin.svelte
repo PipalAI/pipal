@@ -51,6 +51,11 @@
     finish(text);
   }
 
+  async function pasteAndConnect() {
+    try { finish(await navigator.clipboard.readText()); }
+    catch { callbackError = 'Couldn’t read the clipboard. Paste the return link manually.'; }
+  }
+
   async function update(action: 'refresh' | 'start' | 'callback' | 'disconnect' | 'cancel' = 'refresh') {
     const version = ++generation;
     clearTimeout(timer);
@@ -127,7 +132,11 @@
               placeholder="Paste the address here" aria-describedby="oauth-help" aria-invalid={!!callbackError}
               autocomplete="off" spellcheck="false" disabled={busy} required />
             {#if callbackError}<p class="error" role="alert">{callbackError}</p>{/if}
-            {#if callback.trim()}<button disabled={busy}>{busy ? 'Connecting…' : 'Finish connecting'}</button>{/if}
+            {#if callback.trim()}
+              <button disabled={busy}>{busy ? 'Connecting…' : 'Finish connecting'}</button>
+            {:else if typeof navigator.clipboard?.readText === 'function'}
+              <button type="button" disabled={busy} onclick={pasteAndConnect}>Paste and connect</button>
+            {/if}
           </form>
         </li>
       </ol>
