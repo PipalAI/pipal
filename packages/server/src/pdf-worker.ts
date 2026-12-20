@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { createCanvas, type Canvas } from '@napi-rs/canvas';
 import { getDocument, PasswordException, VerbosityLevel, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { TextContent } from 'pdfjs-dist/types/src/display/api.js';
+import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api.js';
 import type { PdfPart, PdfResult } from './pdf.ts';
 
 // Native canvas and decoded buffers live outside V8's heap. Sample RSS on a separate thread
@@ -26,14 +26,34 @@ const resources = dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.
 
 class PdfInputError extends Error {}
 
+function separator(previous: TextItem | undefined, item: TextItem) {
+  if (!previous) return '';
+  if (previous.hasEOL) return '\n';
+  if (!previous.str || !item.str || previous.str.endsWith(' ') || item.str.startsWith(' ')) return '';
+
+  // PDF.js may omit gaps across form objects and cells painted out of order.
+  // Join only adjacent runs on the same baseline, allowing kerning and superscripts.
+  if (previous.dir !== 'ltr' || item.dir !== 'ltr') return ' ';
+  const [a, b, , , x, y] = previous.transform;
+  const dx = item.transform[4] - x, dy = item.transform[5] - y;
+  const scale = Math.hypot(a, b);
+  const height = Math.max(previous.height, item.height);
+  if (!scale || !height) return ' ';
+  if (Math.abs(a * dy - b * dx) / scale > height * 0.75) return '\n';
+  const gap = (a * dx + b * dy) / scale - previous.width;
+  return Math.abs(gap) > height * 0.15 ? ' ' : '';
+}
+
 async function pageText(page: PDFPageProxy, remaining: number) {
   const chunks: ReadableStream<TextContent> = page.streamTextContent();
-  let text = '', separator = '';
-  for await (const chunk of chunks) {
+  let text = '';
+  let previous: TextItem | undefined;
+  // On a limit error, let document teardown stop PDF.js. Cancelling here races queued text chunks.
+  for await (const chunk of chunks.values({ preventCancel: true })) {
     for (const item of chunk.items) {
       if (!('str' in item)) continue;
-      text += separator + item.str;
-      separator = item.hasEOL ? '\n' : ' ';
+      text += separator(previous, item) + item.str;
+      previous = item;
       if (text.length > remaining) {
         throw new PdfInputError('PDFs can contain up to 32,768 characters of selectable text. Try fewer pages.');
       }
@@ -119,7 +139,8 @@ async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
     }
     return parts;
   } finally {
-    await loading.destroy();
+    // The parent terminates this single-document worker after IPC. A stopped text stream can block teardown.
+    void loading.destroy().catch(() => {});
   }
 }
 
