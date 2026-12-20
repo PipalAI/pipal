@@ -258,6 +258,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   failureReason?: ModelFailureReason;
   before?: number;
 }
+type SessionUsage = { input: number; cached: number; cacheWrite: number; output: number; cost: number };
 export interface SessionInfo {
   id: string;
   storage: string;
@@ -266,7 +267,8 @@ export interface SessionInfo {
   tokens: { input: number; cached: number; uncached: number; output: number; total: number };
   cost: number;
   specialists?: { count: number; tokens: number; cost: number };
-  models: { model: string; input: number; cached: number; cacheWrite: number; output: number; cost: number }[];
+  models: (SessionUsage & { model: string })[];
+  tools?: (SessionUsage & { tool: string })[];
   cacheRebilled: { tokens: number; misses: number; cost: number | null };
 }
 export interface ConversationInput {

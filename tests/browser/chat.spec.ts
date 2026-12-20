@@ -2163,10 +2163,20 @@ test('/session opens session info without adding a conversation or message', asy
   await expect(dialog.getByText(/exclude automatic chat titles/)).toBeVisible();
   await expect(dialog.getByRole('heading', {name:'Cumulative tokens'})).toBeVisible();
   await expect(dialog.getByRole('heading', {name:'Cache activity'})).toBeVisible();
-  await expect(dialog.getByRole('table', {name:'Usage by model'})).toContainText('faux-1');
+  const usage = dialog.getByRole('table', {name:'Usage in this chat'});
+  await expect(usage).toContainText('faux-1');
+  await page.route('**/session-info', async route => {
+    const response = await route.fetch();
+    const info = await response.json();
+    info.tools = [{ tool:'lookup', input:0, cached:0, cacheWrite:0, output:0, cost:0.054 }];
+    info.cost += 0.054;
+    await route.fulfill({ json: info });
+  }, { times: 1 });
   const refreshed = page.waitForResponse(response => response.url().endsWith('/session-info') && response.ok());
   await dialog.getByRole('button', {name:'Refresh statistics'}).click();
   await refreshed;
+  await expect(usage.getByRole('row', {name:/Tool · lookup/})).toContainText('$0.054');
+  await expect(dialog.locator('.metrics')).toContainText('$0.054');
   await dialog.getByRole('button', {name:'Close session info'}).click();
 
   if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();

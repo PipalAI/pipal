@@ -1089,6 +1089,7 @@ it('reports session info for a saved conversation including cached tokens and to
   expect(info.timing.modelMs).toBe(48);
   expect(info.timing.toolMs).toBeGreaterThanOrEqual(0);
   expect(info.cost).toBe(0.4);
+  expect(info.tools).toEqual([{ tool: 'meter', input: 3, cached: 10, cacheWrite: 7, output: 1, cost: 0.4 }]);
   expect(info.models).toHaveLength(1);
   const model = info.models[0];
   expect(model).toMatchObject({ model: 'faux/faux-1', cost: 0 });

@@ -56,9 +56,9 @@
       <div><dt>Recorded time</dt><dd>{duration(info.timing.modelMs === null || info.timing.toolMs === null ? null : info.timing.modelMs + info.timing.toolMs)}</dd></div>
       <div><dt>Model time</dt><dd>{duration(info.timing.modelMs)}</dd></div>
       <div><dt>Tool time</dt><dd>{duration(info.timing.toolMs)}</dd></div>
-      <div><dt>Est. cost at API prices</dt><dd>{dollars.format(info.cost + (info.specialists?.cost ?? 0))}</dd></div>
+      <div><dt>Estimated total cost</dt><dd>{dollars.format(info.cost + (info.specialists?.cost ?? 0))}</dd></div>
     </dl>
-    <p>Token counts and estimated costs exclude automatic chat titles.</p>
+    <p>Costs use reported charges or API prices. Totals exclude automatic chat titles.</p>
     <div class="groups">
       {#if usage}
         <section>
@@ -101,23 +101,23 @@
         </dl>
       </section>
       <section>
-        <h3>Cache activity</h3>
+        <h3>Cache activity estimates</h3>
         <dl class="rows">
           <dt>Re-billed tokens</dt><dd>{count.format(info.cacheRebilled.tokens)}</dd>
           <dt>Cache misses</dt><dd>{count.format(info.cacheRebilled.misses)}</dd>
-          <dt>Est. re-billed cost at API prices</dt><dd>{info.cacheRebilled.cost === null ? 'Unavailable' : dollars.format(info.cacheRebilled.cost)}</dd>
+          <dt>Re-billed cost in total</dt><dd>{info.cacheRebilled.cost === null ? 'Unavailable' : dollars.format(info.cacheRebilled.cost)}</dd>
         </dl>
       </section>
     </div>
-    {#if info.models.length}
+    {#if info.models.length || info.tools?.length}
       <section>
-        <h3>Usage by model</h3>
+        <h3 id="session-usage">Usage in this chat</h3>
         <div class="table-wrap">
-          <table aria-label="Usage by model">
-            <thead><tr><th>Model</th><th>Fresh input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Est. cost at API prices</th></tr></thead>
+          <table aria-labelledby="session-usage">
+            <thead><tr><th>{info.tools?.length ? 'Model or tool' : 'Model'}</th><th>Fresh input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Est. cost</th></tr></thead>
             <tbody>
-              {#each info.models as item (item.model)}
-                <tr><th scope="row">{item.model}</th><td>{count.format(item.input)}</td><td>{count.format(item.cached)}</td>
+              {#each [...info.models, ...(info.tools ?? [])] as item}
+                <tr><th scope="row">{'model' in item ? item.model : 'Tool · ' + item.tool}</th><td>{count.format(item.input)}</td><td>{count.format(item.cached)}</td>
                   <td>{count.format(item.cacheWrite)}</td><td>{count.format(item.output)}</td><td>{dollars.format(item.cost)}</td></tr>
               {/each}
             </tbody>

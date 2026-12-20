@@ -29,7 +29,7 @@ function countActivity(counts: SessionInfo['messages'], timing: SessionInfo['tim
 
 function usageTotals(usage: UsageState) {
   const totals = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, cost: 0 };
-  for (const item of [...Object.values(usage.models), ...Object.values(usage.tools)]) {
+  for (const group of [usage.models, usage.tools]) for (const item of Object.values(group)) {
     totals.input += item.input;
     totals.cacheRead += item.cacheRead;
     totals.cacheWrite += item.cacheWrite;
@@ -40,15 +40,18 @@ function usageTotals(usage: UsageState) {
   return totals;
 }
 
+function usageRow(item: UsageState['models'][string]) {
+  return { input: item.input, cached: item.cacheRead, cacheWrite: item.cacheWrite, output: item.output, cost: item.cost.total };
+}
+
 function readLedger(conversation: Conversation) {
   // Capture usage and its ledger boundary together. Entries are immutable, so the
   // paged scan can release the commit line while a running conversation advances.
   return conversation.commit(async tx => {
     const maxEntryId = await tx.latestEntryId(conversation.id);
     const ledger = await tx.doc(UsageDoc, conversation.id);
-    const models = Object.entries(ledger.models).map(([model, item]) => ({
-      model, input: item.input, cached: item.cacheRead, cacheWrite: item.cacheWrite, output: item.output, cost: item.cost.total
-    }));
+    const models = Object.entries(ledger.models).map(([model, item]) => ({ model, ...usageRow(item) }));
+    const tools = Object.entries(ledger.tools).map(([tool, item]) => ({ tool, ...usageRow(item) }));
     const specialists = { count: 0, tokens: 0, cost: 0 };
     let cursor: Cursor | undefined;
     do {
@@ -61,7 +64,7 @@ function readLedger(conversation: Conversation) {
       }
       cursor = page.next;
     } while (cursor);
-    return { maxEntryId, usage: usageTotals(ledger), models, specialists };
+    return { maxEntryId, usage: usageTotals(ledger), models, tools, specialists };
   }, context);
 }
 
@@ -75,7 +78,7 @@ export function createSessionInfoReader(storage: string, recordedModel: Recorded
   return async (conversation: Conversation, signal?: AbortSignal): Promise<SessionInfo> => {
     signal?.throwIfAborted();
     const request = ++latest;
-    const { maxEntryId, usage, models, specialists } = await readLedger(conversation);
+    const { maxEntryId, usage, models, tools, specialists } = await readLedger(conversation);
     signal?.throwIfAborted();
     const prior = last?.id === conversation.id && last.through <= (maxEntryId ?? 0) ? last : undefined;
     const counts = prior ? { ...prior.counts } : { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0 };
@@ -101,6 +104,6 @@ export function createSessionInfoReader(storage: string, recordedModel: Recorded
       input: uncached + usage.cacheRead, cached: usage.cacheRead, uncached, output: usage.output, total: usage.total
     };
     return { id: String(conversation.id), storage, messages: { ...counts }, timing: { ...timing }, tokens, cost: usage.cost, models,
-      ...(specialists.count && { specialists }), cacheRebilled: { ...estimate.totals } };
+      ...(tools.length && { tools }), ...(specialists.count && { specialists }), cacheRebilled: { ...estimate.totals } };
   };
 }
