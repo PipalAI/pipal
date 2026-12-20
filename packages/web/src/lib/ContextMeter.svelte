@@ -50,9 +50,9 @@
   .hint { position:absolute; z-index:1; bottom:calc(100% + .4rem); right:0; padding:.4rem .65rem; width:max-content; max-width:min(17rem,60vw); color:var(--pipal-foreground); border:1px solid var(--control-border); background:var(--surface); font-size:.72rem; pointer-events:none; opacity:0; }
   .meter:not(:has(:popover-open)) .trigger:focus-visible + .hint { opacity:1; }
   @media (hover:hover) { .meter:not(:has(:popover-open)) .trigger:hover + .hint { opacity:1; } }
-  .context-panel { width:min(19.5rem,calc(100vw - 2rem)); padding:1rem; border:2px solid var(--control-border); border-radius:var(--radius); color:var(--pipal-foreground); background:var(--surface); }
+  .context-panel { width:min(19.5rem,calc(100vw - 2rem)); max-height:calc(100dvh - 1rem); padding:1rem; border:2px solid var(--control-border); border-radius:var(--radius); color:var(--pipal-foreground); background:var(--surface); }
   @supports (bottom:anchor(top)) {
-    .context-panel { position-anchor:--pipal-context; inset:auto anchor(right) calc(anchor(--pipal-composer top) + 8px) auto; margin:0; }
+    .context-panel { position-anchor:--pipal-context; inset:.5rem anchor(right) calc(anchor(--pipal-composer top) + 8px) auto; margin:0; align-self:safe end; }
   }
   .title-row { display:flex; align-items:center; justify-content:space-between; }
   h2 { font-size:.85rem; }
@@ -63,7 +63,7 @@
     .trigger { min-width:44px; padding-inline:0; justify-content:center; }
   }
   @media (max-width:760px) {
-    .context-panel { inset:auto .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:0; }
+    .context-panel { inset:.5rem .5rem max(.5rem, env(safe-area-inset-bottom)); width:auto; margin:auto 0 0; max-height:stretch; }
     .stats,.close { min-height:40px; }
   }
 </style>
