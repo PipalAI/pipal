@@ -36,10 +36,49 @@ export function toolPurpose(name: string, args?: string) {
   } catch { return ''; } // Older transcript clients can supply plain text arguments.
 }
 
+// A carriage return rewinds the cursor. Read updates from newest to oldest,
+// keeping only the suffix left uncovered by later writes.
+function progressLine(line: string) {
+  let shown = '';
+  let end = line.length;
+  while (end > 0) {
+    const start = line.lastIndexOf('\r', end - 1) + 1;
+    shown += line.slice(start + shown.length, end);
+    end = start - 1;
+  }
+  return shown;
+}
+
+export function toolText(body: string) {
+  if (!body.includes('\r')) return body;
+  if (!body.includes('\n')) return progressLine(body);
+  // Normalize Windows line endings, then visit only lines with progress updates.
+  const text = body.replace(/\r\n/g, '\n');
+  let shown = '';
+  let start = 0;
+  for (let cr = text.indexOf('\r'); cr >= 0; cr = text.indexOf('\r', start)) {
+    const line = text.lastIndexOf('\n', cr) + 1;
+    const newline = text.indexOf('\n', cr);
+    const end = newline < 0 ? text.length : newline;
+    shown += text.slice(start, line);
+    shown += progressLine(text.slice(line, end));
+    start = end;
+  }
+  return shown + text.slice(start);
+}
+
 /** Show actual output when an exit code is the only diagnostic. Pi appends other
  * diagnostics (e.g. timeouts and file errors) in a final harness block. */
 export function toolOutcome(name: string, text: string, failed: boolean) {
-  const lines = text.trimEnd().split('\n');
+  text = text.trimEnd();
+  const substantive = (line: string) => /[^\s[\]{}(),;]/.test(line);
+  const showTail = failed || name === 'bash' || name === 'powershell' || name === 'git_clone';
+  // A successful command or file read usually needs just one line of the log.
+  if (!failed && !text.endsWith('</harness>')) {
+    const line = showTail ? text.slice(text.lastIndexOf('\n') + 1) : text.split('\n', 1)[0];
+    if (substantive(line)) return excerpt(line);
+  }
+  const lines = text.split('\n');
   const block = lines.at(-1) === '</harness>' ? lines.lastIndexOf('<harness>') : -1;
   const output = block < 0 ? lines : lines.slice(0, block);
   const diagnostics = block < 0 ? [] : lines.slice(block + 1, -1);
@@ -48,8 +87,6 @@ export function toolOutcome(name: string, text: string, failed: boolean) {
   const error = failed && output.find(line => /\b(?:\w*error|fatal):\s/i.test(line));
   if (error) return excerpt(error);
 
-  const substantive = (line: string) => /[^\s[\]{}(),;]/.test(line);
-  const showTail = failed || name === 'bash' || name === 'powershell' || name === 'git_clone';
   const line = showTail ? output.findLast(substantive) : output.find(substantive);
   return excerpt(line ?? output.find(line => line.trim()) ?? diagnostic ?? '');
 }

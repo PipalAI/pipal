@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { createScrollFollower } from './scroll-follow';
-  import { toolOutcome, toolPurpose } from './tool-summary';
+  import { toolOutcome, toolPurpose, toolText } from './tool-summary';
 
   let { name, status, output, args }: { name: string; status: string; output: string; args?: string } = $props();
   let purpose = $derived(toolPurpose(name, args));
@@ -11,10 +11,8 @@
   let autoOpen = $derived((name === 'bash' || name === 'powershell') && fromEnd);
   let open = $derived(autoOpen);
   let compact = $derived(!open && (status === 'completed' || status === 'done' || status === 'result'));
-  // A carriage return rewinds to the start of the line, so each progress update replaces the one before it, as in a terminal.
   let body = $derived(status === 'call' ? args ?? output : output);
-  let text = $derived(body.includes('\r') ? body.split('\n').map(line =>
-    line.split('\r').reduce((shown, next) => next + shown.slice(next.length))).join('\n') : body);
+  let text = $derived(toolText(body));
   let preview = $derived(!open && status !== 'call' && text ? toolOutcome(name, text, status === 'failed') : '');
   let shown = $state(untrack(() => text));
   let box: HTMLPreElement;
