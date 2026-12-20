@@ -1,3 +1,7 @@
+<script module>
+  export { Draft } from './draft.svelte.js';
+</script>
+
 <script>
   import { tick } from 'svelte';
   import { highlight, editorBlocks, renderMarkdown, toggleTask, toggleTaskAt, wrapSelection, continueList, shiftLines, isListLine } from './markdown.js';

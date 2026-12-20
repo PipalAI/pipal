@@ -2,7 +2,6 @@
   import { flushSync, onMount, tick } from 'svelte';
   import Icon from '../../lib/Icon.svelte';
   import { request, read, remember } from './notes/api.js';
-  import { Draft } from './notes/draft.svelte.js';
 
   const minWidth = 280, maxWidth = 720, defaultWidth = 380;
   let { context } = $props();
@@ -121,7 +120,7 @@
             wanted ? request('/' + encodeURIComponent(wanted)) : record
           ]);
           Editor = module.default;
-          draft = new Draft(note);
+          draft = new module.Draft(note);
           preview = !!note && read('preview') === '1';
           remember('last', note?.id ?? '');
           return;
