@@ -7,8 +7,9 @@
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, workspace, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled }: {
-    id: string; title: string; archived: boolean; workspace?: { revision: number; name: string }; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
+  let { id, title, archived, documentVisible, workspace, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled }: {
+    id: string; title: string; archived: boolean; documentVisible: boolean;
+    workspace?: { revision: number; name: string }; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
     manageChat: (group: RoutineGroup) => void; viewMessage: (id: string) => void;
     /** Shows the chat where a routine's run waits for a workspace decision. */
     openChat: (group: RoutineGroup) => void;
@@ -39,7 +40,7 @@
     if (!handleUnauthorized(e)) error = e instanceof Error ? e : new Error('Could not reach Pipal.');
   }
   $effect(() => {
-    if (editor) return;
+    if (editor || !documentVisible) return;
     void fetches;
     const chat = { conversationId: id, title, archived };
     const url = id ? path : 'routines';
