@@ -5,31 +5,24 @@ import { mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/prom
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { withoutRequestTime } from '../../core/src/request-time.ts';
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
-import { createRuntime, type ConversationSnapshot, type PipalRuntime, type WorkspaceLocation } from '@pipal/core';
+import type { ConversationSnapshot, PipalRuntime, WorkspaceLocation } from '@pipal/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
-import { type DevelopmentConfig } from '../src/development-workspace.ts';
-import { type ProjectShellConfig } from '../src/project-shell.ts';
-import { loadWorkspaceLocations } from '../src/workspace-locations.ts';
+import { workspaceTools, type WorkspaceConfig } from './fixtures/workspace.ts';
 
 const execute = promisify(execFile);
 const origin = 'http://localhost';
 const token = 'workspace-settings-test';
-const enabledExtensions = ['pipal.bash', 'pipal.coding'];
 const localSupported = ['linux', 'darwin'].includes(process.platform) && process.getuid?.() !== 0;
 const localTest = it.skipIf(!localSupported);
 let dataDir: string, runtime: PipalRuntime, app: ReturnType<typeof createApp>, cookie: string;
-const calls = new Map<string, ReturnType<typeof fauxToolCall>>();
+const { open: openWorkspace, until, settled, promptFor, start, run, approval, toolNames, checkCommands } = workspaceTools();
 
 beforeEach(async () => { dataDir = await mkdtemp(join(tmpdir(), 'pipal-settings-')); });
 afterEach(async () => {
   try { await runtime?.close(); }
-  finally { calls.clear(); await rm(dataDir, { recursive: true, force: true }); }
+  finally { await rm(dataDir, { recursive: true, force: true }); }
 });
 
 function request(method: string, path: string, data?: unknown) {
@@ -37,15 +30,8 @@ function request(method: string, path: string, data?: unknown) {
     body: data === undefined ? undefined : JSON.stringify(data) });
 }
 
-async function open(config: { developmentWorkspace?: DevelopmentConfig; projectShell?: ProjectShellConfig } = {}) {
-  runtime = await createRuntime({ dataDir, mockResponse: ctx => {
-    const user = ctx.messages.findLast(msg => msg.role === 'user');
-    const prompt = contentText(user ? withoutRequestTime(user) : '');
-    if (prompt === 'list tools') return fauxAssistantMessage(JSON.stringify(getCurrentTools(ctx.messages).map(tool => tool.name)));
-    const call = calls.get(prompt);
-    return call && ctx.messages.at(-1)?.role !== 'toolResult'
-      ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Finished.');
-  } }, () => loadWorkspaceLocations({ dataDir, enabledExtensions, ...config }));
+async function open(config?: WorkspaceConfig) {
+  runtime = await openWorkspace(dataDir, config);
   app = createApp({ runtime, dataDir, token, origin });
   cookie = '';
   const login = await request('POST', '/session', { token });
@@ -57,31 +43,12 @@ async function save(enabled: WorkspaceLocation[], defaultLocation: WorkspaceLoca
   return request('PUT', '/settings/workspace', { revision, enabled, defaultLocation });
 }
 
-async function until(id: string, predicate: (state: ConversationSnapshot) => boolean) {
-  for await (const state of runtime.watch(id, AbortSignal.timeout(20_000))) if (predicate(state)) return state;
-  throw new Error('Expected conversation state was never reached.');
-}
-const settled = (id: string) => until(id, state => state.status !== 'running');
-function promptFor(name: string, args: Parameters<typeof fauxToolCall>[1]) {
-  const prompt = randomUUID();
-  calls.set(prompt, fauxToolCall(name, args, { id: prompt }));
-  return prompt;
-}
-async function start(id: string, name: string, args: Parameters<typeof fauxToolCall>[1]) {
-  const prompt = promptFor(name, args);
-  await runtime.submit(id, prompt, randomUUID());
-  return prompt;
-}
-async function run(id: string, name: string, args: Parameters<typeof fauxToolCall>[1]) {
-  const callId = await start(id, name, args);
-  const state = await settled(id);
-  const result = state.messages.find(msg => msg.role === 'tool' && msg.callId === callId);
-  expect(result, result?.text ?? state.error).toMatchObject({ name, failed: false });
-  return result!.text;
-}
-async function approval(id: string) {
-  const state = await until(id, s => s.liveTools.some(tool => tool.approval));
-  return state.liveTools.find(tool => tool.approval)!.approval!;
+function waitForJob(chat: string, id: string, expected: { state: string; exitCode?: number; outputTail?: string }) {
+  return vi.waitFor(async () => {
+    const job = JSON.parse(await run(chat, 'background_jobs', { id }));
+    expect(job).toMatchObject({ id, ...expected });
+    return job;
+  }, { timeout: 5000, interval: 200 });
 }
 
 it.skipIf(process.platform === 'win32')('does not connect to a configured SSH machine on a fresh install before the owner enables it', async () => {
@@ -106,8 +73,7 @@ localTest('enables local execution through Settings, revokes outstanding approva
     { id: 'local', account: userInfo().username, host: hostname(), directory: join(await realpath(dataDir), 'projects') }
   ]) });
   const off = await runtime.create({});
-  await runtime.submit(off.id, 'list tools', randomUUID());
-  expect(JSON.parse((await settled(off.id)).messages.at(-1)!.text)).not.toContain('bash');
+  expect(await toolNames(off.id)).not.toContain('bash');
 
   const saved = await save(['local'], 'local');
   expect(saved.status).toBe(200);
@@ -141,8 +107,7 @@ localTest('enables local execution through Settings, revokes outstanding approva
   expect((await runtime.get(id)).workspaceUnavailable).toBeUndefined();
   expect(runtime.agent.locations?.find(l => l.id === 'local')?.projects).toEqual(expect.arrayContaining(['pipal-scratch', 'Example App']));
   expect(await run(id, 'read', { path: 'marker.txt' })).toBe('hello');
-  await runtime.submit(off.id, 'list tools', randomUUID());
-  expect(JSON.parse((await settled(off.id)).messages.at(-1)!.text)).not.toContain('bash');
+  expect(await toolNames(off.id)).not.toContain('bash');
   await runtime.close();
   await open();
   expect(await runtime.create({})).toMatchObject({ location: 'local', project: 'pipal-scratch' });
@@ -208,15 +173,13 @@ localTest('refuses an unreachable SSH location without saving it or redirecting 
   expect(await runtime.get(chat.id)).toMatchObject({ location: 'local', project: 'Example', workspaceUnavailable: true });
 }, 30_000);
 
-localTest('keeps the project bound after a failed command and revokes it when the actual directory changes', async () => {
+localTest('keeps the local project bound after failure and stop, and revokes it when the directory changes', async () => {
   await open();
   expect((await save(['local'], 'local')).status).toBe(200);
   const chat = await runtime.create({ project: 'Example', yolo: true });
-  // Bash may report its own error with the same status and text as the project runner.
-  await start(chat.id, 'bash', { command: 'echo "The development account or directory changed." >&2; exit 254' });
-  const failed = await settled(chat.id);
-  expect(failed.messages.findLast(msg => msg.role === 'tool')).toMatchObject({ failed: true });
-  expect(failed.workspaceUnavailable).toBeUndefined();
+  const project = join(dataDir, 'projects', 'Example');
+  await writeFile(join(project, 'marker'), 'local marker');
+  await checkCommands(chat, 'local marker');
 
   const observer = await runtime.create({ project: 'Example' });
   const updates = runtime.watch(observer.id, AbortSignal.timeout(5000));
@@ -224,7 +187,6 @@ localTest('keeps the project bound after a failed command and revokes it when th
   const lostProject = (async () => {
     for await (const state of updates) if (state.workspaceUnavailable) return state;
   })();
-  const project = join(dataDir, 'projects', 'Example');
   await rename(project, project + '-before');
   await start(chat.id, 'bash', { command: 'echo old' });
   expect(await settled(chat.id)).toMatchObject({ workspaceUnavailable: true });
@@ -237,7 +199,7 @@ localTest('keeps the project bound after a failed command and revokes it when th
   expect(runtime.workspaceSettings!.locations.find(item => item.id === 'local')?.error).toContain('projects directory changed');
   expect((await save(['local'], 'local')).status).toBe(200);
   expect(await runtime.create({ project: 'After' })).toMatchObject({ location: 'local' });
-});
+}, 30_000);
 
 localTest('runs local project commands independently of the Pipal service build mode', async () => {
   vi.stubEnv('NODE_ENV', 'production');
@@ -267,11 +229,7 @@ localTest('passes only project settings to local foreground and background comma
     const command = `node -p 'JSON.stringify(process.env, ${keys})'`;
     expect(await run(chat.id, 'bash', { command })).toContain(JSON.stringify(shared));
     const { id } = JSON.parse(await run(chat.id, 'bash_background', { command }));
-    const job = await vi.waitFor(async () => {
-      const status = JSON.parse(await run(chat.id, 'background_jobs', { id }));
-      expect(status).toMatchObject({ state: 'exited', exitCode: 0 });
-      return status;
-    }, { timeout: 5000, interval: 200 });
+    const job = await waitForJob(chat.id, id, { state: 'exited', exitCode: 0 });
     expect(JSON.parse(job.outputTail)).toEqual(shared);
     for (const name of privateNames) expect(process.env[name]).toBe('service-only');
   } finally { vi.unstubAllEnvs(); }
@@ -311,16 +269,11 @@ localTest('approves and starts a local job, then inspects and stops it from anot
   const second = await runtime.create({ project });
   const listed = JSON.parse(await run(second.id, 'background_jobs', {}));
   expect(listed.jobs).toEqual([expect.objectContaining({ id, description: 'Build the project' })]);
-  await vi.waitFor(async () => {
-    expect(JSON.parse(await run(second.id, 'background_jobs', { id }))).toMatchObject({ state: 'running', outputTail: 'building\n' });
-  }, { timeout: 5000, interval: 200 });
+  await waitForJob(second.id, id, { state: 'running', outputTail: 'building\n' });
 
   const other = await runtime.create({ project: 'Another project' });
   expect(JSON.parse(await run(other.id, 'background_jobs', {}))).toEqual({ jobs: [] });
-  await start(other.id, 'background_jobs', { id });
-  expect((await settled(other.id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({
-    failed: true, text: expect.stringContaining('No such background job in this project')
-  });
+  expect(await run(other.id, 'background_jobs', { id }, { failed: true })).toContain('No such background job in this project');
 
   await start(second.id, 'stop_background_job', { id });
   const stop = await approval(second.id);
@@ -328,9 +281,7 @@ localTest('approves and starts a local job, then inspects and stops it from anot
   expect((await settled(second.id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({
     failed: false, text: expect.stringContaining('"stopRequested":true')
   });
-  await vi.waitFor(async () => {
-    expect(JSON.parse(await run(second.id, 'background_jobs', { id }))).toMatchObject({ state: 'stopped', outputTail: 'building\n' });
-  }, { timeout: 5000, interval: 200 });
+  await waitForJob(second.id, id, { state: 'stopped', outputTail: 'building\n' });
 }, 30_000);
 
 localTest('preserves the exit code and bounded tail of local jobs and enforces their lifetime', async () => {
@@ -340,18 +291,13 @@ localTest('preserves the exit code and bounded tail of local jobs and enforces t
   const finished = JSON.parse(await run(chat, 'bash_background', {
     command: 'printf "first line\\n%17000s\\nlast line\\n" x; exit 7'
   }));
-  await vi.waitFor(async () => {
-    const status = JSON.parse(await run(chat, 'background_jobs', { id: finished.id }));
-    expect(status).toMatchObject({ state: 'exited', exitCode: 7 });
-    expect(status.outputTail).toContain('last line\n');
-    expect(status.outputTail).not.toContain('first line');
-    expect(Buffer.byteLength(status.outputTail)).toBe(16 * 1024);
-  }, { timeout: 5000, interval: 200 });
+  const status = await waitForJob(chat, finished.id, { state: 'exited', exitCode: 7 });
+  expect(status.outputTail).toContain('last line\n');
+  expect(status.outputTail).not.toContain('first line');
+  expect(Buffer.byteLength(status.outputTail)).toBe(16 * 1024);
 
   const expired = JSON.parse(await run(chat, 'bash_background', { command: 'exec sleep 30', timeout: 1 }));
-  await vi.waitFor(async () => {
-    expect(JSON.parse(await run(chat, 'background_jobs', { id: expired.id }))).toMatchObject({ state: 'timed-out' });
-  }, { timeout: 5000, interval: 200 });
+  await waitForJob(chat, expired.id, { state: 'timed-out' });
 }, 30_000);
 
 // Requires a preloaded node:22-bookworm-slim image. Publish only to a random loopback port.
@@ -405,6 +351,7 @@ it.skipIf(!localSupported || !sshConfig)('pins chats and workers to identically 
     const remote = await runtime.create({ project: 'Same', yolo: true });
     expect(remote.location).toBe('ssh');
     await run(remote.id, 'write', { path: 'marker', content: 'remote marker' });
+    await checkCommands(remote, 'remote marker');
     expect((await run(old.id, 'read', { path: 'marker' })).trim()).toBe('remote marker');
     const task = promptFor('read', { path: 'marker' });
     await run(local.id, 'delegate', { task });
@@ -448,12 +395,10 @@ localTest('switches an existing chat through the API and confines file tools to 
   await settled(id);
   expect((await change({ location: 'none', workspaceRevision: 1 })).status).toBe(200);
   expect((await request('POST', path + '/messages', { text: 'list tools', requestId: randomUUID(), workspaceRevision: 1 })).status).toBe(409);
-  await runtime.submit(id, 'list tools', randomUUID());
-  expect(JSON.parse((await settled(id)).messages.at(-1)!.text)).not.toContain('read');
+  expect(await toolNames(id)).not.toContain('read');
   expect((await change({ location: 'local', project: 'Second', workspaceRevision: 2 })).status).toBe(200);
   expect(existsSync(join(dataDir, 'projects', 'Second', 'example.txt'))).toBe(false);
-  await start(id, 'read', { path: 'example.txt' });
-  expect((await settled(id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({ name: 'read', failed: true });
+  await run(id, 'read', { path: 'example.txt' }, { failed: true });
   expect((await change({ location: 'none' })).status).toBe(200);
   expect((await change({ location: 'local', project: 'First' })).status).toBe(200);
   expect(await run(id, 'read', { path: 'example.txt' })).toBe('original');

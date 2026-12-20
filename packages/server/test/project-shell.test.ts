@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
@@ -10,7 +10,8 @@ import { createRuntime } from '@pipal/core';
 import type { ConversationSnapshot } from '@pipal/core/contracts';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectTools } from '../src/project-shell.ts';
-import { config, creates, docker, engine as defaultEngine, imageId } from './fixtures/docker.ts';
+import { config, creates, docker, engine as defaultEngine, imageId, mockWorkspace } from './fixtures/docker.ts';
+import { workspaceTools } from './fixtures/workspace.ts';
 
 vi.mock('node:child_process', async () => (await import('./fixtures/docker.ts')).childProcess);
 
@@ -152,16 +153,30 @@ it('rejects a working directory outside the project before creating a container'
   expect(creates()).toEqual([]);
 });
 
-it('reports a non-zero exit code as a failure and keeps stderr in the output', async () => {
-  attach(async (_command, options, ctx) => {
-    options?.onOutput?.('compiling\n', ctx, { stream: 'stdout' });
-    options?.onOutput?.('error: missing semicolon\n', ctx, { stream: 'stderr' });
-    return { ok: true, value: { exitCode: 7 } };
+it.skipIf(!existsSync('/bin/bash'))('keeps Docker bound after failure and stop, and removes the stopped container', async () => {
+  const root = await mockWorkspace();
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'marker'), 'docker marker');
+  // Run the container's Bash wrapper against the disposable volume, including real output and cancellation.
+  const shell = new NodeExecutionEnv({ cwd: root });
+  const exec = shell.exec.bind(shell);
+  attach(async ([, , , name], options, ctx) => {
+    const create = creates().find(args => args[2] === name)!;
+    const command = create.slice(create.indexOf('/bin/bash'));
+    expect(command.at(-2)).toBe('/workspace');
+    command[command.length - 2] = root;
+    return exec(command, options, ctx);
   });
-  const [result] = await run(fauxToolCall('bash', { command: 'make' }));
-  expect(result).toMatchObject({ failed: true, text: expect.stringContaining('compiling\nerror: missing semicolon\n') });
-  expect(result.text).toContain('Project command exited with code 7.');
-});
+  const workspace = workspaceTools();
+  const runtime = await workspace.open(join(root, '.data'), { projectShell: config });
+  onTestFinished(() => runtime.close());
+  await runtime.setWorkspaceSettings({ revision: 0, enabled: ['docker'], defaultLocation: 'docker' });
+  await workspace.checkCommands(await runtime.create({ location: 'docker', yolo: true }), 'docker marker');
+  // Cleanup must run independently of the command's abort signal, even on stop.
+  for (const [, , name] of creates()) {
+    expect(docker).toHaveBeenCalledWith(['rm', '--force', '--volumes', name], expect.objectContaining({ signal: undefined }));
+  }
+}, 30_000);
 
 it('detects a timeout by elapsed time, not by the exit code alone', async () => {
   const outcomes = [
@@ -190,24 +205,6 @@ it('detects a timeout by elapsed time, not by the exit code alone', async () => 
     expect(docker).toHaveBeenCalledWith(['rm', '--force', '--volumes', create[2]], expect.anything());
     expect(create[create.indexOf('--kill-after=2s') + 1]).toBe(['30s', '1s', '60s'][index]);
   }
-});
-
-it('stops a running command, keeps its output, and still removes the container', async () => {
-  attach(async (_command, options, ctx) => {
-    options?.onOutput?.('started\n', ctx, { stream: 'stdout' });
-    await new Promise(resolve => ctx.abortSignal?.addEventListener('abort', resolve, { once: true }));
-    return { ok: false, error: new ExecutionError('aborted', 'aborted') };
-  });
-  const session = await open({ stop: [fauxToolCall('bash', { command: 'sleep 100' })] });
-  const id = await session.send('stop');
-  await session.until(id, state => state.liveTools.some(tool => tool.output.includes('started')));
-  await session.runtime.stop(id);
-  expect(await session.results(id)).toMatchObject([{ failed: true, text: expect.stringContaining('started') }]);
-  const name = creates()[0][2];
-  // The removal must not share the stopped call's abort signal.
-  await vi.waitFor(() => expect(docker.mock.calls.at(-1)).toEqual([
-    ['rm', '--force', '--volumes', name], expect.objectContaining({ signal: undefined })
-  ]), 5000);
 });
 
 it('queues calls from other conversations in order, and a queued call can be stopped', async () => {
