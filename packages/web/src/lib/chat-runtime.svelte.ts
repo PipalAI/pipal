@@ -141,7 +141,7 @@ export class ChatRuntime {
   rememberProject(project?: string, location?: WorkspaceChoice) {
     if (!project) return;
     rememberProject(project, location);
-    // Older hosts share one project list. Managed locations refresh on opening a draft.
+    // Hosts without location selection share one project list. Managed locations refresh on opening a draft.
     if (!location && this.agent?.canCreateProjects && this.agent.projects && !this.agent.projects.includes(project)) {
       this.agent = { ...this.agent, projects: [...this.agent.projects, project] };
     }

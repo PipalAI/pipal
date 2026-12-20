@@ -738,25 +738,13 @@ test('sends a text diff to the model and keeps its contents collapsed in chat af
   expect(assistant.text).toBe('Local echo: ' + fullText);
 });
 
-test('keeps an older inline README compact and allows reading the original message', async ({page,harness}) => {
+test('keeps File: lines in ordinary message text', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['README discussion']);
-  const question = 'What is this file about?';
-  const contents = 'Product archiving guide\n'.repeat(100) + 'End of troubleshooting guide.';
-  const text = question + '\n\nFile: README.md\n' + contents;
+  const text = 'Review this text.\n\nFile: README.md\n' + 'Archiving guide\n'.repeat(100) + 'End.';
   snapshot.messages = [{id:'1', role:'user', text}];
   await openSnapshot(page, harness, snapshot);
-
-  const bubble = page.locator('article.user');
-  const toggle = bubble.getByText('Show full message', {exact:true});
-  await expect(toggle).toBeVisible();
-  await expect(bubble).toContainText(question);
-  const compactHeight = (await bubble.boundingBox())!.height;
-  expect(compactHeight).toBeLessThan(400);
-  await toggle.click();
-  await expect(bubble.getByText('File: README.md\n' + contents, {exact:true})).toBeVisible();
-  await page.reload();
-  await expect(toggle).toBeVisible();
-  expect((await bubble.boundingBox())!.height).toBeLessThan(400);
+  await expect(page.locator('article.user .plain')).toHaveText(text);
+  await expect(page.locator('article.user .text-file')).toHaveCount(0);
 });
 
 test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {

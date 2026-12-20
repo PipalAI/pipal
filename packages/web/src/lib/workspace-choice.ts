@@ -36,9 +36,7 @@ export function preferredProject(agent: AgentInfo | undefined, location?: Worksp
   try {
     const saved = localStorage.getItem(projectKey(location));
     if (saved && location && access.canCreateProjects && developmentProjectName.test(saved)) return saved;
-    // Before location selection, only SSH workspaces had named projects.
-    const preferred = saved ?? (location === 'ssh' ? localStorage.getItem(projectKey()) : null);
-    if (preferred && access.projects.includes(preferred)) return preferred;
+    if (saved && access.projects.includes(saved)) return saved;
   } catch { /* Storage is optional. */ }
   return access.canCreateProjects ? defaultDevelopmentProject : access.projects[0];
 }

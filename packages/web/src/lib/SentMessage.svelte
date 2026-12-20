@@ -7,32 +7,19 @@
     text: string; timestamp?: number; messageId?: string; attachments?: AttachmentInfo[]; textFiles?: TextFile[]; speaker: string;
     pendingFiles?: string[]; delivery?: string;
   } = $props();
-
-  // Older clients sent the prompt and file contents as one string. Fold only
-  // long messages with that layout, keeping every character available to copy.
-  let legacyHeader = $derived(!textFiles?.length && (text.length > 1000 || text.split('\n', 9).length > 8)
-    ? /(?:^|\n\n)File: [^\n]+\n/u.exec(text) : null);
-  let prompt = $derived(legacyHeader ? text.slice(0, legacyHeader.index) : text);
 </script>
-
-{#snippet filePreview(label: string, contents: string)}
-  <details class="text-file">
-    <summary>{label}</summary>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable preview needs keyboard focus.) -->
-    <pre tabindex="0">{contents}</pre>
-  </details>
-{/snippet}
 
 <div class="bubble">
   <div class="speaker">{speaker}{#if delivery}<span role="status">· {delivery}</span>{/if}</div>
-  {#if prompt}<div class="plain">{prompt}</div>{/if}
+  {#if text}<div class="plain">{text}</div>{/if}
   {#each pendingFiles ?? [] as name}<div class="pending-file">{name}</div>{/each}
   {#each textFiles ?? [] as file}
-    {@render filePreview(file.name, file.text)}
+    <details class="text-file">
+      <summary>{file.name}</summary>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable preview needs keyboard focus.) -->
+      <pre tabindex="0">{file.text}</pre>
+    </details>
   {/each}
-  {#if legacyHeader}
-    {@render filePreview('Show full message', text.slice(legacyHeader.index).trimStart())}
-  {/if}
   {#if attachments?.length}
     <ul class="sent-files" aria-label="Message attachments">
       {#each attachments as file}
