@@ -149,13 +149,15 @@ export class Transcript {
   }
 
   fetchEarlier(id: string, before: number, signal?: AbortSignal) {
-    // Start retaining displaced messages before the page request goes in flight.
+    // Keep the range even if the reader resumes following while the request is in flight.
     this.#history ??= { messages: [], before };
+    this.#history.temporary = false;
     return request<Page>('conversations/' + id + '/history?before=' + before, { signal });
   }
 
   prepend(page: Page, requested: number) {
-    if (!this.#history || this.before !== requested) return;
+    const current = this.before;
+    if (!this.#history || !current || current > requested || current <= (page.before ?? 0)) return;
     if (this.#excerpt) {
       this.#excerpt = { messages: [...page.messages, ...this.#excerpt.messages], before: page.before, next: this.#excerpt.next };
     } else {
@@ -178,7 +180,7 @@ export class Transcript {
       'conversations/' + id + '/history?before=' + edge + '&' + range, { signal });
     // A wider live window can fill some or all of this request while it is in flight.
     const current = boundary();
-    if (signal.aborted || !current || current > edge || entry > current || excerpt !== this.#excerpt) return;
+    if (signal.aborted || !current || current > edge || entry > current || (!above && excerpt !== this.#excerpt)) return;
     if (page.next === undefined) throw new Error('The server did not return the requested range. Reload Pipal.');
     if (target && !page.messages.some(m => m.id === target && m.role !== 'tool' && !m.artifact && hasContent(m))) return;
 

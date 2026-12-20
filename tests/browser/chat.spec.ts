@@ -1682,6 +1682,43 @@ test('opens a distant link in one page and fills the gap up to a wider live wind
   expect(ids).toEqual(rows(15, 124).map(message => message.id));
 });
 
+test('keeps pending links and earlier pages when a reconnect joins the ranges', async ({ page, harness }) => {
+  const [chat] = await seedChats(page.request, harness, ['Reconnecting']);
+  const rows = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, i) =>
+    ({ id: (first + i) + '.0', role: 'user' as const, text: 'Entry ' + (first + i) }));
+  chat.before = 20;
+  chat.messages = rows(21, 26);
+  await streamSnapshot(page, chat);
+  await page.route('**/history?before=20&around=10', route =>
+    route.fulfill({ json: { messages: rows(9, 13), before: 8, next: 14 } }));
+  const url = harness.url + '/chats/' + chat.id;
+  await page.goto(url + '#message-10.0');
+  await expect(page.locator('[data-message-id="10.0"]')).toBeFocused();
+
+  async function widenDuring(query: string, first: number, action: () => Promise<unknown>, reply: object) {
+    const release = Promise.withResolvers<void>();
+    const path = '**/history?' + query;
+    await page.route(path, async route => {
+      await release.promise;
+      await route.fulfill({ json: reply });
+    });
+    try {
+      await Promise.all([page.waitForRequest(path), action()]);
+      chat.before = first - 1;
+      chat.messages = rows(first, 26);
+      await expect(page.locator('[data-message-id="' + first + '.0"]')).toBeAttached();
+    } finally { release.resolve(); }
+  }
+  await widenDuring('before=8&around=6', 14, () => page.goto(url + '#message-6.0'),
+    { messages: rows(5, 8), before: 4, next: null });
+  await expect(page.locator('[data-message-id="6.0"]')).toBeFocused();
+  await widenDuring('before=4', 3, () => page.getByRole('button', { name: 'Load earlier messages' }).click(),
+    { messages: rows(1, 4) });
+  await expect(page.locator('.transcript article')).toHaveCount(26);
+  const ids = await page.locator('.transcript article').evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
+  expect(ids).toEqual(rows(1, 26).map(message => message.id));
+});
+
 test('keeps wide tables inside the reply and copies commented commands verbatim', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Review a script']);
   const command = [
