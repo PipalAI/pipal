@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { boundOutput, sanitizeOutput } from '@earendil-works/chord/output';
+import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { int, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { projectShellName } from './extension-names.ts';
 
@@ -32,15 +33,30 @@ export function checkBashCommand(command: string) {
   if (!command.trim() || command.includes('\0')) throw new Error('Supply a non-empty Bash command.');
 }
 
-type RunBash = (input: { command: string; cwd?: string; timeout: number }, api: ToolExecutionApi, ctx: Context) => Promise<number>;
+const head = { retain: 'head', maxBytes: 4 * 1024, maxLines: 200 } as const;
+const tail = { retain: 'tail', maxBytes: 12 * 1024, maxLines: 1000 } as const;
+type RunBash = (input: { command: string; cwd?: string; timeout: number }, output: (text: string) => void, ctx: Context) => Promise<number>;
 
 export function projectShell(run: RunBash, extra: readonly ToolRegistration[] = []): Extension {
   const bash = defineTool({
     ...bashDefinition,
     async execute({ command, working_dir: cwd, timeout = 60 }, api, ctx) {
       checkBashCommand(command);
-      const code = await run({ command, cwd, timeout }, api, ctx);
-      return { isError: code !== 0, diagnostics: [{
+      let first = '', last = '';
+      const code = await run({ command, cwd, timeout }, chunk => {
+        api.output(chunk);
+        // Keep one extra character for partial lines. Defer UTF-8 and line counting until the command exits.
+        if (first.length <= head.maxBytes) first += chunk.slice(0, head.maxBytes + 1 - first.length);
+        last = chunk.length > tail.maxBytes ? chunk : last + chunk;
+        if (last.length > 2 * tail.maxBytes) last = last.slice(-tail.maxBytes - 1);
+      }, ctx);
+      const retained = api.retainedOutput();
+      // Cut before stripping terminal escapes. A sanitized tail can otherwise overlap the head.
+      const text = retained.truncated
+        ? sanitizeOutput(boundOutput(first, head).text).replace(/\n$/, '') + '\n[... output omitted ...]\n' +
+          sanitizeOutput(boundOutput(last, tail).text)
+        : retained.text;
+      return { output: text ? [{ type: 'text', text }] : [], isError: code !== 0, diagnostics: [{
         severity: code === 0 ? 'info' : 'error', code: 'exit_code', message: `Project command exited with code ${code}.`
       }] };
     }

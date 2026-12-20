@@ -178,6 +178,24 @@ it.skipIf(!existsSync('/bin/bash'))('keeps Docker bound after failure and stop, 
   }
 }, 30_000);
 
+it('keeps complete Bash output until the byte limit, then shows both ends without splitting UTF-8', async () => {
+  const exact = 'a'.repeat(50 * 1024);
+  const large = 'A' + '😀'.repeat(14_000) + 'Z';
+  // Pi's original 50 KiB tail starts at "unique". After sanitization it would fit in a dozen bytes.
+  const colored = 'ab\nunique\n' + '\x1b[0m'.repeat(12_797) + 'end\n';
+  const logs = [exact, large, colored];
+  attach(async (_command, options, ctx) => {
+    expect(options?.window).toBeUndefined();
+    options?.onOutput?.(logs.shift()!, ctx, { stream: 'stderr' });
+    return { ok: true, value: { exitCode: 0 } };
+  });
+  const [full, clipped, clean] = await run(...logs.map(() => fauxToolCall('bash', { command: 'build' })));
+  const exit = '\n<harness>\n[info] Project command exited with code 0.\n</harness>';
+  expect(full.text).toBe(exact + exit);
+  expect(clipped.text).toBe('A' + '😀'.repeat(1023) + '\n[... output omitted ...]\n' + '😀'.repeat(3071) + 'Z' + exit);
+  expect(clean.text).toBe('ab\nunique\n[... output omitted ...]\nend\n' + exit);
+});
+
 it('detects a timeout by elapsed time, not by the exit code alone', async () => {
   const outcomes = [
     async () => ({ ok: true as const, value: { exitCode: 124 } }),

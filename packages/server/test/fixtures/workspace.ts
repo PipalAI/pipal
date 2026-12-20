@@ -11,6 +11,7 @@ export type WorkspaceConfig = Pick<Parameters<typeof loadWorkspaceLocations>[0],
 
 export function workspaceTools() {
   let runtime: PipalRuntime;
+  let modelResult: { text: string; failed: boolean } | undefined;
   const calls = new Map<string, ReturnType<typeof fauxToolCall>>();
 
   async function open(dataDir: string, config: WorkspaceConfig = {}) {
@@ -21,7 +22,9 @@ export function workspaceTools() {
       const prompt = contentText(user ? withoutRequestTime(user) : '');
       if (prompt === 'list tools') return fauxAssistantMessage(JSON.stringify(getCurrentTools(ctx.messages).map(tool => tool.name)));
       const call = calls.get(prompt);
-      return call && ctx.messages.at(-1)?.role !== 'toolResult'
+      const last = ctx.messages.at(-1);
+      if (last?.role === 'toolResult') modelResult = { text: contentText(last.content), failed: last.isError };
+      return call && last?.role !== 'toolResult'
         ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Finished.');
     } }, () => loadWorkspaceLocations({ dataDir, enabledExtensions, ...config }));
     return runtime;
@@ -73,6 +76,16 @@ export function workspaceTools() {
     expect(failure).toContain('The development account or directory changed.');
     expect(failure).toContain('Project command exited with code 254.');
     expect((await runtime.get(id)).workspaceUnavailable).toBeUndefined();
+
+    // Over 2,000 lines but under 50 KiB, like a failing test followed by many passes.
+    const log = await run(id, 'bash', {
+      command: 'echo "error: expected 42"; printf "pass %s\\n" {1..2040}; echo "1 failed"; exit 1'
+    }, { failed: true });
+    expect(modelResult).toEqual({ text: log, failed: true });
+    expect(log).toMatch(/^error: expected 42\npass 1\n/);
+    expect(log).toContain('pass 199\n[... output omitted ...]\npass 1042\n');
+    expect(log).toContain('pass 2040\n1 failed\n');
+    expect(log).toContain('Project command exited with code 1.');
 
     await start(id, 'bash', { command: 'echo started; exec sleep 60' });
     await until(id, state => state.liveTools.some(tool => tool.output.includes('started')));

@@ -6,7 +6,8 @@ import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { locks } from 'node:worker_threads';
 import type { Context } from '@earendil-works/chord/context';
-import { defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { defineTool } from '@earendil-works/pi-durable';
+import type { ShellExecOptions } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { cloneDefinition, projectShell } from './project-tool-definitions.ts';
 import { withWorkspaceToolTime } from '@pipal/core';
@@ -160,10 +161,10 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   }
 
   const longest = createArgs('pipal-project-' + randomUUID(), 3600, [], false);
-  function streamCommand(command: string[], timeout: number, api: ToolExecutionApi, ctx: Context, cloneStage?: string) {
+  function streamCommand(command: string[], timeout: number, progress: Pick<ShellExecOptions, 'window' | 'onOutput'>, ctx: Context, cloneStage?: string) {
     return run(command, timeout, ctx.abortSignal, false, async name => {
       const result = await withWorkspaceToolTime(ctx, timeout * 1000, () => environment.exec(['docker', 'start', '--attach', name], {
-        timeout: timeout + 3, window: api.outputWindow, onOutput: (text, _context, info) => api.output(text, info.skipped)
+        timeout: timeout + 3, ...progress
       }, ctx));
       if (result.ok) return result.value;
       if (result.error.code === 'timeout') return { exitCode: 124, timedOut: true };
@@ -198,7 +199,9 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
           const command = ['env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'HOME=/tmp', 'GIT_TERMINAL_PROMPT=0',
             'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', `GIT_ALLOW_PROTOCOL=${remote.protocol === 'https:' ? 'https' : 'http:https'}`,
             'git', '-c', 'core.hooksPath=/dev/null', 'clone', '--progress', '--template=', '--', remote.href, workspace];
-          const { exitCode } = await streamCommand(command, cloneTimeoutSeconds, api, ctx, stage);
+          const { exitCode } = await streamCommand(command, cloneTimeoutSeconds, {
+            window: api.outputWindow, onOutput: (text, _context, info) => api.output(text, info.skipped)
+          }, ctx, stage);
           if (exitCode !== 0) throw new Error(`Git clone exited with code ${exitCode}.`);
           await manageClone('publish', stage, directory, ctx.abortSignal);
         } catch (error) {
@@ -210,14 +213,14 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
       });
     }
   });
-  const shell = projectShell(async ({ command, cwd: directory = '.', timeout }, api, ctx) => {
+  const shell = projectShell(async ({ command, cwd: directory = '.', timeout }, onOutput, ctx) => {
     const cwd = posix.resolve(workspace, directory);
     if (cwd.includes('\0') || (cwd !== workspace && !cwd.startsWith(workspace + '/'))) {
       throw new Error('Use a working directory inside /workspace.');
     }
     const args = ['/bin/bash', '--noprofile', '--norc', '-c', enter, 'bash', cwd, command];
     if (tooLong([...longest, ...args])) throw new Error('This command is too long to pass to Docker. Write it to a script with write, then run the script.');
-    const { exitCode } = await exclusive(ctx, () => streamCommand(args, timeout, api, ctx));
+    const { exitCode } = await exclusive(ctx, () => streamCommand(args, timeout, { onOutput }, ctx));
     return exitCode;
   }, allowClone ? [gitClone] : []);
 

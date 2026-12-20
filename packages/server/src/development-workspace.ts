@@ -187,11 +187,11 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     if (!bound) throw new Error('Select a development project in a new chat.');
     return bound;
   }
-  const shell = projectShell(async (input, api, ctx) => {
+  const shell = projectShell(async (input, output, ctx) => {
     const { directory, identity } = binding(ctx);
     const result = await withWorkspaceToolTime(ctx, input.timeout * 1000, () => invoke({
       operation: 'bash', directory, identity, ...input
-    }, ctx.abortSignal, text => api.output(text)));
+    }, ctx.abortSignal, output));
     return result.code;
   }, local ? localBackgroundJobTools(local.jobsDirectory, binding, invoke) : []);
   const fileLock = randomUUID();

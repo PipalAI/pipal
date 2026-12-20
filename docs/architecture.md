@@ -680,7 +680,7 @@ Core’s grant wrapper requires approval for workspace actions except `read` and
 
 A YOLO grant stores the current workspace scope in `pipal.chat`; a different scope invalidates it. Children inherit the parent’s current grant only for the same workspace. Approvals always identify a specific task, workspace, and request. Changing model or thinking level does not broaden workspace access.
 
-Combined stdout and stderr stream into the live tool slot and keep the last 50 KiB or 2,000 lines. Pipal reports the exit code and retains output on stop. Pi marks a cut-off command interrupted at the next start and skips replay. [Tool activity](../packages/web/src/lib/ToolActivity.svelte)
+The live tool slot keeps the last 50 KiB or 2,000 lines of combined stdout and stderr, including on stop. When Bash exits, the model and transcript receive the exit code and complete output within those limits. For larger logs, they receive the first 4 KiB or 200 lines and the last 12 KiB or 1,000 lines, separated by an omission marker. Pi marks a cut-off command interrupted at the next start and skips replay. [Tool activity](../packages/web/src/lib/ToolActivity.svelte)
 
 ### Web artifacts
 
