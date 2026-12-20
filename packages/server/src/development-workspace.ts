@@ -70,9 +70,9 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?: AbortSignal, output?: (text: string) => void) {
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
-    const read = local && request.operation === 'read';
+    const directFile = local && (request.operation === 'read' || request.operation === 'change');
     const child = local
-      ? spawn(process.execPath, read ? [fileURLToPath(runnerUrl)] : runnerArgs, { env: localProjectEnvironment() })
+      ? spawn(process.execPath, directFile ? [fileURLToPath(runnerUrl)] : runnerArgs, { env: localProjectEnvironment() })
       : spawn('ssh', runnerArgs, { windowsHide: true });
     let stdout = '', stderr = '', overflow = false;
     child.stdout.setEncoding('utf8').on('data', (part: string) => {
@@ -101,7 +101,7 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
       if (!local && !overflow) lifecycle.unavailable?.(error);
       throw error;
     }
-    if (read && code === 124) stderr = `Development command timed out after ${request.timeout} seconds.`;
+    if (directFile && code === 124) stderr = `Development command timed out after ${request.timeout} seconds.`;
     if (!local && code === 255) {
       // OpenSSH and Bash can both exit 255. A read-only probe distinguishes a lost
       // connection without repeating the command.
@@ -194,19 +194,18 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     }, ctx.abortSignal, text => api.output(text)));
     return result.code;
   }, local ? localBackgroundJobTools(local.jobsDirectory, binding, invoke) : []);
-  // Keep Pi read-modify-write edits ordered within each project. A foreground build
-  // can run concurrently with a log or health check from another chat.
   const fileLock = randomUUID();
   const coding = projectCoding({
     root: ctx => binding(ctx).directory,
-    exclusive(ctx, operation) {
-      return locks.request(fileLock + ':' + binding(ctx).scope, { signal: ctx.abortSignal }, operation);
-    },
-    async file(path, ctx, content) {
-      const { directory, identity } = binding(ctx);
-      const mode = local && content === undefined ? { operation: 'read' } : { operation: 'file', worker: fileWorker };
-      const result = await invoke({ directory, identity, ...mode, timeout: 20,
-        file: { path: posix.relative(directory, posix.resolve(directory, path)), content } }, ctx.abortSignal);
+    async file(path, ctx, change) {
+      const { directory, identity, scope } = binding(ctx);
+      const target = posix.resolve(directory, path);
+      const mode = local ? { operation: change ? 'change' : 'read' } : { operation: 'file', worker: fileWorker };
+      // Named SSH projects can nest. Serialize access by absolute path across those roots.
+      const key = configured.size ? target : scope;
+      const result = await locks.request(fileLock + ':' + key, { signal: ctx.abortSignal }, () =>
+        invoke({ directory, identity, ...mode, timeout: 20,
+          file: { path: posix.relative(directory, target), ...change } }, ctx.abortSignal));
       if (result.code) throw new Error(result.stderr.trim() || 'Development file operation failed.');
       return result;
     }

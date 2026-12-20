@@ -10,7 +10,8 @@ const test = it.skipIf(!supported);
 const runner = fileURLToPath(new URL('../src/development-runner.mjs', import.meta.url));
 const worker = await readFile(new URL('../src/project-files.mjs', import.meta.url), 'utf8');
 
-async function invoke(directory: string, operation: 'bash' | 'file' | 'read', cwd: string, race?: 'before-pin' | 'after-pin', path = 'marker') {
+async function invoke(directory: string, operation: 'bash' | 'file' | 'read' | 'change', cwd: string,
+  race?: 'before-pin' | 'after-pin' | 'during-edit', path = 'marker', edits?: { oldText: string; newText: string }[]) {
   const info = await stat(directory, { bigint: true });
   const identity = ['test-machine', process.getuid!(), directory, String(info.dev), String(info.ino), String(info.birthtimeNs)].join(':');
   // Interpose only at the filesystem/child-process boundary to make replacement races deterministic.
@@ -34,6 +35,12 @@ async function invoke(directory: string, operation: 'bash' | 'file' | 'read', cw
         if (args[0] === working && ++matches === (working === directory ? 2 : 1)) replace(directory);
         return result;
       };
+    } else if (${JSON.stringify(race)} === 'during-edit') {
+      const chmod = fs.chmod;
+      fs.chmod = (...args) => {
+        writeFileSync(join(working, 'marker'), 'saved elsewhere');
+        return chmod(...args);
+      };
     } else if (${JSON.stringify(race)} === 'after-pin') {
       if (${JSON.stringify(operation)} === 'read') {
         const lstat = fs.lstat;
@@ -53,7 +60,7 @@ async function invoke(directory: string, operation: 'bash' | 'file' | 'read', cw
     child.once('error', fail);
     child.once('close', code => done({ code, stdout, stderr }));
     child.stdin.on('error', () => {});
-    child.stdin.write(JSON.stringify({ directory, identity, operation, cwd, worker, file: { path, content: operation === 'read' ? 'd3JpdGU=' : undefined },
+    child.stdin.write(JSON.stringify({ directory, identity, operation, cwd, worker, file: { path, edits, content: operation === 'read' ? 'write' : undefined },
       command: 'cat marker', user: userInfo().username, localMachineId: 'test-machine', timeout: 2 }) + '\n');
   });
 }
@@ -77,6 +84,29 @@ for (const operation of ['bash', 'file', 'read'] as const) {
     });
   }
 }
+
+test('edits directly in a local runner and keeps reads unable to modify files', async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), 'pipal-development-runner-'));
+  const directory = await realpath(temp.path);
+  const file = join(directory, 'marker');
+  await writeFile(file, 'original');
+  const edits = [{ oldText: 'original', newText: 'updated' }];
+  const read = await invoke(directory, 'read', '.', undefined, 'marker', edits);
+  expect(Buffer.from(JSON.parse(read.stdout).data, 'base64').toString()).toBe('original');
+  const edit = await invoke(directory, 'change', '.', undefined, 'marker', edits);
+  expect(edit).toMatchObject({ code: 0, stderr: '', stdout: '{}\n' });
+  expect(await readFile(file, 'utf8')).toBe('updated');
+});
+
+test('leaves a concurrent save intact when it arrives while the edit is staged', async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), 'pipal-development-runner-'));
+  const directory = await realpath(temp.path);
+  const file = join(directory, 'marker');
+  await writeFile(file, 'original');
+  const result = await invoke(directory, 'change', '.', 'during-edit', 'marker', [{ oldText: 'original', newText: 'edited' }]);
+  expect(JSON.parse(result.stdout).error).toContain('changed during the edit');
+  expect(await readFile(file, 'utf8')).toBe('saved elsewhere');
+});
 
 test('rejects a working directory outside the selected project', async () => {
   await using temp = await mkdtempDisposable(join(tmpdir(), 'pipal-development-runner-'));

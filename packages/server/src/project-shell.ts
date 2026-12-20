@@ -222,13 +222,10 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   }, allowClone ? [gitClone] : []);
 
   const coding = projectCoding({
-    exclusive,
-    async file(path, ctx, content) {
-      if (!path.trim() || path.includes('\0')) throw new Error('Supply a project file path.');
-      if (Buffer.byteLength(path) > 4096) throw new Error('Use a project path up to 4 KiB.');
-      const input = JSON.stringify({ path: posix.relative(workspace, posix.resolve(workspace, path)), content });
-      const result = await run(['node', '--input-type=module', '-e', source], 15, ctx.abortSignal, true,
-        name => send(name, input, 18_000, ctx.abortSignal));
+    async file(path, ctx, change) {
+      const input = JSON.stringify({ path: posix.relative(workspace, posix.resolve(workspace, path)), ...change });
+      const result = await exclusive(ctx, () => run(['node', '--input-type=module', '-e', source], 15, ctx.abortSignal, true,
+        name => send(name, input, 18_000, ctx.abortSignal)));
       if (result.exitCode === 0) return result;
       const detail = result.stderr.trim().slice(0, 1000) || 'no error output';
       // GNU timeout exits 127 when it cannot find the program.

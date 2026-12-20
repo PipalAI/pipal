@@ -82,12 +82,12 @@ async function run(request) {
     return changedDirectory();
   }
   if (process.stdin.readableEnded || process.stdin.destroyed) return;
-  if (operation === 'read') {
+  if (operation === 'read' || operation === 'change') {
     // A local runner already owns a pinned cwd for this one request.
     process.stdin.once('end', () => process.exit(1));
     setTimeout(() => process.exit(124), request.timeout * 1000).unref();
     const { runProjectFile } = await import('./project-files.mjs');
-    return runProjectFile({ path: request.file.path });
+    return runProjectFile(operation === 'read' ? { path: request.file.path } : request.file);
   }
   if (operation === 'background') {
     const { worker, directory, lifetime } = request.job;
