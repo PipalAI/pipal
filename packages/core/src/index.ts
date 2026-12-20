@@ -18,14 +18,14 @@ import { readSearchMetadata } from './search-metadata.ts';
 import { createTurnContext } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
-  AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, AgentConfig, TextFile, ThinkingLevel,
+  AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, TextFile, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
 import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
-  Chat, WorkspaceChange, workspacePin, type WorkspacePin, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelConversations, type Metadata,
+  Chat, WorkspaceChange, workspacePin, type WorkspacePin, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelPages, type Metadata,
   type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
@@ -648,11 +648,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return (await harness.conversation(saved, context))!;
   }
-  async function list() {
+  async function list(signal?: AbortSignal) {
     const items: ConversationSummary[] = [];
-    for await (const id of topLevelConversations(harness)) {
-      const meta = await harness.snapshot(Chat, id, context);
-      if (meta) items.push(summary(id, meta, (await harness.snapshot(AgentDoc, id, context))!, workspaceStatus(meta)));
+    for await (const page of topLevelPages(harness, signal)) {
+      for (const { id } of page) {
+        const meta = await harness.snapshot(Chat, id, context);
+        if (meta) items.push(summary(id, meta, (await harness.snapshot(AgentDoc, id, context))!, workspaceStatus(meta)));
+      }
     }
     return items;
   }
@@ -766,7 +768,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
 
   let index: ReturnType<typeof createTranscriptIndex> | undefined;
   let searches = Promise.resolve();
-  async function search(query: string, archived = false) {
+  async function search(query: string, archived = false, signal?: AbortSignal) {
     if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
     query = query.trim();
     if (!query || query.length > searchQueryLimit) {
@@ -775,22 +777,29 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     // Concurrent readers share the incremental index. Its update queue is separate
     // from input admission so a first-time backfill does not hold up a new message.
     const result = searches.then(async () => {
-      const transcript = index ??= createTranscriptIndex();
-      const chats = (await list()).filter(chat => chat.archived === archived);
-      const changed = await harness.commit(async tx => {
+      const chats = new Map<ConversationId, Metadata>();
+      for await (const page of topLevelPages(harness, signal)) {
         const ids: ConversationId[] = [];
-        for (const chat of chats) {
-          const id = Number(chat.id) as ConversationId;
-          const latest = await tx.latestEntryId(id);
-          if (latest !== undefined && latest > transcript.indexedThrough(chat.id)) ids.push(id);
+        for (const { id } of page) {
+          const meta = await harness.snapshot(Chat, id, context);
+          if (meta?.archived !== archived) continue;
+          chats.set(id, meta);
+          ids.push(id);
         }
-        return ids;
-      }, context);
-      for (const id of changed) {
-        const conv = await harness.conversation(id, context);
-        if (conv) await transcript.update(conv);
+        if (ids.length) {
+          index ??= createTranscriptIndex(harness);
+          await index.update(ids, signal);
+        }
       }
-      return transcript.search(chats, query);
+      if (!index || !chats.size) return [];
+      // Load model and workspace details only for the ranked results.
+      const results: ConversationSearchResult[] = [];
+      for (const [id, snippet] of index.search(chats, query)) {
+        const meta = chats.get(id)!;
+        const agent = (await harness.snapshot(AgentDoc, id, context))!;
+        results.push({ ...summary(id, meta, agent, workspaceStatus(meta)), snippet });
+      }
+      return results;
     });
     searches = result.then(() => {}, () => {});
     return result;
@@ -888,6 +897,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (live.run && options.routineNotifier) {
           (await tx.doc(RoutineDeadline, conv.id, String(live.run.taskId), null)).expired = true;
         }
+        break;
       }
       return 'expired';
     }, context);
@@ -897,7 +907,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (run) await harness.abortTask(run.taskId, context);
       }
     } else if (state === 'expired') await conv.abort(context);
-        break;
     else if (state !== undefined && !closed) {
       disarm(submissionId);
       timers.set(submissionId, clock.setTimer(() => {
@@ -1250,7 +1259,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async cancelDelegation(parentId: string, childId: string, assignmentId: string) {
       await workers.cancel(await writable(parentId), childId, assignmentId, context);
     },
-    routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: () => listWorkspaceRoutines(harness),
+    routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: (signal?: AbortSignal) => listWorkspaceRoutines(harness, signal),
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
     list, waitingForApproval, search, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
     async create(input: ConversationInput = {}, requestId?: string) { return currentSnapshot(await createConversation(input, requestId)); },
@@ -1265,8 +1274,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!data) throw new RuntimeError(404, 'Artifact not found.');
       return data;
     },
-    async sessionInfo(id: string) {
-      return readSessionInfo(await find(id), databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead);
+    async sessionInfo(id: string, signal?: AbortSignal) {
+      return readSessionInfo(await find(id), databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead, signal);
     },
     /** Decide the request that `task` waits on, only while it sleeps on `park`, the park of the request the user saw. */
     async approveWorkspace(id: string, task: string, allow: boolean, park: number) {

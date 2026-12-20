@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ConversationSnapshot, SessionInfo } from '@pipal/core/contracts';
-  import { api, getUnauthorizedHandler } from './api';
+  import { getUnauthorizedHandler, request } from './api';
   import ContextUsage from './ContextUsage.svelte';
   import Icon from './Icon.svelte';
 
@@ -12,6 +12,7 @@
     close: () => void;
   } = $props();
   const handleUnauthorized = getUnauthorizedHandler();
+  const controller = new AbortController();
   let dialog: HTMLDialogElement;
   let info = $state<SessionInfo>();
   let error = $state('');
@@ -28,7 +29,7 @@
     error = '';
     loading = true;
     try {
-      const result = await api<SessionInfo>('conversations/' + id + '/session-info');
+      const result = await request<SessionInfo>('conversations/' + id + '/session-info', { signal: controller.signal });
       if (dialog?.isConnected) info = result;
     } catch (e) {
       if (dialog?.isConnected && !handleUnauthorized(e)) error = e instanceof Error ? e.message : 'Could not load session info.';
@@ -37,6 +38,7 @@
   onMount(() => {
     dialog.showModal();
     void refresh();
+    return () => controller.abort();
   });
 </script>
 

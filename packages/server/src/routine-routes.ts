@@ -25,7 +25,7 @@ function trimSchedule(input: RoutineSchedule): RoutineSchedule {
 }
 
 export function mountRoutines(api: Hono, runtime: PipalRuntime) {
-  api.get('/routines', async c => c.json(await runtime.routines.listAll()));
+  api.get('/routines', async c => c.json(await runtime.routines.listAll(c.req.raw.signal)));
   api.post('/routines/preview', async c =>
     c.json({ nextRunAt: nextOccurrence(trimSchedule(await body(c, schedule)), Date.now()) }));
   const routines = api.basePath('/conversations/:id/routines');

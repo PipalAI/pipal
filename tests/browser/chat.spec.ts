@@ -2019,7 +2019,7 @@ test('only a current session info request can lock the workspace', async ({page,
   await page.goto(harness.url + '/chats/' + chat.id);
   const dialog = page.getByRole('dialog', {name:'Session info', exact:true});
   const expired = { status:401, json:{error:'Session expired.'} };
-  const pending = page.waitForResponse('**/session-info');
+  const pending = page.waitForEvent('requestfailed', request => request.url().endsWith('/session-info'));
   await page.route('**/session-info', async route => {
     await dialog.waitFor({state:'detached'});
     await route.fulfill(expired);
@@ -2027,7 +2027,7 @@ test('only a current session info request can lock the workspace', async ({page,
   await message.fill('/session');
   await message.press('Enter');
   await dialog.getByRole('button', {name:'Close session info'}).click();
-  await pending;
+  expect((await pending).failure()?.errorText).toMatch(/abort/i);
 
   await page.route('**/session-info', route => route.fulfill(expired));
   await message.fill('/session');

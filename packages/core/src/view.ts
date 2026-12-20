@@ -1,5 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, TaskId, ToolSlot } from '@earendil-works/pi-durable';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, Page, TaskId, ToolSlot } from '@earendil-works/pi-durable';
 import { defineDoc, defineEntry } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -134,25 +135,40 @@ export const Chat = defineDoc<Metadata>({
   checkpointWhen: () => true
 });
 
-/** Top-level conversations, newest first. Delegated children have an owner. */
-export async function* topLevelConversations(harness: Harness) {
+// SQLite can resolve every page in the same event-loop turn. Yield once even for
+// short scans (a search may backfill many small chats), then about every 5 ms.
+export async function* readPages<T>(read: (cursor?: Cursor) => Promise<Page<T, Cursor>>, signal?: AbortSignal) {
   let cursor: Cursor | undefined;
+  let yieldAt = 0;
   do {
-    const page = await harness.commit(tx => tx.scanConversations({ order: 'descending' }, 100, cursor), BACKGROUND_CONTEXT);
-    for (const { id, owner } of page.items) if (!owner) yield id;
+    if (performance.now() >= yieldAt) {
+      await setImmediate();
+      yieldAt = performance.now() + 5;
+    }
+    signal?.throwIfAborted();
+    const page = await read(cursor);
+    yield page.items;
     cursor = page.next;
   } while (cursor);
+}
+
+/** Top-level conversations, newest first. Delegated children have an owner. */
+export async function* topLevelPages(harness: Harness, signal?: AbortSignal) {
+  const pages = readPages(cursor =>
+    harness.commit(tx => tx.scanConversations({ order: 'descending' }, 100, cursor), BACKGROUND_CONTEXT), signal);
+  for await (const items of pages) yield items.filter(row => !row.owner);
 }
 
 type WorkspaceStatus = Pick<ConversationSummary, 'location' | 'workspaceUnavailable' | 'yolo'>;
 
 export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspace: WorkspaceStatus): ConversationSummary {
-  return {
-    id: String(id), title: meta.title, ...(meta.project && { project: meta.project }), archived: meta.archived,
-    thinkingLevel: agent.thinkingLevel ?? null,
-    ...workspace, ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }),
-    model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : '', createdAt: meta.createdAt
-  };
+  const { title, project, archived, workspaceRevision, createdAt } = meta;
+  const { model, thinkingLevel } = agent;
+  // Keep the wire order. Lists serialize faster on Node 26 without conditional spreads.
+  const row = Object.assign({ id: String(id), title }, project ? { project } : null,
+    { archived, thinkingLevel: thinkingLevel ?? null });
+  return Object.assign(row, workspace, workspaceRevision ? { workspaceRevision } : null,
+    { model: model ? `${model.provider}/${model.modelId}` : '', createdAt });
 }
 
 export function resumableTask(meta: Metadata, live: LiveState) {

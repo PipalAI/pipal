@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -226,6 +226,33 @@ it('authenticates chat searches and validates the query and archive filter', asy
   expect(active.status).toBe(200);
   expect(await active.json()).toMatchObject({ results: [{ id: chat.id, title: chat.title, snippet: null }] });
   expect(await (await request('GET', path + '?q=backup&archived=true')).json()).toEqual({ results: [] });
+});
+
+it('negotiates compression for large chat lists and leaves short lists alone', async () => {
+  const get = (encoding: string) => request('GET', '/conversations', undefined, { 'Accept-Encoding': encoding });
+  expect((await get('gzip')).headers.has('Content-Encoding')).toBe(false);
+  for (let i = 0; i < 12; i++) await runtime.create({ title: '東京 ' + i });
+  const plain = await get('gzip;q=0');
+  const body = await plain.bytes();
+  expect(plain.headers.get('Content-Length')).toBe(String(body.length));
+  const zipped = await get('gzip');
+  expect(zipped.headers.get('Content-Encoding')).toBe('gzip');
+  expect(zipped.headers.get('Vary')).toBe('Accept-Encoding');
+  expect(zipped.headers.get('Cache-Control')).toBe('no-store');
+  expect(gunzipSync(await zipped.bytes())).toEqual(Buffer.from(body));
+});
+
+it('stops disconnected reads and lets the next search find the same entry', async () => {
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Find the lighthouse', 'search');
+  const path = '/conversations/search?q=lighthouse';
+  for (const target of [path, '/conversations', '/routines', '/conversations/' + id + '/session-info']) {
+    const cancel = new AbortController();
+    const pending = app.request(prefix + target, { headers: { Cookie: cookie }, signal: cancel.signal });
+    cancel.abort('Client connection prematurely closed.');
+    expect((await pending).status, target).toBe(499);
+  }
+  expect(await (await request('GET', path)).json()).toMatchObject({ results: [{ id }] });
 });
 
 async function snapshots(path: string) {

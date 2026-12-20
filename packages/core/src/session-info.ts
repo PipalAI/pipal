@@ -3,6 +3,7 @@ import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type Cursor, 
 import { createCacheRebilledEstimate } from './cache-rebilled.ts';
 import type { SessionInfo } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
+import { readPages } from './view.ts';
 
 function addDuration(sum: number | null, ms?: number) {
   return sum !== null && ms !== undefined && Number.isFinite(ms) && ms >= 0 ? sum + ms : null;
@@ -40,7 +41,8 @@ function usageTotals(usage: UsageState) {
 }
 
 export async function readSessionInfo(
-  conversation: Conversation, storage: string, cacheReadPrice: (provider: string, model: string) => number | undefined
+  conversation: Conversation, storage: string, cacheReadPrice: (provider: string, model: string) => number | undefined,
+  signal?: AbortSignal
 ): Promise<SessionInfo> {
   // Capture usage and its ledger boundary together. Entries are immutable, so the
   // paged scan can release the commit line while a running conversation advances.
@@ -68,16 +70,14 @@ export async function readSessionInfo(
   const timing: SessionInfo['timing'] = { modelMs: 0, toolMs: 0 };
   const estimate = createCacheRebilledEstimate(cacheReadPrice);
   if (maxEntryId !== undefined) {
-    let cursor: Cursor | undefined;
-    do {
-      // Each row can include full-resolution model input for an attachment turn.
-      const page = await conversation.entries({ order: 'ascending', maxEntryId }, 16, cursor, context);
-      for (const entry of page.items) {
+    // Each row can include full-resolution model input for an attachment turn.
+    const pages = readPages(cursor => conversation.entries({ order: 'ascending', maxEntryId }, 16, cursor, context), signal);
+    for await (const entries of pages) {
+      for (const entry of entries) {
         countActivity(counts, timing, entry);
         estimate.add(entry);
       }
-      cursor = page.next;
-    } while (cursor);
+    }
   }
   const uncached = usage.input + usage.cacheWrite;
   const tokens = {

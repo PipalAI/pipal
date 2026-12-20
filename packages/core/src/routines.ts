@@ -13,7 +13,7 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, topLevelConversations, workspacePin, type WorkspacePin } from './view.ts';
+import { Chat, topLevelPages, workspacePin, type WorkspacePin } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
 // A routine stored before revisions has none, and reads as revision 1. `timeLimit` records that the run deadline ended the run.
@@ -141,12 +141,14 @@ export async function listRoutines(harness: Harness, id: ConversationId) {
   if (!state?.items.length) return [];
   return harness.commit(tx => Promise.all(state.items.map(item => present(tx, id, item))), context);
 }
-export async function listWorkspaceRoutines(harness: Harness) {
+export async function listWorkspaceRoutines(harness: Harness, signal?: AbortSignal) {
   const groups: RoutineGroup[] = [];
-  for await (const id of topLevelConversations(harness)) {
-    const routines = await listRoutines(harness, id);
-    const meta = routines.length ? await harness.snapshot(Chat, id, context) : undefined;
-    if (meta) groups.push({ conversationId: String(id), title: meta.title, archived: meta.archived, routines });
+  for await (const page of topLevelPages(harness, signal)) {
+    for (const { id } of page) {
+      const routines = await listRoutines(harness, id);
+      const meta = routines.length ? await harness.snapshot(Chat, id, context) : undefined;
+      if (meta) groups.push({ conversationId: String(id), title: meta.title, archived: meta.archived, routines });
+    }
   }
   return groups;
 }

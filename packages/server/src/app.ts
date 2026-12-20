@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { compress } from 'hono/compress';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -15,6 +16,12 @@ import { body, boundedText, compileRequest, emptyBody, uuid } from './request.ts
 import { mountRoutines } from './routine-routes.ts';
 import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
+
+// Hono needs a byte length to skip compression below its 1 KiB threshold.
+function jsonList(c: Context, rows: readonly unknown[]) {
+  const body = Buffer.from(JSON.stringify(rows));
+  return c.body(body, 200, { 'Content-Type': 'application/json', 'Content-Length': String(body.length) });
+}
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
 const taskId = str({ pattern: '^[1-9][0-9]{0,15}$' });
@@ -157,7 +164,7 @@ export function createApp(options: {
     if (!response.headers.has('Content-Security-Policy')) c.header('Content-Security-Policy', "sandbox; default-src 'none'");
     return c.newResponse(response.body, response);
   });
-  api.get('/models', c => c.json(runtime.models));
+  api.get('/models', compress(), c => jsonList(c, runtime.models));
   api.get('/agent', c => c.json(runtime.agent));
   api.get('/settings/workspace', c => {
     const settings = runtime.workspaceSettings;
@@ -165,7 +172,7 @@ export function createApp(options: {
     return c.json(settings);
   });
   api.put('/settings/workspace', async c => c.json(await runtime.setWorkspaceSettings(await body(c, workspacePreferences))));
-  api.get('/conversations', async c => c.json(await runtime.list()));
+  api.get('/conversations', compress(), async c => jsonList(c, await runtime.list(c.req.raw.signal)));
   api.get('/conversations/awaiting-approval', async c => c.json(await runtime.waitingForApproval()));
   api.post('/conversations', async c => {
     const { requestId, ...input } = await body(c, conversation);
@@ -175,12 +182,12 @@ export function createApp(options: {
     const query = c.req.query('q') ?? '';
     const archived = c.req.query('archived') ?? 'false';
     if (archived !== 'true' && archived !== 'false') return c.json({ error: 'Invalid archive filter.' }, 400);
-    return c.json({ results: await runtime.search(query, archived === 'true') });
+    return c.json({ results: await runtime.search(query, archived === 'true', c.req.raw.signal) });
   });
   const chat = api.basePath('/conversations/:id');
   chat.get('/', async c => c.json(await runtime.get(c.req.param('id'))));
   mountRoutines(api, runtime);
-  chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'))));
+  chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'), c.req.raw.signal)));
   chat.patch('/', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
   chat.get('/history', async c => c.json(await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
   chat.get('/artifacts/:artifactId/preview', async c => {
@@ -249,6 +256,9 @@ export function createApp(options: {
   }
   app.notFound(c => c.json({ error: 'Not found.' }, 404));
   app.onError((error, c) => {
+    // Hono wraps a non-Error disconnect reason as the error's cause.
+    const { signal } = c.req.raw;
+    if (signal.aborted && (error === signal.reason || error.cause === signal.reason)) return new Response(null, { status: 499 });
     if (error instanceof RuntimeError) return c.json({ error: error.message, code: error.code }, error.status);
     if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
     console.error(JSON.stringify({ event: 'request_failed', method: c.req.method }));

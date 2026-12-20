@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
-  Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
+  AgentDoc, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
   type AgentChange, type Conversation, type ConversationId
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -1166,10 +1166,11 @@ it('retains idle Pi contexts for one minute', async () => {
   }), BACKGROUND_CONTEXT);
 });
 
-it('reads transcripts only for chats with new entries since the last search', async () => {
+it('reads only changed transcripts across multiple pages of chats', async () => {
   using harnessOpen = vi.spyOn(Harness, 'open');
   const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
   const { id } = await runtime.create();
+  for (let i = 0; i < 100; i++) await runtime.create();
   const other = await runtime.create();
   await runtime.submit(id, 'Original message', 'original');
   await settled(runtime, id);
@@ -1187,7 +1188,10 @@ it('reads transcripts only for chats with new entries since the last search', as
 
   conversation.mockClear();
   entries.mockClear();
+  using snapshots = vi.spyOn(harness, 'snapshot');
   expect(await runtime.search('original')).toEqual(original);
+  expect(snapshots).toHaveBeenCalledWith(AgentDoc, Number(id), BACKGROUND_CONTEXT);
+  expect(snapshots).not.toHaveBeenCalledWith(AgentDoc, Number(other.id), BACKGROUND_CONTEXT);
   expect(conversation).not.toHaveBeenCalled();
   expect(entries).not.toHaveBeenCalled();
 
@@ -1198,6 +1202,31 @@ it('reads transcripts only for chats with new entries since the last search', as
   expect(await runtime.search('lighthouse')).toMatchObject([{ id, snippet: 'Look for the lighthouse' }]);
   expect(conversation).toHaveBeenCalledExactlyOnceWith(Number(id), BACKGROUND_CONTEXT);
   expect(entries).toHaveBeenCalledTimes(1);
+});
+
+it('restarts an interrupted transcript backfill at the first uncommitted page', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const { id } = await runtime.create();
+  for (const text of ['Lighthouse', 'Compass', 'Anchor']) {
+    await runtime.submit(id, text, text);
+    await settled(runtime, id);
+  }
+  const harness = await harnessOpen.mock.results[0].value;
+  const chat = (await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT))!;
+  const read = chat.entries.bind(chat);
+  const cancel = new AbortController();
+  using entries = vi.spyOn(Object.getPrototypeOf(chat) as Conversation, 'entries');
+  entries.mockImplementationOnce(async (...args) => {
+    const page = await read(...args);
+    expect(page.next).toBeDefined();
+    cancel.abort();
+    return page;
+  });
+  await expect(runtime.search('lighthouse', false, cancel.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(await runtime.search('lighthouse')).toMatchObject([{ id, snippet: 'Lighthouse' }]);
+  expect(entries.mock.calls[1]).toEqual(entries.mock.calls[0]);
+  expect(await runtime.search('anchor')).toMatchObject([{ id, snippet: 'Anchor' }]);
 });
 
 it('picks the best snippet per chat and keeps later-indexed winners in rank order', async () => {
@@ -1996,6 +2025,9 @@ it('keeps a chat without routines free of a routines document through expiry, li
   const clock = manualClock();
   const runtime = await open({ clock, runTimeoutMs: 60_000 });
   const { id } = await runtime.create();
+  await runtime.submit(id, 'a'.repeat(4096), 'long');
+  await clock.advance(120_000);
+  expect(await settled(runtime, id)).toMatchObject({ error: 'time limit reached' });
   expect(await runtime.routines.list(id)).toEqual([]);
   expect(await runtime.routines.listAll()).toEqual([]);
   await expect(runtime.routines.setPaused(id, crypto.randomUUID(), true)).rejects.toMatchObject({ status: 404 });
@@ -2045,9 +2077,6 @@ it('pins the project to its directory identity and refuses stale tools after a r
 });
 
 it('opens a user-named project on first use and replays a creation receipt without provisioning it again', async () => {
-  await runtime.submit(id, 'a'.repeat(4096), 'long');
-  await clock.advance(120_000);
-  expect(await settled(runtime, id)).toMatchObject({ error: 'time limit reached' });
   const { extension } = workspaceTool();
   const projects = [{ id: 'source', directory: '/src', scope: 'legacy' }];
   const openProject = vi.fn(async (id: string) => { projects.push({ id, directory: '/projects/' + id, scope: id }); });
