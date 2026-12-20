@@ -1,21 +1,32 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Context, Handler } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import type { PipalRuntime, ConversationSnapshot } from '@pipal/core';
+import type { ChatMessage, ConversationSnapshot, PipalRuntime } from '@pipal/core';
 import { conversationHeartbeatMs } from '@pipal/core/contracts';
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Path = (string | number)[];
-type Edit = ['set', Path, Json] | ['delete', Path] | ['slice', Path, number, number, string | Json[]];
+type Edit = ['set', Path, unknown] | ['delete', Path] | ['slice', Path, number, number, string | unknown[]];
 const streamCacheControl = 'no-store, no-transform';
 
-function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sameMessage(before: ChatMessage, after: ChatMessage) {
+  if (before === after) return true;
+  if (before.id !== after.id) return false;
+  const edits: Edit[] = [];
+  diff(before, after, edits);
+  return edits.length === 0;
+}
+
+function diff(before: unknown, after: unknown, edits: Edit[], path: Path = []) {
   if (before === after) return;
   if (typeof before === 'string' && typeof after === 'string' && before.length >= 32) {
     // Try one suffix for a rolling output tail. Compare the entire overlap before reusing it.
     const start = before.indexOf(after.slice(0, 32), Math.max(0, before.length - after.length));
-    if (start >= 0 && before.length - start >= 32 && after.startsWith(before.slice(start))) {
-      edits.push(['slice', path, start, before.length, after.slice(before.length - start)]);
+    const overlap = before.length - start;
+    if (start >= 0 && overlap >= 32 && after.slice(0, overlap) === before.slice(start)) {
+      edits.push(['slice', path, start, before.length, after.slice(overlap)]);
       return;
     }
   }
@@ -23,11 +34,11 @@ function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
     if (!before.length && !after.length) return;
     if (path.length === 1 && path[0] === 'messages') {
       // Committed windows generally append entries, or drop a prefix and append.
-      const start = after.length ? before.findIndex(message => isDeepStrictEqual(message, after[0])) : -1;
+      const start = after.length ? before.findIndex(message => sameMessage(message, after[0])) : -1;
       if (start >= 0) {
         let kept = 1;
         while (start + kept < before.length && kept < after.length &&
-          isDeepStrictEqual(before[start + kept], after[kept])) kept++;
+          sameMessage(before[start + kept], after[kept])) kept++;
         if (start !== 0 || kept !== before.length || kept !== after.length) {
           edits.push(['slice', path, start, start + kept, after.slice(kept)]);
         }
@@ -37,14 +48,17 @@ function diff(before: Json, after: Json, edits: Edit[], path: Path = []) {
       before.forEach((value, index) => diff(value, after[index], edits, [...path, index]));
       return;
     }
-  } else if (before && after && typeof before === 'object' && typeof after === 'object' &&
-    !Array.isArray(before) && !Array.isArray(after)) {
+  } else if (record(before) && record(after)) {
+    // Optional fields set to undefined are absent on the wire.
     for (const key of Object.keys(before)) {
-      if (!Object.hasOwn(after, key)) edits.push(['delete', [...path, key]]);
+      if (before[key] !== undefined && (!Object.hasOwn(after, key) || after[key] === undefined)) {
+        edits.push(['delete', [...path, key]]);
+      }
     }
-    for (const [key, value] of Object.entries(after)) {
-      if (Object.hasOwn(before, key)) diff(before[key], value, edits, [...path, key]);
-      else edits.push(['set', [...path, key], value]);
+    for (const key of Object.keys(after)) {
+      const value = after[key];
+      if (value === undefined || value === before[key]) continue;
+      diff(Object.hasOwn(before, key) ? before[key] : undefined, value, edits, [...path, key]);
     }
     return;
   }
@@ -84,34 +98,28 @@ export function conversationEvents(
       }, conversationHeartbeatMs);
       try {
         if (signal.aborted) return abortStream();
-        let previousMessages: ConversationSnapshot['messages'] | undefined;
-        let previous: { [key: string]: Json } | undefined;
+        // The watch yields read-only public snapshots and reuses unchanged message windows.
+        let previous: ConversationSnapshot | undefined;
         let revision = 0;
         while (!update.done && !signal.aborted) {
-          const reused = previousMessages === update.value.messages;
-          const snapshot = reused && (delta || compact) ? { ...update.value, messages: undefined } : update.value;
+          const current = update.value;
           let event = 'snapshot';
           let data: string | undefined;
           if (delta && previous) {
-            // The watch yields the public projection, including approvals and artifact redaction.
-            // Diff its JSON representation. A reused committed window is already serialized.
-            const next: NonNullable<typeof previous> = JSON.parse(JSON.stringify(snapshot));
-            if (reused) next.messages = previous.messages;
             const edits: Edit[] = [];
-            diff(previous, next, edits);
+            diff(previous, current, edits);
             if (edits.length) {
               event = 'delta';
               data = JSON.stringify({ version: 1, revision: ++revision, edits });
             }
-            previous = next;
           } else {
-            if (compact && reused) event = 'update';
+            if (compact && previous?.messages === current.messages) event = 'update';
+            const snapshot = event === 'update' ? { ...current, messages: undefined } : current;
             data = JSON.stringify({ version: 1, snapshot });
-            if (delta) previous = JSON.parse(data).snapshot;
           }
           // JSON escapes CR and LF, so the frame fits on one SSE data line.
           if (data !== undefined) await stream.write('event: ' + event + '\ndata: ' + data + '\n\n');
-          previousMessages = update.value.messages;
+          previous = current;
           update = await snapshots.next();
         }
       } catch {

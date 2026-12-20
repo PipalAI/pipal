@@ -91,7 +91,7 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
   const failed: ConversationSnapshot = { ...first, messages: moved.messages, status: 'failed', error: 'model error', failureReason: 'context_limit',
     lastCompactionFailure: { taskId: '4', trigger: 'overflow', reason: 'unavailable' } };
   const steps = [first, running, { ...running, error: undefined, liveTools: [{ ...tools[0] }] }, next, moved, failed,
-    { ...first, messages: moved.messages }];
+    { ...first, messages: moved.messages, error: undefined }];
   const { request } = await host(async function* () { yield* steps; });
   const path = '/conversations/1/events';
   const delta = await request(path + '?compact=1&delta=1');
@@ -195,22 +195,23 @@ it('compares empty windows by value in delta mode and by identity in compact mod
     encode('update', { snapshot: { ...streamed, messages: undefined } }) + encode('snapshot', { snapshot: copy }));
 });
 
-it('does not advance the revision when message keys are reordered', async () => {
+it('ignores message key order and absent optional fields while comparing the full content', async () => {
   const initial: ConversationSnapshot = { ...first, messages: [
     { id: '1', role: 'assistant', text: 'Done', sources: [{ url: 'https://example.org', title: 'Source' }] }
   ] };
   const reordered: ConversationSnapshot = { ...initial, messages: [
-    { sources: [{ title: 'Source', url: 'https://example.org' }], text: 'Done', role: 'assistant', id: '1' }
+    { sources: [{ title: 'Source', url: 'https://example.org' }], text: 'Done', role: 'assistant', id: '1', failed: undefined }
   ] };
+  const changed = { ...reordered.messages[0], text: 'Correction' };
   const { request } = await host(async function* () {
     yield initial;
     yield reordered;
-    yield { ...reordered, partial: 'Real change' };
+    yield { ...reordered, messages: [changed] };
   });
   const response = await request('/conversations/1/events?delta=1');
   expect(await response.text()).toBe(
     encode('snapshot', { snapshot: initial }) +
-    encode('delta', { revision: 1, edits: [['set', ['partial'], 'Real change']] })
+    encode('delta', { revision: 1, edits: [['set', ['messages'], [changed]]] })
   );
 });
 
