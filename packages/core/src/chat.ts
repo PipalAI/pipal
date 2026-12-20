@@ -1,4 +1,4 @@
-import { defineDoc, type TaskId } from '@earendil-works/pi-durable';
+import { defineDoc, type AgentState, type TaskId, type ToolRegistration } from '@earendil-works/pi-durable';
 import type { WebArtifactRef, WorkspaceChoice } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 import type { Worker } from './workers.ts';
@@ -17,6 +17,17 @@ export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
 export function workspacePin(meta: WorkspacePin): WorkspacePin {
   return { location: meta.location ?? 'none', ...(meta.project && { project: meta.project }),
     ...(meta.projectScope && { projectScope: meta.projectScope }), ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }) };
+}
+
+// Initial chats hide tools that require a saved ID. Release just that group's
+// declarations, keeping workspace grants and tools discovered through MCP.
+export function revealControls(agent: AgentState, tools: readonly ToolRegistration[]) {
+  const filter = agent.modelTools;
+  if (!filter || Array.isArray(filter) || !filter.remove) return;
+  const hidden = filter.remove;
+  if (tools.every(tool => hidden.includes(tool.name))) {
+    filter.remove = hidden.filter(name => !tools.some(tool => tool.name === name));
+  }
 }
 
 /** `timeLimit` marks a deadline abort until the conversation's next run. */

@@ -1,5 +1,6 @@
 import { openWorkspace, send } from './actions.ts';
 import { expect, test } from '@playwright/test';
+import { lastMessage } from '../faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -23,7 +24,7 @@ test('runs two tasks without a workspace while the parent continues, and cancels
   try {
     await withBrowserHost({ extensions: [extension], maxConcurrentRuns: 3, mockResponse: ctx => {
       const task = contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '').replace(/^<pipal_request_time>[\s\S]*?<\/pipal_request_time>\s*/, '');
-      const answered = ctx.messages.at(-1)?.role === 'toolResult';
+      const answered = lastMessage(ctx)?.role === 'toolResult';
       if (task === 'Compare pricing' || task === 'Check availability') {
         return answered ? fauxAssistantMessage(task + ' is finished.')
           : fauxAssistantMessage(fauxToolCall('research', { topic: task }), { stopReason: 'toolUse' });

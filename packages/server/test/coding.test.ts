@@ -62,7 +62,7 @@ it('lets Pipal inspect project files and rejects legacy writes and shell calls',
     fauxToolCall('bash', { command: 'echo changed > feature.txt' }),
     fauxToolCall('powershell', { command: 'Set-Content feature.txt changed' })
   ]);
-  expect(offered.sort()).toEqual(['read', 'ls', 'find', 'grep', 'create_routine', 'list_routines', 'update_routine', 'pause_routine', 'delete_routine'].sort());
+  expect(offered.sort()).toEqual(['read', 'ls', 'find', 'grep', 'create_routine', 'list_routines'].sort());
   expect(results.map(result => result.failed)).toEqual([false, true, true, true, true, true]);
   expect(results[0].text.trim()).toBe('original');
   expect(await readFile(join(project, 'feature.txt'), 'utf8')).toBe('original\n');
@@ -79,7 +79,7 @@ it('keeps host project access read-only and denies paths into private storage', 
     fauxToolCall('read', { path: '.env' }),
     fauxToolCall('write', { path: 'new.txt', content: 'unauthorized' })
   ]);
-  expect(offered.sort()).toEqual(['read', 'ls', 'find', 'grep', 'create_routine', 'list_routines', 'update_routine', 'pause_routine', 'delete_routine'].sort());
+  expect(offered.sort()).toEqual(['read', 'ls', 'find', 'grep', 'create_routine', 'list_routines'].sort());
   expect(results.map(result => result.failed)).toEqual([false, false, true, true, true]);
   expect(results[0].text.trim()).toBe('.gitignore');
   expect(results[2].text).not.toContain('private\n');

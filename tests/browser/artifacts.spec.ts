@@ -1,6 +1,7 @@
 import { openWorkspace, send } from './actions.ts';
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
+import { lastMessage } from '../faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
@@ -93,7 +94,7 @@ test('shows a child task’s artifact and revises it from the parent chat', asyn
   await withBrowserHost({
     extensions: [webArtifactsExtension], agent: { model: 'faux/faux-1', instructions: '' },
     mockResponse: ctx => {
-      const answered = ctx.messages.at(-1)?.role === 'toolResult';
+      const answered = lastMessage(ctx)?.role === 'toolResult';
       switch (contentText(ctx.messages.findLast(message => message.role === 'user')?.content ?? '').replace(/^<pipal_request_time>[\s\S]*?<\/pipal_request_time>\s*/, '')) {
         case 'Build the counter.':
           return answered ? fauxAssistantMessage('Published the counter.')

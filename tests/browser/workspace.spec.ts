@@ -1,5 +1,6 @@
 import { openWorkspace, send, streamSnapshot } from './actions.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { lastMessage } from '../faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -258,7 +259,7 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
   await withBrowserHost({
     extensions: [extension], workspaceApproval, agent,
     mockResponse: ctx => {
-      const answered = ctx.messages.at(-1)?.role === 'toolResult';
+      const answered = lastMessage(ctx)?.role === 'toolResult';
       if (contentText(ctx.messages.find(message => message.role === 'user')?.content ?? '').replace(/^<pipal_request_time>[\s\S]*?<\/pipal_request_time>\s*/, '') === 'Check the directory.') {
         return answered ? fauxAssistantMessage('Command finished.') : fauxAssistantMessage(fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' });
       }
@@ -316,7 +317,7 @@ test('stopping the response leaves a delegated approval visible until the task i
   await withBrowserHost({
     extensions: [extension], workspaceApproval, agent,
     mockResponse: ctx => {
-      const last = ctx.messages.at(-1);
+      const last = lastMessage(ctx);
       if (last?.role === 'toolResult') {
         if (last.toolName !== 'delegate') return fauxAssistantMessage('Done.');
         const id = contentText(last.content).match(/Task (\d+)/)![1];
@@ -353,7 +354,7 @@ test('a delayed Cancel from one tab cannot stop the follow-up requested in anoth
   await withBrowserHost({
     ...options,
     mockResponse: ctx => {
-      const last = ctx.messages.at(-1);
+      const last = lastMessage(ctx);
       if (last?.role === 'toolResult') {
         if (last.toolName === 'delegate') child = contentText(last.content).match(/Task (\d+)/)![1];
         return fauxAssistantMessage('Done.');

@@ -24,7 +24,7 @@ import type {
 import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
-import { Chat, checkWorkspaceRevision, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
   AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, messages, resumableTask, snapshot, summary,
   topLevelPages, type SpecialistRequests
@@ -228,6 +228,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   async function prepareChild(tx: Tx, parentId: ConversationId, parent: Metadata, childId: ConversationId, title: string) {
     const settings = await tx.doc(AgentDoc, parentId);
+    if (!parent.delegations?.length) revealControls(settings, workerControls);
+    // A child inherits model filters but never selects either built-in extension.
+    const childAgent = await tx.doc(AgentDoc, childId);
+    revealControls(childAgent, workerControls);
+    revealControls(childAgent, routines.controls);
     const pin = executionWorkspace(parent);
     await configure(tx, childId, { ...workerSettings(pin), model: settings.model, thinkingLevel: settings.thinkingLevel });
     const child = await tx.doc(Chat, childId);
@@ -262,6 +267,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
   });
   registry.install(routines.extension);
+  const workerControls = (workers.extension.tools ?? []).filter(tool => tool.name !== 'delegate');
+  const initiallyHidden = [...(routinesEnabled ? routines.controls : []), ...(delegationEnabled ? workerControls : [])];
   const direct = createDirectMessages(options.directMessenger);
   registry.install(direct.extension);
   // Pi calls execute again on a parked wake or a replay-safe recovery, without
@@ -372,6 +379,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return {
       ...modelSettings(input.model ?? agent.model ?? providers.defaultModel(), input.thinkingLevel, agent.thinkingLevel),
       ...grants(false, locations || location === 'none' ? backend : workspace, location),
+      ...(initiallyHidden.length && { modelTools: { remove: initiallyHidden } }),
       maxTurns: Math.min(agent.maxTurns ?? turnLimit, turnLimit)
     };
   }
@@ -988,6 +996,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       else delete meta.routineWorkspace;
       delete meta.switchedSinceRun;
       const execution = executionWorkspace(meta);
+      // A custom tool can reuse a built-in name after the extension is disabled.
+      if (!routinesEnabled) revealControls(agent, routines.controls);
+      if (!delegationEnabled) revealControls(agent, workerControls);
       await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location));
       delete meta.delegationWait;
       beginRun(meta, runTimeoutMs);

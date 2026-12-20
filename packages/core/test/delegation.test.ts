@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { lastMessage } from '../../../tests/faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
@@ -88,7 +89,7 @@ it('bounds active children, releases parent run slots while waiting, and returns
   const hold = blocker();
   let child = '';
   const runtime = await open({ maxConcurrentRuns: 1, extensions: [hold.extension], mockResponse: ctx => {
-    const input = text(ctx), last = ctx.messages.at(-1);
+    const input = text(ctx), last = lastMessage(ctx);
     if (input === 'start') {
       if (last?.role === 'toolResult') {
         if (last.toolName === 'delegate' && !child) {
@@ -117,7 +118,7 @@ it('bounds active children, releases parent run slots while waiting, and returns
 it('collects child artifacts and keeps their access within the owning conversation tree', async () => {
   let id = '';
   const runtime = await open({ extensions: [webArtifactsExtension], mockResponse: ctx => {
-    const input = text(ctx), last = ctx.messages.at(-1);
+    const input = text(ctx), last = lastMessage(ctx);
     if (input === 'parent') {
       if (last?.role !== 'toolResult') return tool('delegate', { task: 'publish' });
       if (last.toolName === 'delegate') { id = contentText(last.content).match(/Task (\d+)/)![1]; return tool('wait_delegate', { id }); }
@@ -146,7 +147,7 @@ it('keeps child artifacts in publication order across a restart, approval and ca
   const options: Partial<RuntimeOptions> = {
     extensions: [webArtifactsExtension, files], workspaceApproval: { scope: 'test', extensions: [files.name] },
     mockResponse(ctx) {
-      const input = text(ctx), last = ctx.messages.at(-1);
+      const input = text(ctx), last = lastMessage(ctx);
       if (input === 'start' || input === 'follow') {
         if (last?.role !== 'toolResult') return input === 'start' ? tool('delegate', { task: 'publish' })
           : tool('continue_delegate', { id: child, task: 'revise' });
@@ -190,7 +191,7 @@ it('reports a scheduled parent waiting on a child approval, without granting the
     execute: async () => { calls++; return {}; }
   })] });
   const runtime = await open({ extensions: [extension], workspaceApproval: { scope: 'same', extensions: [extension.name] }, mockResponse: ctx => {
-    const last = ctx.messages.at(-1);
+    const last = lastMessage(ctx);
     if (text(ctx) === 'scheduled') {
       if (last?.role !== 'toolResult') return tool('delegate', { task: 'write' });
       if (last.toolName === 'delegate') return tool('wait_delegate', { id: contentText(last.content).match(/Task (\d+)/)![1] });
@@ -213,7 +214,7 @@ it('reports a scheduled parent waiting on a child approval, without granting the
 it('omits delegation when disabled and rejects a forced unavailable call', async () => {
   const runtime = await open({ delegationEnabled: false, mockResponse: ctx => {
     expect(getCurrentTools(ctx.messages).map(t => t.name)).not.toContain('delegate');
-    return ctx.messages.at(-1)?.role === 'toolResult' ? done() : tool('delegate', { task: 'unavailable' });
+    return lastMessage(ctx)?.role === 'toolResult' ? done() : tool('delegate', { task: 'unavailable' });
   } });
   const chat = await runtime.create();
   await runtime.submit(chat.id, 'Try to delegate.', 'one');
@@ -230,7 +231,7 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   const offered: string[][] = [];
   const childPrompts: string[] = [];
   const mockResponse: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
-    const input = text(ctx), last = ctx.messages.at(-1);
+    const input = text(ctx), last = lastMessage(ctx);
     if (input === 'start' || input === 'follow') {
       if (last?.role !== 'toolResult') return input === 'start' ? tool('delegate', { task: 'first child turn' })
         : tool('continue_delegate', { id: child, task: 'second child turn' });
@@ -250,12 +251,13 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   await finished(runtime, parent.id);
   const original = child;
   await runtime.close();
-  runtime = await open({ dataDir: roots[0], agent: { instructions: 'New instructions.' }, extensions: [capability('new_tool')], mockResponse });
+  runtime = await open({ dataDir: roots[0], agent: { instructions: 'New instructions.' },
+    routinesEnabled: false, extensions: [capability('new_tool'), capability('update_routine')], mockResponse });
   await runtime.submit(parent.id, 'follow', 'follow', undefined, [], 'Europe/London');
   const result = await finished(runtime, parent.id);
   expect(child).toBe(original);
   expect(result.messages.findLast(m => m.name === 'wait_delegate')?.text).toContain('second child turn');
-  expect(offered).toEqual([['old_tool'], ['new_tool']]);
+  expect(offered).toEqual([['old_tool'], ['new_tool', 'update_routine']]);
   expect(childPrompts[0]).toContain('First instructions.');
   expect(childPrompts[1]).toContain('New instructions.');
   for (const prompt of childPrompts) expect(prompt).not.toMatch(/create_routine|wait_delegate|Delegate only/);

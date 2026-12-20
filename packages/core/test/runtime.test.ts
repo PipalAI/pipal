@@ -6,7 +6,9 @@ import {
   AgentDoc, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
   type AgentChange, type Conversation, type ConversationId
 } from '@earendil-works/pi-durable';
+import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { lastMessage } from '../../../tests/faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import type { UserMessage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -692,7 +694,7 @@ it('rejects invalid browser timezones and keeps the last accepted default across
 
 it('supplies the browser timezone to a model creating a 9 AM routine', async () => {
   const runtime = await open({ mockResponse: ctx => {
-    if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Scheduled.');
+    if (lastMessage(ctx)?.role === 'toolResult') return fauxAssistantMessage('Scheduled.');
     const prompt = getCurrentSystemPrompt(ctx.messages);
     const timezone = prompt.match(/browser timezone is ([^.]+)\./)?.[1];
     expect(timezone).toBe('Asia/Kolkata');
@@ -824,7 +826,7 @@ it('reports each conversation’s own settings when a routine continues a child 
   const runtime = await open({ delegationEnabled: true, mockResponse: ctx => {
     const task = inputText(ctx.messages.findLast(message => message.role === 'user'));
     prompts.set(task, getCurrentSystemPrompt(ctx.messages));
-    if (ctx.messages.at(-1)?.role !== 'toolResult') {
+    if (lastMessage(ctx)?.role !== 'toolResult') {
       if (task === 'Start') return fauxAssistantMessage(fauxToolCall('delegate', { task: 'First pass' }), { stopReason: 'toolUse' });
       if (task === 'Follow up') return fauxAssistantMessage(fauxToolCall('continue_delegate', { id: child, task: 'Second pass' }), { stopReason: 'toolUse' });
     }
@@ -1797,8 +1799,10 @@ const serviceRoutine = {
 } satisfies RoutineInput;
 // The faux model requests the tool named by each user message, then reads its result.
 const routineScript: NonNullable<RuntimeOptions['mockResponse']> = ctx => {
-  expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(routineToolNames));
-  if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+  const last = lastMessage(ctx);
+  const created = last?.role === 'toolResult' && last.toolName === 'create_routine' && !last.isError;
+  expect(getCurrentTools(ctx.messages).map(tool => tool.name)).toEqual(expect.arrayContaining(created ? routineToolNames : routineToolNames.slice(0, 2)));
+  if (last?.role === 'toolResult') return fauxAssistantMessage('Done.');
   const { name, args } = JSON.parse(inputText(ctx.messages.findLast(message => message.role === 'user')));
   return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
 };
@@ -1809,6 +1813,36 @@ async function routineCall(runtime: PipalRuntime, chat: string, name: string, ar
   expect(result).toBeDefined();
   return result;
 }
+
+it('adds tools after the first routine and delegation and keeps discoveries across restarts', async () => {
+  const docs = defineTool({ name: 'lookup_docs', description: 'Look up documentation.', parameters: obj({}),
+    deferred: true, replay: 'safe', async execute() { return {}; } });
+  const seen: string[][] = [];
+  const calls = [fauxToolCall('tool_search', { query: 'documentation' }), fauxToolCall('create_routine', morningRoutine),
+    fauxToolCall('delegate', { task: 'Review' })];
+  const options: Partial<RuntimeOptions> = {
+    delegationEnabled: true, extensions: [defineExtension({ name: 'docs', tools: [docs] }), createToolSearchExtension()],
+    mockResponse: ctx => {
+      if (inputText(ctx.messages.findLast(m => m.role === 'user')) === 'Review') return fauxAssistantMessage('OK');
+      seen.push(getCurrentTools(ctx.messages).map(t => t.name));
+      const call = calls.shift();
+      return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Done.');
+    }
+  };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Start', 'start');
+  await until(runtime, id, 'worker completion', s => s.status === 'idle' && s.delegations?.[0].status === 'completed' ? true : undefined);
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.submit(id, 'Continue', 'continue');
+  await settled(runtime, id);
+  const initial = ['tool_search', 'create_routine', 'list_routines', 'delegate'];
+  const discovered = [...initial, docs.name];
+  const scheduled = [...discovered, 'update_routine', 'pause_routine', 'delete_routine'];
+  const all = [...scheduled, 'continue_delegate', 'delegation_status', 'wait_delegate', 'cancel_delegate'];
+  expect(seen).toEqual([initial, discovered, scheduled, all, all]);
+});
 
 it('creates and manages routines from chat without a workspace or enabled extensions', async () => {
   const runtime = await open({ extensions: [], mockResponse: routineScript });
@@ -1891,6 +1925,9 @@ it('rejects invalid schedules and keeps routine tools scoped to the calling chat
   const owner = await runtime.create(), stranger = await runtime.create();
   const saved = await runtime.routines.create(owner.id, morningRoutine);
   expect(JSON.parse((await routineCall(runtime, stranger.id, 'list_routines')).text)).toEqual({ routines: [] });
+  expect(await routineCall(runtime, stranger.id, 'delete_routine', { id: saved.id, revision: saved.revision }))
+    .toMatchObject({ failed: true, text: expect.stringContaining('not available') });
+  const own = await runtime.routines.create(stranger.id, morningRoutine);
   for (const [name, args] of [
     ['update_routine', { ...morningRoutine, id: saved.id, revision: saved.revision }],
     ['pause_routine', { id: saved.id, revision: saved.revision, paused: true }],
@@ -1905,7 +1942,7 @@ it('rejects invalid schedules and keeps routine tools scoped to the calling chat
   ]) {
     expect(await routineCall(runtime, stranger.id, 'create_routine', { ...morningRoutine, schedule })).toMatchObject({ failed: true });
   }
-  expect(await runtime.routines.list(stranger.id)).toEqual([]);
+  expect(await runtime.routines.list(stranger.id)).toEqual([own]);
   expect(await runtime.routines.list(owner.id)).toEqual([saved]);
 });
 
@@ -1929,7 +1966,7 @@ it('offers manual scheduling when disabled and restores native scheduling on res
 
   runtime = await open({ ...options, dataDir: roots[0], routinesEnabled: true, mockResponse: ctx => {
     prompt = getCurrentSystemPrompt(ctx.messages);
-    const last = ctx.messages.at(-1);
+    const last = lastMessage(ctx);
     if (last?.role !== 'toolResult') return fauxAssistantMessage(fauxToolCall('list_routines', {}), { stopReason: 'toolUse' });
     if (last.toolName === 'list_routines' && JSON.parse(contentText(last.content)).routines.length === 0) {
       return fauxAssistantMessage(fauxToolCall('create_routine', morningRoutine), { stopReason: 'toolUse' });
@@ -2341,7 +2378,7 @@ it('shows an idle parent the child approval required after revoking YOLO', async
   const runtime = await open({
     extensions: [extension], workspaceApproval, delegationEnabled: true,
     mockResponse: async ctx => {
-      if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+      if (lastMessage(ctx)?.role === 'toolResult') return fauxAssistantMessage('Done.');
       const parent = getCurrentTools(ctx.messages).some(tool => tool.name === 'delegate');
       if (!parent) await release.promise;
       return fauxAssistantMessage(parent ? fauxToolCall('delegate', { task: 'Check' }) : fauxToolCall('bash', { command: 'pwd' }), { stopReason: 'toolUse' });
@@ -2374,7 +2411,7 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
       projects: [{ id: 'source', directory: '/src', scope: 'source-1' }] },
     mockResponse: ctx => {
       const text = inputText(ctx.messages.findLast(m => m.role === 'user'));
-      const last = ctx.messages.at(-1);
+      const last = lastMessage(ctx);
       const call = (name: string, args: Record<string, string | number>) =>
         fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
       if (last?.role === 'toolResult') {
@@ -2385,7 +2422,9 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
         }
         return fauxAssistantMessage(result);
       }
-      if (text === 'launch') return call('delegate', {  task: 'compile' });
+      if (text === 'launch') return call('delegate', { task: 'compile' });
+      if (text === 'another') return call('delegate', { task: 'separate' });
+      if (text === 'separate') return fauxAssistantMessage('Done.');
       if (text === 'collect') return call('wait_delegate', { id: handle, seconds: 60 });
       if (text === 'follow up') return call('continue_delegate', { id: handle, task: 'health check' });
       if (text === 'expire worker') return call('continue_delegate', { id: handle, task: 'slow' });
@@ -2395,13 +2434,15 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
     }
   };
   let runtime = await open(options);
+  const stranger = await runtime.create();
+  await runtime.submit(stranger.id, 'another', 'another');
+  await until(runtime, stranger.id, 'unrelated task', s => s.status === 'idle' && s.delegations?.[0].status === 'completed' ? true : undefined);
   const parent = await runtime.create();
   await runtime.submit(parent.id, 'launch', 'launch');
   const timedWait = await settled(runtime, parent.id);
   expect(timedWait.messages.at(-1)?.text).toContain('waiting');
   expect(timedWait.delegations?.[0]?.approvals).toHaveLength(1);
   expect((await runtime.get(handle)).project).toBe('source');
-  const stranger = await runtime.create();
   await runtime.submit(stranger.id, 'inspect', 'inspect');
   expect((await settled(runtime, stranger.id)).messages.at(-1)?.text).toContain('from this chat');
   await runtime.close();
@@ -2600,7 +2641,7 @@ it('blocks switching during independent work and prevents continuing a child und
   const { options, calls } = switchingFixture();
   let childId = '';
   const runtime = await open({ ...options, delegationEnabled: true, mockResponse: (ctx, ...rest) => {
-    if (ctx.messages.at(-1)?.role === 'toolResult') return fauxAssistantMessage('Done.');
+    if (lastMessage(ctx)?.role === 'toolResult') return fauxAssistantMessage('Done.');
     if (!getCurrentTools(ctx.messages).some(tool => tool.name === 'delegate')) return runScript(ctx, ...rest);
     const call = childId ? fauxToolCall('continue_delegate', { id: childId, task: 'again' }) : fauxToolCall('delegate', { task: 'first' });
     return fauxAssistantMessage(call, { stopReason: 'toolUse' });

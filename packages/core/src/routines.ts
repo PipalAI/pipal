@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
-  LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
+  AgentDoc, LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
   type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { bool, lit, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
@@ -15,7 +15,7 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, checkWorkspaceRevision, workspacePin, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type WorkspacePin } from './chat.ts';
 import { topLevelPages } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
@@ -313,7 +313,9 @@ export function createRoutines(options: {
   async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false) {
     const state = await tx.doc(Routines, id);
     const chat = await tx.doc(Chat, id);
+    const first = !state.items.length;
     const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat, fromTool);
+    if (item && first) revealControls(await tx.doc(AgentDoc, id), controls);
     const result = item && await present(tx, id, item);
     await rearm(tx, id, state);
     return result;
@@ -413,7 +415,7 @@ export function createRoutines(options: {
   const updateParameters: typeof withCondition = options.checkService ? withCondition : obj(patchFields);
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
-      // Create and update are offered together. Describe the shared formats once and validate both calls in full.
+      // Update always has create alongside it. Describe the shared formats once and validate both calls in full.
       description: 'Schedule a self-contained prompt in this chat even with the browser closed. Runs with the current model in the workspace selected now. Switching workspaces resets automatic approvals. Reuses an identical active routine in this workspace revision. Confirm only on success using nextRunLocal.'
         + ' Use an IANA timezone (e.g. Asia/Kolkata). For once, set a future unambiguous localTime (YYYY-MM-DDTHH:mm, no offset). For cron, use five numeric fields (minute hour day-of-month month day-of-week, e.g. 0 7 * * * for 7 AM daily).'
         + (options.checkService ? ' Service conditions require cron. Watch a host systemd service or launchd label (default scope system). Run on active/inactive changes after the first stable check.' : ''),
@@ -463,8 +465,9 @@ export function createRoutines(options: {
       description: 'Delete on user request. Stops future runs only.',
       parameters: obj(reference), execute: ({ id, revision }, api, ctx) => mutate(api, ctx, removeChange(id, revision), id) })
   ] });
+  const controls = (extension.tools ?? []).filter(tool => tool.name !== 'create_routine' && tool.name !== 'list_routines');
   return {
-    extension,
+    extension, controls,
     /** Pause the routines of an archived chat. Only for a chat with routines (`hasRoutines()`): this creates the document. */
     async archive(tx: Tx, id: ConversationId) {
       const state = await tx.doc(Routines, id);
