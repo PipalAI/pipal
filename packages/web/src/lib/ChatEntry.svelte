@@ -1,7 +1,23 @@
+<script module lang="ts">
+  let Markdown = $state.raw<typeof import('./Markdown.svelte').default | null>();
+  let loading: Promise<void> | undefined;
+
+  export function loadMarkdown() {
+    return loading ??= import('./Markdown.svelte').then(
+      module => { Markdown = module.default; },
+      () => { Markdown = null; }
+    );
+  }
+
+  // On failure the escaped text is the final layout. Message links can still land on it.
+  export function markdownReady() {
+    return Markdown !== undefined;
+  }
+</script>
+
 <script lang="ts">
   import type { ChatMessage } from '@pipal/core/contracts';
   import ToolActivity from './ToolActivity.svelte';
-  import MessageText from './MessageText.svelte';
   import Mark from './Mark.svelte';
   import MessageActions from './MessageActions.svelte';
   import SearchActivity from './SearchActivity.svelte';
@@ -9,7 +25,7 @@
   import WebArtifact from './WebArtifact.svelte';
 
   let { msg, anchor, assistantName, userName }: {
-    msg: ChatMessage; anchor: boolean; assistantName: string; userName: string;
+    msg: Omit<ChatMessage, 'id'> & { id?: string }; anchor: boolean; assistantName: string; userName: string;
   } = $props();
   let messageId = $derived(anchor ? msg.id : undefined);
 </script>
@@ -29,9 +45,18 @@
       <div class="speaker">System</div>
       <div class="plain">{msg.text}</div>
     {:else}
-      <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
+      <!-- Switching position on the same speaker suppresses scroll anchoring in Chromium. -->
+      {#if msg.id === undefined}
+        <div class="speaker"><Mark size={20} />{assistantName} · generating</div>
+      {:else}
+        <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
+      {/if}
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
-      {#if msg.text}<MessageText text={msg.text} />{/if}
+      {#if msg.text && Markdown}
+        <Markdown text={msg.text}/>
+      {:else if msg.text}
+        <div class="plain">{msg.text}</div>
+      {/if}
       {const sources = $derived(msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url)))}
       {#if sources?.length}
         <div class="sources">
@@ -41,7 +66,7 @@
           {/each}</ul>
         </div>
       {/if}
-      {#if msg.text.trim()}
+      {#if msg.id !== undefined && msg.text.trim()}
         <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} assistant/>
       {/if}
     {/if}

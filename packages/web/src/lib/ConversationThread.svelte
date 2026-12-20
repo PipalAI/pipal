@@ -6,7 +6,7 @@
   import { createScrollFollower } from './scroll-follow';
   import type { ChatWorkspace, MessageJump } from './chat-workspace.svelte';
   import DelegateTranscript from './DelegateTranscript.svelte';
-  import { loadMarkdown, markdownReady } from './MessageText.svelte';
+  import { loadMarkdown, markdownReady } from './ChatEntry.svelte';
   import Icon from './Icon.svelte';
   import SentMessage from './SentMessage.svelte';
   import TranscriptView from './TranscriptView.svelte';

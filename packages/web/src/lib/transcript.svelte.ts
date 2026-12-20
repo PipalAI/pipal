@@ -5,7 +5,7 @@ type Page = Pick<ConversationSnapshot, 'messages' | 'before'>;
 export type ToolCall = NonNullable<ChatMessage['calls']>[number];
 type LiveTool = ConversationSnapshot['liveTools'][number];
 type Row =
-  | { kind: 'message'; key: string; message: ChatMessage }
+  | { kind: 'message'; key: string | symbol; message: ChatMessage }
   | { kind: 'tools'; key: string; calls: ToolCall[] };
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
@@ -19,6 +19,8 @@ export class Transcript {
   #history = $state.raw<Page>();
   before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
   messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
+
+  partialKey = $state.raw<symbol>();
 
   // Stable row objects keep Svelte from updating every earlier entry on each append.
   #messageRows = new WeakMap<ChatMessage, Row>();
@@ -83,7 +85,22 @@ export class Transcript {
 
   apply(next: ConversationSnapshot, retainDisplaced = false) {
     // Persisted messages are immutable. Stream updates usually change only live output.
-    if (next.messages !== this.snapshot?.messages) this.#recent = this.#mergeWindow(next, retainDisplaced);
+    const previous = this.snapshot;
+    if (next.messages !== previous?.messages) this.#recent = this.#mergeWindow(next, retainDisplaced);
+    const tail = next.messages.at(-1);
+    const lastId = previous?.messages.at(-1)?.id;
+    if (next.partial) {
+      if (!this.partialKey || lastId !== tail?.id || previous?.runId !== next.runId) this.partialKey = Symbol();
+    } else if (this.partialKey) {
+      // Only the immediate successor can inherit the partial. Moving a live
+      // delegation or search across it would lose focus inside that activity.
+      if (previous && tail?.role === 'assistant' && tail.text === previous.partial
+        && next.messages.at(-2)?.id === lastId && (next.runId === undefined || next.runId === previous.runId)
+        && !next.delegations?.length && !next.liveSearches?.length) {
+        this.#messageRows.set(tail, { kind: 'message', key: this.partialKey, message: tail });
+      }
+      this.partialKey = undefined;
+    }
     this.snapshot = next;
   }
 

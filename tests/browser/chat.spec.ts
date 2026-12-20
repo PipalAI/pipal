@@ -1339,6 +1339,36 @@ test('keeps the transcript in place after a small upward scroll while a tool str
   await expect.poll(() => scrollTop(transcript)).toBeGreaterThan(resumed + 30);
 });
 
+test('preserves selection and code controls when the running reply is saved', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Promote reply']);
+  const text = '~~~js\nfirst()\n~~~\n\n~~~js\nsecond()\n~~~';
+  snapshot.status = 'running';
+  snapshot.messages = [{id:'1.0', role:'assistant', text}];
+  snapshot.partial = text;
+  await openSnapshot(page, harness, snapshot);
+  const live = page.locator('.thread > article:not([data-message-id]) .markdown');
+  const original = await live.evaluateHandle(root => {
+    const wrap = root.querySelector<HTMLButtonElement>('[aria-label="Wrap long lines"]')!;
+    wrap.click();
+    wrap.focus({preventScroll:true});
+    const code = root.querySelector('pre code')!.firstChild!;
+    getSelection()!.setBaseAndExtent(code, 0, code, 5);
+    return {root, wrap, code};
+  });
+
+  snapshot.status = 'idle';
+  snapshot.partial = '';
+  snapshot.messages.push({id:'2.0', role:'assistant', text});
+  const saved = page.locator('[data-message-id="2.0"]');
+  await expect(saved.getByRole('button', {name:'Copy Markdown'})).toHaveCount(1);
+  expect(await saved.evaluate((article, {root, wrap, code}) => ({
+    retained:article.querySelector('.markdown') === root,
+    focused:document.activeElement === wrap,
+    selected:getSelection()?.anchorNode === code && getSelection()?.toString() === 'first',
+    wrapping:Array.from(article.querySelectorAll('[aria-pressed]'), b => b.getAttribute('aria-pressed'))
+  }), original)).toEqual({retained:true, focused:true, selected:true, wrapping:['true','false']});
+});
+
 test('shows live search actions and restores the saved steps and sources on reload', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Search activity']);
   snapshot.status = 'running';

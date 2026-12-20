@@ -290,7 +290,8 @@
     }
 
     const retainedEnd = incremental ? settledEnd : null;
-    const bars = (incremental ? openBars : root.querySelectorAll('.code-bar')).values();
+    // A rewrite can put unrelated code at the same index. Drop its old copy and wrap state.
+    const bars = (!append ? [] : incremental ? openBars : root.querySelectorAll('.code-bar')).values();
     const focused = document.activeElement;
 
     let prefix: DocumentFragment | undefined;

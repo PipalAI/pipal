@@ -124,6 +124,21 @@ test('rebuilds a rewritten reply and can settle subsequent appends', async ({ pa
   expect(result).toEqual({ replaced: true, retained: true, matches: true });
 });
 
+test('clears code copy feedback when a reply is rewritten', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { update } = window.markdownFixture;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } });
+    const copy = () => document.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!;
+    update('~~~js\noriginal()\n~~~');
+    copy().click();
+    await Promise.resolve();
+    const before = copy().textContent;
+    update('~~~ts\ncorrected()\n~~~');
+    return { before, after: copy().textContent };
+  });
+  expect(result).toEqual({ before: 'Copied', after: 'Copy' });
+});
+
 test('keeps settled DOM and selection and preserves open code controls', async ({ page }) => {
   const result = await page.evaluate(() => {
     const { update } = window.markdownFixture;

@@ -4,7 +4,6 @@
   import type { Transcript } from './transcript.svelte';
   import { describeCompaction, describeRetry } from './status-text';
   import ChatEntry from './ChatEntry.svelte';
-  import MessageText from './MessageText.svelte';
   import Mark from './Mark.svelte';
   import SearchActivity from './SearchActivity.svelte';
   import ToolActivity from './ToolActivity.svelte';
@@ -20,6 +19,12 @@
 
   let snapshot = $derived(transcript.snapshot);
   let delegations = $derived(snapshot?.delegations);
+  const live = { kind: 'live', key: Symbol() } as const;
+  let hasActivity = $derived(!!(delegations?.length || snapshot?.liveSearches?.length));
+  let rows = $derived(hasActivity ? [...transcript.rows, live] : transcript.rows);
+  // Keep the row stable across chunks. Only its text depends on the current snapshot.
+  const draft = { role: 'assistant' as const, get text() { return snapshot!.partial; } };
+  let partial = $derived(transcript.partialKey && { kind: 'message' as const, key: transcript.partialKey, message: draft });
   let delegateIds = $derived(delegations && new Set(delegations.map(child => child.conversationId)));
   let waitingOnCompaction = $derived(snapshot?.compactions?.some(task => task.blocking));
   let scheduled = $derived(!!(snapshot?.retry || snapshot?.compactions?.some(task => task.retry)));
@@ -34,8 +39,15 @@
   });
 </script>
 
-{#each transcript.rows as row (row.key)}
-  {#if row.kind === 'tools'}
+{#each partial ? [...rows, partial] : rows as row (row.key)}
+  {#if row.kind === 'live'}
+    {#if delegateActivity}
+      {#each delegations ?? [] as child (child.conversationId)}
+        {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting' || child.status === 'stopping')}
+      {/each}
+    {/if}
+    {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
+  {:else if row.kind === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
   {:else if delegateActivity && row.message.role === 'tool' && row.message.delegation}
     {#if !delegateIds?.has(row.message.delegation.conversationId)}
@@ -46,15 +58,7 @@
   {/if}
 {/each}
 {#if snapshot}
-  {#if delegateActivity}
-    {#each delegations ?? [] as child (child.conversationId)}
-      {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting' || child.status === 'stopping')}
-    {/each}
-  {/if}
-  {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
-  {#if snapshot.partial}
-    <article><div class="speaker"><Mark size={20} />{assistantName} · generating</div><MessageText text={snapshot.partial}/></article>
-  {:else if waitingFor && snapshot.status === 'running' && !snapshot.retry && !waitingOnCompaction && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
+  {#if !snapshot.partial && waitingFor && snapshot.status === 'running' && !snapshot.retry && !waitingOnCompaction && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
     <div class="waiting-response" role="status"><Mark size={20} /> Waiting for {waitingFor}…</div>
   {/if}
   {#if connected}
