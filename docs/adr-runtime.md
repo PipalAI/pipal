@@ -34,6 +34,8 @@ Pi Durable 1.10.0 classifies transient generation errors by their message and re
 
 The same patch sends the first visible text update without waiting for the 100 ms batch. Its `beforeSummarize` hook exposes just the selected history before each summary attempt. Pipal supplies missing links within a shared budget and labels failed tools. For long tool results it keeps the beginning and end within Pi’s 2,000-character allowance, so the summary can include exit codes and continuation offsets. Pi handles retries, accounting and summary placement. [Citation projection](../packages/core/src/search-metadata.ts) · [Summary request test](../packages/core/test/responses-search.test.ts)
 
+The SQLite part of the patch reads a document, its most recent checkpoint at the requested revision, and any later edits through that revision in one statement. This gives the reader a consistent snapshot while another connection holds the write lock. [Concurrent read test](../packages/core/test/sqlite.test.ts)
+
 `pnpm spike` creates fresh temporary stores, runs the production adapter in child processes and removes the fixtures after verification. It uses Pi AI's local faux provider. The same scenarios run under `pnpm test`.
 
 - During a model call, the driver waits for live text before sending SIGKILL. A fresh process resumes the conversation and the provider supplies a new answer. The driver checks the original title, model, submission ID, single user entry and completed reply.

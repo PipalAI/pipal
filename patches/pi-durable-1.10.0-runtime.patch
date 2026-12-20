@@ -173,3 +173,63 @@ diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
                      timestamp: now,
                  },
              ];
+diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
+--- a/dist/storage/sqlite/storage.js
++++ b/dist/storage/sqlite/storage.js
+@@ -410,8 +410,8 @@
+     }
+     async document(id, at, _context) {
+         this.assertOpen();
+-        // The record and revision queries must observe one committed state; a commit between them can replace the base.
+-        return this.db.transaction((transaction) => this.materializeDocument(transaction, id, at));
++        // Read the record, its latest base and subsequent deltas in one SQLite snapshot.
++        return this.materializeDocument(this.db, id, at);
+     }
+     async scanDocuments(query, limit, cursor, _context) {
+         this.assertOpen();
+@@ -468,30 +468,34 @@
+         return row === undefined ? undefined : parseJson(row.record);
+     }
+     async materializeDocument(executor, id, at) {
+-        const row = await executor.get(`SELECT record FROM ${this.schema.tables.documents} WHERE id = ?`, id);
+-        if (row === undefined)
++        const upper = at === "current" ? Number.MAX_SAFE_INTEGER : at;
++        const { documents, documentRevisions } = this.schema.tables;
++        // LEFT JOIN keeps a missing base distinct from a missing document. Avoid repeating the record per delta.
++        const rows = await executor.all(`SELECT CASE WHEN r.kind IS NOT 'delta' THEN d.record END AS record,
++                r.kind, r.version, r.content FROM ${documents} d
++                LEFT JOIN ${documentRevisions} r ON r.document_id = d.id AND r.seq BETWEEN
++                    (SELECT MAX(seq) FROM ${documentRevisions} WHERE document_id = d.id AND kind = 'base' AND seq <= ?) AND ?
++                WHERE d.id = ? ORDER BY r.seq`, upper, upper, id);
++        const base = rows[0];
++        if (!base)
+             return undefined;
+-        const record = parseJson(row.record);
++        const record = parseJson(base.record);
+         if (at !== "current" && isCurrentOnly(record)) {
+             throw new StorageRequestError(`Document ${id} does not retain historical content`);
+         }
+         if (!isAliveAt(record, at))
+             return undefined;
+-        const upper = at === "current" ? Number.MAX_SAFE_INTEGER : at;
+-        const base = await executor.get(`SELECT seq, kind, version, content FROM ${this.schema.tables.documentRevisions}
+-				WHERE document_id = ? AND kind = 'base' AND seq <= ? ORDER BY seq DESC LIMIT 1`, id, upper);
+-        if (base === undefined)
++        if (base.kind !== "base")
+             throw new Error(`Document ${id} is missing a required base`);
+         let value = parseJson(base.content);
+-        const tail = await executor.all(`SELECT seq, kind, version, content FROM ${this.schema.tables.documentRevisions}
+-				WHERE document_id = ? AND seq > ? AND seq <= ? ORDER BY seq`, id, base.seq, upper);
+-        for (const revision of tail) {
++        for (let i = 1; i < rows.length; i++) {
++            const revision = rows[i];
+             if (revision.kind !== "delta" || revision.version !== base.version) {
+                 throw new Error(`Document ${id} crosses a stored version boundary without a base`);
+             }
+             value = apply(value, parseJson(revision.content));
+         }
+-        return { record, version: base.version, value, deltasSinceBase: tail.length };
++        return { record, version: base.version, value, deltasSinceBase: rows.length - 1 };
+     }
+     candidateNextId(writes) {
+         let nextId = this.nextId;
