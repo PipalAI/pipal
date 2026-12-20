@@ -14,6 +14,7 @@ const maxResponseBytes = 1024 * 1024;
 const maxResults = 5;
 const maxExcerptChars = 1500;
 const maxPageChars = 24_000;
+const maxResultBytes = 50 * 1024; // Pi Durable truncates larger text outputs, breaking JSON.
 const exaRequestId = 1;
 const exaReply = compile(obj({
   jsonrpc: oneOf(['2.0']), id: int(),
@@ -116,10 +117,29 @@ function publicationDate(raw: string) {
   } catch { return; }
 }
 
+function prefixOf(text: string, end: number) {
+  return text.slice(0, end).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+// Try the full result first, then find the longest prefix that fits including JSON escapes.
+function webResult(limit: number, build: (end: number) => object) {
+  const render = (end: number) => jsonToolResult(build(end));
+  const fits = (result: ReturnType<typeof render>) => Buffer.byteLength(result.output[0].text) <= maxResultBytes;
+  const full = render(limit);
+  if (fits(full)) return full;
+  let low = 0, high = limit;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (fits(render(mid))) low = mid;
+    else high = mid;
+  }
+  return render(low);
+}
+
 // Prefer a nearby word boundary to avoid turning "$100" into "$10".
 function searchExcerpt(text: string) {
-  if (text.length <= maxExcerptChars) return { excerpt: text };
-  const prefix = text.slice(0, maxExcerptChars);
+  if (text.length <= maxExcerptChars) return { excerpt: text.toWellFormed() };
+  const prefix = prefixOf(text, maxExcerptChars);
   const excerpt = /\s/.test(text[maxExcerptChars]) ? prefix : prefix.replace(/\s\S{1,80}$/, '');
   return { excerpt: excerpt.trimEnd().toWellFormed(), truncated: true };
 }
@@ -142,7 +162,7 @@ function exaSearchResults(reply: ReturnType<typeof parseExaReply>) {
     if (!url) return [];
     const excerpt = output.slice(header.index + prefix.length, hits[index + 1]?.index)
       .replace(/^\n(?:Highlights:\n|Text: )/, '').trim().replace(/\n{3,}/g, '\n\n');
-    return [{ title: title.trim().slice(0, 256).toWellFormed(), url, published: publicationDate(published), ...searchExcerpt(excerpt) }];
+    return [{ title: prefixOf(title.trim(), 256).toWellFormed(), url, published: publicationDate(published), ...searchExcerpt(excerpt) }];
   });
 }
 
@@ -168,7 +188,9 @@ export const publicWebExtension = defineExtension({
         const reply = contentType === 'text/event-stream'
           ? await readExaReplyEvent(body)
           : parseExaReply(await text(body));
-        return jsonToolResult({ results: exaSearchResults(reply) });
+        const results = exaSearchResults(reply);
+        return webResult(results.length, end => end === results.length
+          ? { results } : { results: results.slice(0, end), truncated: true });
       }
     }),
     defineTool({
@@ -186,7 +208,9 @@ export const publicWebExtension = defineExtension({
         if ((contentType && contentType !== 'text/plain' && contentType !== 'text/markdown') || !content.trim()) {
           throw new Error('Jina Reader could not extract this public page.');
         }
-        return jsonToolResult({ url: source, content: content.slice(0, maxPageChars), truncated: content.length > maxPageChars });
+        return webResult(Math.min(content.length, maxPageChars), end => ({
+          url: source, content: prefixOf(content, end), truncated: end < content.length
+        }));
       }
     })
   ]

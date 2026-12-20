@@ -14,6 +14,7 @@ async function invoke(name: string, args: object, signal?: AbortSignal) {
   const result = await tool.execute(args as Args[0], {} as Args[1], { abortSignal: signal } as Args[2]);
   const part = result.output?.[0];
   if (part?.type !== 'text') throw new Error('Expected a text result.');
+  expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(50 * 1024);
   return JSON.parse(part.text);
 }
 
@@ -265,4 +266,35 @@ it('reports malformed responses and RPC, tool, and transport errors safely', asy
   await expect(invoke('search_public_web', { query: 'test' })).rejects.toThrow(/^Exa returned HTTP 403\.$/);
   await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Could not reach Jina Reader\.$/);
   await expect(invoke('read_url', { url: 'https://docs.example.org' })).rejects.toThrow(/^Jina Reader could not extract this public page\.$/);
+});
+
+it('keeps a complete prefix of Exa hits when encoded URLs and escaped snippets exceed Pi’s limit', async () => {
+  const url = 'https://docs.example.org/' + '中'.repeat(4000);
+  const excerpt = '\x01'.repeat(1500);
+  const hit = exaHit('Guide', url, 'Text: ' + excerpt);
+  request.mockResolvedValue(Response.json(exaReply([hit, hit].join('\n\n---\n\n'))));
+  await expect(invoke('search_public_web', { query: 'guide' })).resolves.toEqual({
+    results: [{ title: 'Guide', url: new URL(url).href, excerpt }], truncated: true
+  });
+});
+
+it('keeps whole emoji at the Jina and Exa character limits', async () => {
+  const url = 'https://docs.example.org/';
+  const page = 'x'.repeat(23_999), title = 'x'.repeat(255), excerpt = 'x'.repeat(1499);
+  request.mockResolvedValueOnce(new Response(page + '🙂'))
+    .mockResolvedValueOnce(Response.json(exaReply(exaHit(title + '🙂', url, 'Text: ' + excerpt + '🙂'))));
+  await expect(invoke('read_url', { url })).resolves.toEqual({ url, content: page, truncated: true });
+  await expect(invoke('search_public_web', { query: 'guide' })).resolves.toEqual({
+    results: [{ title, url, excerpt, truncated: true }]
+  });
+});
+
+it('keeps exact-fit Jina JSON and flags clipping one byte over Pi’s limit', async () => {
+  const url = 'https://docs.example.org/';
+  const prefix = '中ह🙂\x01"\\'.repeat(2500);
+  const bytes = Buffer.byteLength(JSON.stringify({ url, content: prefix, truncated: false }));
+  const content = prefix + 'a'.repeat(50 * 1024 - bytes);
+  request.mockResolvedValueOnce(new Response(content)).mockResolvedValueOnce(new Response(content + 'a'));
+  await expect(invoke('read_url', { url })).resolves.toEqual({ url, content, truncated: false });
+  await expect(invoke('read_url', { url })).resolves.toEqual({ url, content, truncated: true });
 });
