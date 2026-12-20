@@ -139,8 +139,11 @@
       busy = false;
       await tick();
       if (focus && open && (!narrow || wasOpen || view === 'new')) {
-        if (draft && !preview) editor?.focus();
+        if (draft) editor?.focus();
         else search?.focus({ preventScroll: true });
+      } else if (open && narrow && draft && document.activeElement === document.body) {
+        // Loading the note removed the focused search box. Keep focus in the modal.
+        editor?.focus(view === 'note');
       }
     }
   }

@@ -8,6 +8,7 @@
 
   let { draft, preview, wrapCode, changed, save, busy = false } = $props();
   let textarea = $state();
+  let scroller;
   let composing = $state(false);
   let previous = [];
 
@@ -16,7 +17,9 @@
     return previous;
   }
 
-  export function focus() { textarea?.focus({ preventScroll: true }); }
+  export function focus(edit = true) {
+    (edit && textarea ? textarea : scroller)?.focus({ preventScroll: true });
+  }
 
   function keys(event) {
     if (event.isComposing || event.altKey || busy) return;
@@ -66,7 +69,8 @@
   }
 </script>
 
-<div class="scroll">
+<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard readers can scroll a preview containing links or tasks.) -->
+<div class="scroll" bind:this={scroller} tabindex={preview ? 0 : -1} role="region" aria-label={preview ? 'Note preview' : 'Note content'}>
   {#if preview}
     <div class={['preview', { wrapped:wrapCode }]} onchange={check}>
       {@html renderMarkdown(draft.body) || '<p>Nothing to preview yet.</p>'}
@@ -88,7 +92,7 @@
 
 <style>
   .scroll { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; }
-  .scroll:has(textarea:focus-visible) { outline:2px solid var(--note-accent-ink); outline-offset:-2px; }
+  .scroll:focus-visible,.scroll:has(textarea:focus-visible) { outline:2px solid var(--note-accent-ink); outline-offset:-2px; }
   .editor { position:relative; min-height:100%; }
   textarea,.paint { margin:0; border:0; padding:1rem 1.1rem 3rem; font:400 var(--shade-code,.8125rem)/1.65 var(--pipal-font-mono);
     letter-spacing:0; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:4; font-variant-ligatures:none;

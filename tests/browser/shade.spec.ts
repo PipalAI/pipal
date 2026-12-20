@@ -15,6 +15,28 @@ test('keeps the new-chat readout and message box in view on short screens', asyn
   }
 });
 
+test('keeps focus inside Enabled features and restores it without sending a draft', async ({ page, harness, message }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await openWorkspace(page, harness);
+  await message.fill('Unsent draft');
+  const trigger = page.getByRole('button', { name: 'Enabled features' });
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Enabled features' });
+  await expect(dialog.getByRole('button', { name: 'Close features' })).toBeFocused();
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => dialog.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(message).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('heading', { name: 'Chat interface' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(trigger).toBeFocused();
+  await expect(message).toHaveValue('Unsent draft');
+});
+
 test('Shade follows the system palette and restores saved choices after a browser opt-out', async ({ page, harness, isMobile, message }) => {
   const root = page.locator('html');
   const notes = page.getByRole('button', { name: 'Notes', exact: true });
@@ -190,6 +212,7 @@ test('Shade saves, searches and inserts notes, including interactive Markdown ta
   await message.press('Control+k');
   await page.getByRole('combobox', { name: /Search chats/ }).fill('Packing');
   await page.getByRole('option', { name: 'Packing list', exact: true }).click();
+  await expect(notes.getByRole('region', { name: 'Note preview' })).toBeFocused();
   await notes.getByRole('button', { name: 'Insert into message' }).click();
   if (isMobile) await expect(notes).toBeHidden();
   await expect(message).toHaveValue('Review this\n\n# Packing list\n- [x] Check **tickets**\n- [ ] Bring passport');

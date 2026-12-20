@@ -47,8 +47,14 @@
   let thinking = $derived(level === 'xhigh' ? 'extra high' : (level || 'auto').toLowerCase());
   let model = $derived(context.modelInfo);
   let host = $derived(context.hostExtensions);
-  const featuresId = $props.id();
+  let featuresDialog = $state<HTMLDialogElement>();
   let featuresOpen = $state(false);
+
+  function showFeatures() {
+    featuresOpen = true;
+    featuresDialog?.showModal();
+    void context.refreshHostExtensions?.();
+  }
 
   const interfaceFeatures = new Map([
     ['prompt-starters', 'Prompt starters'],
@@ -138,7 +144,7 @@
             <div class="row">
               <dt>features</dt>
               <dd>
-                <button class="features" aria-label="Enabled features" aria-haspopup="dialog" popovertarget={featuresId}>
+                <button class="features" aria-label="Enabled features" aria-haspopup="dialog" onclick={showFeatures}>
                   {context.uiExtensions?.length ?? '—'} interface <span class="muted">·</span>
                   {host?.length ?? '—'} server
                   <Icon name="chevron"/>
@@ -149,16 +155,13 @@
         </section>
       </div>
     </div>
-    <div id={featuresId} popover="auto" role="dialog" aria-label="Enabled features" class="inventory"
-      onbeforetoggle={event => {
-        featuresOpen = event.newState === 'open';
-        if (featuresOpen) void context.refreshHostExtensions?.();
-      }}>
+    <dialog class="inventory" aria-label="Enabled features" closedby="any" bind:this={featuresDialog}
+      onclose={event => featuresOpen = event.currentTarget.open}>
+      <form method="dialog">
+        <h2>Enabled features</h2>
+        <button aria-label="Close features"><Icon name="close"/></button>
+      </form>
       {#if featuresOpen}
-        <header>
-          <h2>Enabled features</h2>
-          <button aria-label="Close features" popovertarget={featuresId} popovertargetaction="hide"><Icon name="close"/></button>
-        </header>
         <section class="runtime">
           <h3>Chat interface</h3>
           {@render inventory(context.uiExtensions, interfaceFeatures)}
@@ -178,7 +181,7 @@
           </p>
         {/if}
       {/if}
-    </div>
+    </dialog>
     <h1><span class="caret" aria-hidden="true">❯</span> What are we working on?<span class="cursor" aria-hidden="true"></span></h1>
   </section>
 {/if}
@@ -284,7 +287,7 @@
     overflow-wrap:anywhere;
   }
   .inventory::backdrop { background:var(--overlay); }
-  .inventory header {
+  .inventory form {
     position:sticky;
     top:0;
     display:flex;
@@ -293,7 +296,7 @@
     padding-block:.75rem .5rem;
     background:inherit;
   }
-  .inventory header button { display:grid; place-items:center; width:var(--shade-control); height:var(--shade-control); padding:0; }
+  .inventory button { display:grid; place-items:center; width:var(--shade-control); height:var(--shade-control); padding:0; }
   .inventory h2 { font-size:var(--shade-text); }
   .inventory section + section { margin-top:.85rem; }
   .inventory p { margin-top:1rem; font-size:var(--shade-meta); }
