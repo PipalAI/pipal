@@ -364,6 +364,13 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   expect(view.messages[1].text).toContain('Local echo:');
   expect((await (await request('GET', path)).json()).messages).toEqual(view.messages);
   expect((await request('GET', path + '/history?before=-1')).status).toBe(400);
+  const reply = view.messages[1].id.split('.')[0];
+  const range = path + '/history?before=' + reply;
+  expect(await (await request('GET', range + '&around=' + reply)).json()).toEqual({ messages: view.messages, next: null });
+  expect(await (await request('GET', range + '&from=' + reply)).json()).toEqual({ messages: [view.messages[1]], next: null });
+  for (const invalid of ['from=', 'around=0', 'from=1.5', 'around=bad', 'from=1&around=1', 'from=' + (Number(reply) + 1)]) {
+    expect((await request('GET', range + '&' + invalid)).status).toBe(400);
+  }
   expect((await request('PATCH', path, { title: 'Saved', archived: true })).status).toBe(200);
   const info = await request('GET', path + '/session-info');
   expect(info.status).toBe(200);

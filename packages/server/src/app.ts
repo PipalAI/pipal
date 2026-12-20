@@ -194,7 +194,12 @@ export function createApp(options: {
   mountRoutines(api, runtime);
   chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'), c.req.raw.signal)));
   chat.patch('/', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
-  chat.get('/history', compress(), async c => jsonBody(c, await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
+  chat.get('/history', compress(), async c => {
+    const { before, from, around } = c.req.query();
+    return jsonBody(c, await runtime.history(c.req.param('id'), Number(before), {
+      from: from === undefined ? undefined : Number(from), around: around === undefined ? undefined : Number(around)
+    }));
+  });
   chat.get('/artifacts/:artifactId/preview', async c => {
     if (c.req.header('Sec-Fetch-Dest') !== 'iframe' || c.req.header('Sec-Fetch-Site') !== 'same-origin') {
       throw new HTTPException(403, { message: 'Open this preview from its Pipal conversation.' });

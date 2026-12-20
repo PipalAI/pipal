@@ -1220,11 +1220,34 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   } catch (error) {
     await close(); throw error;
   }
-  async function history(id: string, before: number) {
+  async function history(id: string, before: number, { from, around }: { from?: number; around?: number } = {}) {
     if (!Number.isSafeInteger(before) || before < 1) throw new RuntimeError(400, 'Invalid history cursor.');
+    const start = from ?? around;
+    if ((from !== undefined && around !== undefined) ||
+      (start !== undefined && (!Number.isSafeInteger(start) || start < 1 || start > before))) {
+      throw new RuntimeError(400, 'Invalid history range.');
+    }
     const conv = await find(id);
-    const page = await conv.entries({ maxEntryId: before as EntryId }, transcriptPageSize + 1, undefined, context);
-    return { messages: messages(page.items.slice(0, transcriptPageSize).reverse()), before: page.items[transcriptPageSize]?.id };
+    // Around a link, read both sides of the target without walking the intervening entries.
+    let remaining = transcriptPageSize;
+    const page: ChatMessage[] = [];
+    let older: EntryId | undefined, next: EntryId | undefined;
+    if (from === undefined) {
+      const limit = around === undefined || around === before ? transcriptPageSize : transcriptPageSize / 2;
+      const { items } = await conv.entries({ maxEntryId: (around ?? before) as EntryId }, limit + 1, undefined, context);
+      const earlier = items.slice(0, limit);
+      page.push(...messages(earlier.reverse()));
+      remaining -= earlier.length;
+      older = items[limit]?.id;
+    }
+    const forward = from ?? (around === undefined ? undefined : around + 1);
+    if (forward !== undefined && forward <= before) {
+      const { items } = await conv.entries({ minEntryId: forward as EntryId, maxEntryId: before as EntryId, order: 'ascending' },
+        remaining + 1, undefined, context);
+      page.push(...messages(items.slice(0, remaining)));
+      next = items[remaining]?.id;
+    }
+    return { messages: page, before: older, next: start === undefined ? undefined : next ?? null };
   }
   let dmChat: Promise<Conversation> | undefined;
   return {

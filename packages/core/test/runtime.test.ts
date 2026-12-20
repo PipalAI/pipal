@@ -1151,6 +1151,21 @@ it('pages a transcript larger than the live window in chronological order withou
   }
   expect(transcript.filter(m => m.role === 'user').map(m => m.text)).toEqual(inputs);
   expect(new Set(transcript.map(m => m.id)).size).toBe(transcript.length);
+  const anchor = transcript[28];
+  const around = await runtime.history(id, last.before!, { around: Number(anchor.id.split('.')[0]) });
+  expect(around.messages).toContainEqual(anchor);
+  expect(around.before).toBeDefined();
+  expect(around.next).toBeDefined();
+  const forward = [...around.messages];
+  let from = around.next;
+  while (from) {
+    const page = await runtime.history(id, last.before!, { from });
+    if (page.next) expect(page.next).toBeGreaterThan(from);
+    forward.push(...page.messages);
+    from = page.next;
+  }
+  expect(from).toBeNull();
+  expect([...forward, ...last.messages]).toEqual(transcript.slice(transcript.findIndex(m => m.id === forward[0].id)));
   const info = await runtime.sessionInfo(id);
   expect(info.messages).toEqual({ total: inputs.length * 2 + 1, user: inputs.length, assistant: inputs.length, toolCalls: 0, toolResults: 0 });
   expect(last.contextWindow.source).toBe('reported');
