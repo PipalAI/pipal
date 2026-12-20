@@ -58,9 +58,10 @@ function initCompileCache() {
 
 initCompileCache();
 try {
-  const file = import.meta.env?.SSR ? await (await import('./config-file.ts')).readConfigFile() : undefined;
+  const config = import.meta.env?.SSR ? await import('./config-file.ts') : undefined;
+  const file = await config?.readConfigFile();
   // Host modules import installed Pi. Their signal tokens must share the host's registry.
-  const useSource = Object.keys(file?.parsed.extensions?.modules ?? {}).length > 0;
+  const useSource = config?.selectsHostModule(file.parsed.extensions);
   if (file && !useSource) {
     // Pi normally resolves OAuth flows relative to its installed package.
     const { registerLazyOAuthFlows } = await import('@earendil-works/pi-ai/lazy-oauth');

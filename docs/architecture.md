@@ -73,7 +73,7 @@ The three packages in the pnpm workspace meet at two interfaces. Hono calls the 
 
 ### Host lifecycle
 
-`pnpm build` uses Vite to bundle the Node server, then builds the web client with the requested base path. `pnpm start` and the systemd unit run `packages/server/dist/server.mjs`. The launcher reads the TOML file once before loading Pi. When the configuration declares host modules in `extensions.modules`, it loads the source server so that modules and host use the same installed Pi registries. Otherwise it loads the bundled server, including lazy OAuth flows. Workers and the built-in Shade module load from `packages/server/src` on both paths. Deploy the complete checkout with its dependencies.
+`pnpm build` uses Vite to bundle the Node server, then builds the web client with the requested base path. `pnpm start` and the systemd unit run `packages/server/dist/server.mjs`. The launcher reads the TOML file once before loading Pi. When `extensions.add` or `extensions.enabled` selects a name in `extensions.modules`, it loads the source server so that modules and host use the same installed Pi registries. Otherwise it loads the bundled server, including lazy OAuth flows. Workers and the built-in Shade module load from `packages/server/src` on both paths. Deploy the complete checkout with its dependencies.
 
 Development runs the TypeScript sources directly under Node 26. The `@pipal/core` exports point at `src/*.ts`, and local imports carry explicit extensions. Run `pnpm check` for type checking. [Workspace scripts](../package.json) · [Server build](../packages/server/vite.config.ts) · [Startup](../packages/server/src/start.mjs)
 

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.ts';
+import { selectsHostModule } from '../src/config-file.ts';
 
 let root: string;
 beforeEach(async () => {
@@ -60,6 +61,17 @@ it('lets operators exclude or explicitly select bundled Shade', async () => {
   expect(await load('[extensions]\nenabled=["shade"]')).toMatchObject({
     enabledExtensions: ['shade'], extensionModules: [shade]
   });
+});
+
+it('needs the source host only for explicitly selected module paths', () => {
+  const modules = { ' example.notes ': './notes.mjs', shade: './pinned.mjs' };
+  expect(selectsHostModule({ modules })).toBe(false);
+  expect(selectsHostModule({ modules, disabled: ['example.notes'] })).toBe(false);
+  expect(selectsHostModule({ enabled: ['shade'] })).toBe(false);
+  expect(selectsHostModule({ modules, enabled: ['pipal.clock'] })).toBe(false);
+  expect(selectsHostModule({ modules, add: [42] })).toBe(false);
+  expect(selectsHostModule({ modules, add: ['example.notes'] })).toBe(true);
+  expect(selectsHostModule({ modules, enabled: [' shade '] })).toBe(true);
 });
 
 it('keeps pinned Shade modules under explicit operator control', async () => {
