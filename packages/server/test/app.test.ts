@@ -228,8 +228,8 @@ it('authenticates chat searches and validates the query and archive filter', asy
   expect(await (await request('GET', path + '?q=backup&archived=true')).json()).toEqual({ results: [] });
 });
 
-it('negotiates compression for large chat lists and leaves short lists alone', async () => {
-  const get = (encoding: string) => request('GET', '/conversations', undefined, { 'Accept-Encoding': encoding });
+it.each(['/conversations', '/conversations/search?q=東京'])('compresses only large responses from %s', async path => {
+  const get = (encoding: string) => request('GET', path, undefined, { 'Accept-Encoding': encoding });
   expect((await get('gzip')).headers.has('Content-Encoding')).toBe(false);
   for (let i = 0; i < 12; i++) await runtime.create({ title: '東京 ' + i });
   const plain = await get('gzip;q=0');

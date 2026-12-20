@@ -18,8 +18,8 @@ import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
 
 // Hono needs a byte length to skip compression below its 1 KiB threshold.
-function jsonList(c: Context, rows: readonly unknown[]) {
-  const body = Buffer.from(JSON.stringify(rows));
+function jsonBody(c: Context, value: object) {
+  const body = Buffer.from(JSON.stringify(value));
   return c.body(body, 200, { 'Content-Type': 'application/json', 'Content-Length': String(body.length) });
 }
 
@@ -163,7 +163,7 @@ export function createApp(options: {
     if (!response.headers.has('Content-Security-Policy')) c.header('Content-Security-Policy', "sandbox; default-src 'none'");
     return c.newResponse(response.body, response);
   });
-  api.get('/models', compress(), c => jsonList(c, runtime.models));
+  api.get('/models', compress(), c => jsonBody(c, runtime.models));
   api.get('/agent', c => c.json(runtime.agent));
   api.get('/settings/workspace', c => {
     const settings = runtime.workspaceSettings;
@@ -171,17 +171,17 @@ export function createApp(options: {
     return c.json(settings);
   });
   api.put('/settings/workspace', async c => c.json(await runtime.setWorkspaceSettings(await body(c, workspacePreferences))));
-  api.get('/conversations', compress(), async c => jsonList(c, await runtime.list(c.req.raw.signal)));
+  api.get('/conversations', compress(), async c => jsonBody(c, await runtime.list(c.req.raw.signal)));
   api.get('/conversations/awaiting-approval', async c => c.json(await runtime.waitingForApproval()));
   api.post('/conversations', async c => {
     const { requestId, ...input } = await body(c, conversation);
     return c.json(await runtime.create(trimConversation(input), requestId), 201);
   });
-  api.get('/conversations/search', async c => {
+  api.get('/conversations/search', compress(), async c => {
     const query = c.req.query('q') ?? '';
     const archived = c.req.query('archived') ?? 'false';
     if (archived !== 'true' && archived !== 'false') return c.json({ error: 'Invalid archive filter.' }, 400);
-    return c.json({ results: await runtime.search(query, archived === 'true', c.req.raw.signal) });
+    return jsonBody(c, { results: await runtime.search(query, archived === 'true', c.req.raw.signal) });
   });
   const chat = api.basePath('/conversations/:id');
   chat.get('/', async c => c.json(await runtime.get(c.req.param('id'))));
