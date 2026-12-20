@@ -7,7 +7,7 @@ import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durab
 import { expect, it, vi } from 'vitest';
 import { measureContext } from '../src/context-window.ts';
 
-it('measures a complete tool round from the visible entries and leaves missing or duplicate results to Pi', async () => {
+it('measures pending and complete tool rounds from visible entries and leaves duplicate results to Pi', async () => {
   const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
   try {
     const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
@@ -25,7 +25,7 @@ it('measures a complete tool round from the visible entries and leaves missing o
       await tx.appendEntry(conv.id, { kind: 'pi.tool-result', model: [result('a', 'duplicate')] })
     ], context);
     const read = vi.spyOn(conv, 'context');
-    for (const [length, expectedReads] of [[2, 1], [3, 0], [4, 0], [5, 1]]) {
+    for (const [length, expectedReads] of [[1, 0], [2, 0], [3, 0], [4, 0], [5, 1]]) {
       const at = entries[length - 1].id;
       const active = await conv.context(context, { at });
       const { tokens } = estimateContextTokens(active.messages);

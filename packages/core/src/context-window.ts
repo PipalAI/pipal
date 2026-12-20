@@ -1,17 +1,28 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { calculateContextTokens, estimateMessageTokens, estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable';
 
-// Pi can insert missing tool results and drop unmatched ones. Reordering alone
-// leaves the token sum unchanged when each call has exactly one result.
-function completeResponse(message: AssistantMessage, results?: Set<string>) {
-  if (message.stopReason !== 'stop' && message.stopReason !== 'length'
-      && !(message.stopReason === 'toolUse' && results)) return false;
+// Pi Durable inserts this text for each unanswered call. The test compares
+// partial rounds with Pi's derived context so an upstream change is visible.
+const missingResultTokens = estimateTextTokens('Tool result unavailable: history ends before this call completed.');
+
+function responseTokens(message: AssistantMessage, results?: Set<string>) {
+  if (message.stopReason !== 'stop' && message.stopReason !== 'length' && message.stopReason !== 'toolUse') return;
+  const measured = calculateContextTokens(message.usage);
+  if (!(measured > 0)) return;
+  let calls: Set<string> | undefined;
   for (const block of message.content) {
-    if (block.type === 'toolCall' && !results?.delete(block.id)) return false;
+    if (block.type !== 'toolCall') continue;
+    calls ??= new Set();
+    if (calls.has(block.id)) return;
+    calls.add(block.id);
   }
-  return !results?.size;
+  if (results) {
+    for (const id of results) if (!calls?.delete(id)) return;
+  }
+  if (calls?.size && message.stopReason !== 'toolUse') return;
+  return measured + (calls?.size ?? 0) * missingResultTokens;
 }
 
 export async function measureContext(conv: Conversation, entries: readonly EntryRecord[], at: EntryId) {
@@ -32,11 +43,11 @@ export async function measureContext(conv: Conversation, entries: readonly Entry
       trailing += estimateMessageTokens(message);
       continue;
     }
-    if (message.role === 'assistant' && completeResponse(message, results)) {
-      const measured = calculateContextTokens(message.usage);
-      if (measured > 0) return {
+    if (message.role === 'assistant') {
+      const measured = responseTokens(message, results);
+      if (measured !== undefined) return {
         used: measured + trailing,
-        reportedModel: i === entries.length - 1 ? `${message.provider}/${message.model}` : null
+        reportedModel: i === entries.length - 1 && message.stopReason !== 'toolUse' ? `${message.provider}/${message.model}` : null
       };
     }
     break;
