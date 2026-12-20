@@ -1,7 +1,8 @@
 <script lang="ts">
   import { visibleArguments, type WorkspaceApprovalRequest } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
-  import { multilineArguments } from './approval-text';
+  import { multilineArguments, requestedEdit } from './approval-text';
+  import EditReview from './EditReview.svelte';
   import { localShellHint } from './workspace-choice';
 
   let { id, name, approval }: {
@@ -15,7 +16,9 @@
   let error = $state('');
   let pending = $derived(decided === request && !error);
   let text = $derived(visibleArguments(approval.arguments).arguments);
-  let multiline = $derived(multilineArguments(text));
+  let edit = $derived(name === 'edit' && requestedEdit(text));
+  let reviewing = $state(false);
+  let multiline = $derived(name === 'edit' ? [] : multilineArguments(text));
   let box: HTMLPreElement;
   let more = $state(false);
 
@@ -59,7 +62,12 @@
   <pre bind:this={box} tabindex="0" onscroll={measure}>{text}</pre>
   {#if more}<p class="note"><span aria-hidden="true">↓ </span>More below. Scroll to review the whole request.</p>{/if}
   {#if decided === request && error}<p class="error" role="alert">{error}</p>{/if}
-  {#if multiline.length}
+  {#if edit}
+    <details class="review" bind:open={reviewing}>
+      <summary>Review {edit.edits.length} replacement{edit.edits.length === 1 ? '' : 's'}</summary>
+      {#if reviewing}<EditReview {edit} pending/>{/if}
+    </details>
+  {:else if multiline.length}
     <details>
       <summary>Read multiline arguments</summary>
       {#each multiline as field}
@@ -79,6 +87,7 @@
   pre { max-height:15rem; margin:0; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
   h3 { margin:.6rem 0 .2rem; font-size:.8rem; }
   .warning { padding:.5rem .65rem; border:1px solid var(--danger); border-inline-start-width:4px; color:var(--danger); font-size:.86rem; font-weight:650; }
+  .review { scroll-margin-block-end:5rem; }
   .note { color:var(--muted); font-size:.8rem; }
   .error { margin:0; }
   div { display:flex; gap:.5rem; }

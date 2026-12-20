@@ -1,5 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { visibleArguments } from '@pipal/core/contracts';
+  import { requestedEdit } from './approval-text';
+  import EditReview from './EditReview.svelte';
   import Icon from './Icon.svelte';
   import { createScrollFollower } from './scroll-follow';
   import { toolOutcome, toolPurpose, toolText } from './tool-summary';
@@ -11,7 +14,7 @@
   let autoOpen = $derived((name === 'bash' || name === 'powershell') && fromEnd);
   let open = $derived(autoOpen);
   let compact = $derived(!open && (status === 'completed' || status === 'done' || status === 'result'));
-  let body = $derived(status === 'call' ? args ?? output : output);
+  let body = $derived(status === 'call' && args ? visibleArguments(args).arguments : output);
   let text = $derived(toolText(body));
   let preview = $derived(!open && status !== 'call' && text ? toolOutcome(name, text, status === 'failed') : '');
   let shown = $state(untrack(() => text));
@@ -53,11 +56,15 @@
   <pre bind:this={box} tabindex="0" onscroll={(event) => {
     if (open && fromEnd) follow = trackScroll(event.currentTarget);
   }}>{shown}</pre>
-  {#if args && status !== 'call'}
+  {#if open && args && status !== 'call'}
+    {#if name === 'edit' && (status === 'completed' || status === 'failed')}
+      {const edit = $derived(requestedEdit(args))}
+      {#if edit}<EditReview {edit}/>{/if}
+    {/if}
     <details class="arguments">
       <summary>Arguments</summary>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The complete arguments need keyboard scrolling.) -->
-      <pre tabindex="0">{args}</pre>
+      <pre tabindex="0">{visibleArguments(args).arguments}</pre>
     </details>
   {/if}
 </details>

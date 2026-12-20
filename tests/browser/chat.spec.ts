@@ -2648,3 +2648,53 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await expect(scoped.getByRole('alert')).toBeHidden();
   await expect(scoped.getByRole('heading', {name:'Operations report'})).toHaveCount(0);
 });
+
+test('keeps the full approval and pairs all requested replacements, including deletions', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Edit approval']);
+  const edits = [{oldText:'alpha\nbeta', newText:'alpha'}, {oldText:'<em>title</em>\u202e', newText:''}];
+  const args = JSON.stringify({path:'docs/guide.md', edits}, null, 2);
+  snapshot.status = 'running';
+  snapshot.liveTools = [{name:'edit', status:'sleeping', output:'',
+    approval:{taskId:'70', park:3, arguments:args}}];
+  await openSnapshot(page, harness, snapshot);
+  const card = page.getByRole('region', {name:'Workspace approval'});
+  const review = card.getByRole('region', {name:'Requested replacements'});
+  await expect(card.locator('pre')).toHaveText(args.replace('\u202e', '\\u202e'));
+  await expect(card).toContainText('hidden or direction-changing characters');
+  await expect(review).toHaveCount(0);
+  await card.getByText('Review 2 replacements').press('Enter');
+  await expect(review.locator('dd')).toHaveText(['alpha\nbeta','alpha','"<em>title</em>\\u202e"','""']);
+  await expect(review.locator('em')).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await expect(review).toBeFocused();
+  await expect(card.getByRole('button', {name:'Deny'})).toBeEnabled();
+});
+
+test('shows requested replacements on demand alongside the actual result of successful and failed edits', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Edit history']);
+  const edits = [{oldText:'x'.repeat(250) + '1', newText:'x'.repeat(250) + '3'}];
+  const args = JSON.stringify({path:'src/config.ts', edits});
+  const calls = ['one','two'].map(id => ({id,name:'edit',arguments:args}));
+  snapshot.messages = [
+    {id:'1', role:'assistant', text:'', calls},
+    {id:'2', role:'tool', name:'edit', callId:'one', text:'Replaced one block.'},
+    {id:'3', role:'tool', name:'edit', callId:'two', text:'No match.', failed:true}
+  ];
+  await openSnapshot(page, harness, snapshot);
+  await page.locator('.tool-group > summary').click();
+  for (const [i, result] of ['Replaced one block.', 'No match.'].entries()) {
+    const row = page.locator('.tool-activity').nth(i);
+    const summary = row.locator(':scope > summary');
+    const review = row.getByRole('region', {name:'Requested replacements'});
+    await expect(row.locator('dl')).toHaveCount(0);
+    await summary.press('Enter');
+    await expect(row.locator(':scope > pre')).toHaveText(result);
+    await expect(review.locator('dd')).toHaveText([edits[0].oldText, edits[0].newText]);
+    await expect(review.locator('mark')).toHaveText(['1', '3']);
+    expect(await review.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await row.getByText('Arguments', {exact:true}).click();
+    await expect(row.locator('.arguments pre')).toHaveText(args);
+    await summary.press('Enter');
+    await expect(row.locator('dl')).toHaveCount(0);
+  }
+});
