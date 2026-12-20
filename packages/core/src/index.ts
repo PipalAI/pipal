@@ -227,22 +227,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) };
   }
   async function prepareChild(tx: Tx, parentId: ConversationId, parent: Metadata, childId: ConversationId, title: string) {
-    const settings = await tx.doc(AgentDoc, parentId);
-    if (!parent.delegations?.length) revealControls(settings, workerControls);
-    // A child inherits model filters but never selects either built-in extension.
+    if (!parent.delegations?.length) revealControls(await tx.doc(AgentDoc, parentId), workerControls);
+    // Pi copies the owner's model, effort and filters. A child selects neither built-in extension.
     const childAgent = await tx.doc(AgentDoc, childId);
     revealControls(childAgent, workerControls);
     revealControls(childAgent, routines.controls);
     const pin = executionWorkspace(parent);
-    await configure(tx, childId, { ...workerSettings(pin), model: settings.model, thinkingLevel: settings.thinkingLevel });
+    await configure(tx, childId, workerSettings(pin));
     const child = await tx.doc(Chat, childId);
-    child.title = title;
-    child.createdAt = Date.now();
+    Object.assign(child, workspacePin(pin), { title, createdAt: Date.now() });
     if (parent.timezone) child.timezone = parent.timezone;
-    if (pin.location) child.location = pin.location;
-    if (pin.project) child.project = pin.project;
-    if (pin.projectScope) child.projectScope = pin.projectScope;
-    if (pin.workspaceRevision) child.workspaceRevision = pin.workspaceRevision;
     const scope = projectScope(pin);
     if (scope && pin.yoloScope === scope) child.yoloScope = scope;
   }
@@ -710,7 +704,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = resolveProject(backend, patch.project, checked);
       if (result.open !== undefined) return result;
       const from = workspaceName(previous, meta.project);
-      if (migrateRoutines && !meta.workspaceRevision) await pinRoutines(tx, conv.id, workspacePin(meta));
+      if (migrateRoutines && !meta.workspaceRevision) await pinRoutines(tx, conv.id, workspacePin(meta, previous));
       bindProject(meta, location, backend, result.project);
       meta.workspaceRevision = revision + 1;
       meta.switchedSinceRun = true;

@@ -14,8 +14,8 @@ export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
 }
 
 // Only the binding crosses a workspace change. Approval grants belong to the interactive chat.
-export function workspacePin(meta: WorkspacePin): WorkspacePin {
-  return { location: meta.location ?? 'none', ...(meta.project && { project: meta.project }),
+export function workspacePin(meta: WorkspacePin, location = meta.location): WorkspacePin {
+  return { ...(location && { location }), ...(meta.project && { project: meta.project }),
     ...(meta.projectScope && { projectScope: meta.projectScope }), ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }) };
 }
 
