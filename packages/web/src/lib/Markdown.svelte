@@ -1,6 +1,6 @@
 <script module lang="ts">
   import DOMPurify from 'dompurify';
-  import { Marked, type Token, type Tokens } from 'marked';
+  import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
   import { paths } from './Icon.svelte';
   const parser = new Marked({ renderer: {
     checkbox: ({ checked }) => checked ? '☑ ' : '☐ ',
@@ -77,6 +77,11 @@
     if (start) code.replaceChildren(fragment, source.slice(start));
   }
 
+  function highlighter(language: string) {
+    if (language === 'diff') return highlightDiff;
+    if (['bash', 'shell', 'zsh', 'yaml', 'toml'].includes(language)) return highlightComments;
+  }
+
   function codeButton(icon: 'wrap' | 'copy', label: string) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -131,7 +136,7 @@
       ALLOWED_ATTR: ['href','title'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
       ADD_ATTR: (name, tag) => (tag === 'code' && name === 'class') || ((tag === 'th' || tag === 'td') && name === 'align'),
       RETURN_DOM_FRAGMENT: true
-    });
+    }) ?? document.createDocumentFragment();
     for (const link of content.querySelectorAll('a[href]')) {
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener noreferrer');
@@ -149,8 +154,7 @@
       if (name && code.parentElement?.tagName === 'PRE') {
         const language = languageNames.get(name) ?? name;
         languages.set(code.parentElement, language);
-        if (language === 'diff') highlightDiff(code);
-        else if (['bash', 'shell', 'zsh', 'yaml', 'toml'].includes(language)) highlightComments(code);
+        highlighter(language)?.(code);
       }
       code.removeAttribute('class');
     }
@@ -161,6 +165,38 @@
       pre.before(bar);
     }
     return content;
+  }
+
+  function updateCode(pre: Element, text: string) {
+    const node = pre.firstElementChild?.firstChild;
+    if (!(node instanceof Text) || node.nextSibling || node.length < 2 || !text || text.includes('\0')) return false;
+    // Marked supplies a final newline even for an incomplete line. Preserve
+    // the selection through that newline once it belongs to the source.
+    const end = text[node.length - 1] === '\n' ? node.length : node.length - 1;
+    if (text.slice(0, end) !== node.data.slice(0, end)) return false;
+    node.replaceData(end, node.length - end, text.slice(end) + (text.endsWith('\n') ? '' : '\n'));
+    return true;
+  }
+
+  function updateRows(block: Element, token: Tokens.List | Tokens.Table) {
+    const list = token.type === 'list';
+    const parent = list ? block : block.querySelector('tbody');
+    if (!parent) return;
+    // A table row can still grow. An unfinished list marker can also turn
+    // back into a continuation of the preceding item.
+    const keep = parent.childElementCount - (list ? 2 : 1);
+    if (keep < 1 || (list ? token.items : token.rows).length <= keep) return;
+    const slice = list ? { ...token, items: token.items.slice(keep) } : { ...token, rows: token.rows.slice(keep) };
+    const fresh = renderMarkdown(parser.parser([slice]), [].values());
+    const rows = list ? fresh.firstElementChild : fresh.querySelector('tbody');
+    if (!rows) return;
+    const bars = Array.from(fresh.querySelectorAll('.code-bar'));
+    const first = parent.children[keep];
+    while (parent.lastChild !== first) parent.lastChild!.remove();
+    first.remove();
+    if (rows.firstChild instanceof Text) rows.firstChild.remove(); // Opening newline of a list.
+    while (rows.firstChild) parent.append(rows.firstChild);
+    return bars;
   }
 
   function needsFullRender(source: string, tokens: ReturnType<typeof parser.lexer>) {
@@ -213,12 +249,13 @@
   let settledEnd: ChildNode | null = null;
   let openBars: Element[] = [];
   let requiresFullRender = false;
+  let openBlock: 'table' | 'loose' | 'tight' | 'code' | undefined;
 
   $effect(() => {
     // SSE snapshots replace message objects even when only the live reply changed.
     if (text === renderedText) return;
     const previous = renderedText;
-    const append = previous !== undefined && text.startsWith(previous);
+    const append = previous !== undefined && text.slice(0, previous.length) === previous;
     renderedText = text;
 
     // Marked normalizes carriage returns, so its raw offsets would no longer match.
@@ -229,6 +266,23 @@
     if (tokens) requiresFullRender = needsFullRender(source, tokens);
 
     const incremental = append && tokens !== undefined && !requiresFullRender;
+    // Re-lex the whole open block. A new delimiter can change its shape,
+    // including whether every item in a list needs a paragraph wrapper.
+    const token = incremental && tokens.length === 1 ? tokens[0] as MarkedToken : undefined;
+    const last = openBlock;
+    openBlock = undefined;
+    if (token?.type === 'code') {
+      openBlock = 'code';
+      if (last === 'code' && openBars.length && !highlighter(openBars[0].firstElementChild!.textContent!)
+        && updateCode(root.lastElementChild!, token.text)) return;
+    } else if (token?.type === 'list' || token?.type === 'table') {
+      openBlock = token.type === 'table' ? 'table' : token.loose ? 'loose' : 'tight';
+      if (last === openBlock && !openBars.length && root.lastElementChild) {
+        const bars = updateRows(root.lastElementChild, token);
+        if (bars) { openBars = bars; return; }
+      }
+    }
+
     const retainedEnd = incremental ? settledEnd : null;
     const bars = (incremental ? openBars : root.querySelectorAll('.code-bar')).values();
     const focused = document.activeElement;

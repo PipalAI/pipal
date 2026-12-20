@@ -148,6 +148,52 @@ test('keeps settled DOM and selection and preserves open code controls', async (
   expect(result).toEqual({ keptSettled: true, updatedOpen: true, keptWrap: true, keptFocus: true, keptSelection: true });
 });
 
+test('keeps a selected code line and its newline while the fence grows and closes', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const { update, full } = window.markdownFixture;
+    const root = document.querySelector('.markdown')!;
+    const first = 'let n = 1;\n';
+    update('');
+    update('~~~j');
+    const prefix = '~~~js\n' + first;
+    update(prefix);
+    const correctLanguage = root.innerHTML === full(prefix);
+    const line = root.querySelector('code')!.firstChild!;
+    const selection = getSelection()!;
+    selection.setBaseAndExtent(line, 0, line, first.length);
+    const next = prefix + 'let m = 2;\n';
+    update(next);
+    update(next + '~~~');
+    return {
+      correctLanguage, same: line === root.querySelector('code')!.firstChild,
+      text: selection.toString(), matches: root.innerHTML === full(next + '~~~')
+    };
+  });
+  expect(result).toEqual({ correctLanguage: true, same: true, text: 'let n = 1;\n', matches: true });
+});
+
+test('retains completed list items and table rows while appending to the open block', async ({ page }) => {
+  const results = await page.evaluate(() => {
+    const { update, full } = window.markdownFixture;
+    const root = document.querySelector('.markdown')!;
+    return [
+      ['li', '- Alpha\n- Beta\n- Gamma\n-', 'more text\n- Delta'],
+      ['tbody tr', 'Name | Value\n--- | ---\nAlpha | One\nBeta | T', 'wo\nGamma | Three']
+    ].map(([selector, start, end]) => {
+      update('');
+      update(start);
+      const first = root.querySelector(selector)!;
+      const text = first.querySelector('td')?.firstChild ?? first.firstChild!;
+      const selection = getSelection()!;
+      selection.setBaseAndExtent(text, 0, text, 5);
+      update(start + end);
+      return root.querySelector(selector) === first && selection.toString() === 'Alpha'
+        && root.innerHTML === full(start + end);
+    });
+  });
+  expect(results).toEqual([true, true]);
+});
+
 test('sanitizes hostile content on append and on full fallback', async ({ page }) => {
   const lead = 'First paragraph.\n\nSecond paragraph.\n';
   const streamed = lead + '\n[bad](javascript:alert%281%29) and [safe](https://example.org).\n\n';
