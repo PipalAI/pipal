@@ -69,7 +69,7 @@ export function captureSelection(conversationId) {
   source.hash = anchored ? 'message-' + anchored.id : '';
   const title = document.querySelector('[data-pipal-region="header"] h1')?.textContent || 'Conversation';
   const rects = [...range.getClientRects()].filter(rect => rect.width && rect.height);
-  const last = rects.at(-1);
+  const first = rects[0], last = rects.at(-1);
   if (!last || last.bottom < 0 || last.top > innerHeight) return null;
   return {
     conversationId,
@@ -77,6 +77,6 @@ export function captureSelection(conversationId) {
     quote() { return blockquote(this.body); },
     source: { url: source.href, title },
     left: last.right,
-    top: Math.max(8, Math.min(innerHeight - 52, last.top > 56 ? last.top - 52 : last.bottom + 4))
+    top: Math.max(8, Math.min(innerHeight - 52, first.top > 56 ? first.top - 52 : last.bottom + 4))
   };
 }

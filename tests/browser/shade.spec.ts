@@ -274,7 +274,7 @@ test('quotes selected Markdown above the draft without sending or dropping attac
   await page.setViewportSize({ width: 320, height: 680 });
   await openWorkspace(page, harness);
   await send(page, 'Use *this section*\n\nRun `pnpm build`.');
-  const reply = page.locator('.transcript .markdown');
+  const reply = page.locator('.transcript [data-message-id] .markdown');
   await expect(reply.locator('code')).toHaveText('pnpm build');
   await message.fill('Which files change?');
   await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
@@ -287,6 +287,12 @@ test('quotes selected Markdown above the draft without sending or dropping attac
   const quote = page.getByRole('button', { name: 'Quote', exact: true });
   await expect(quote).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: 'Save note', exact: true })).toBeInViewport({ ratio: 1 });
+  const overlap = await quote.evaluate(button => {
+    const text = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    const bar = button.getBoundingClientRect();
+    return bar.bottom > text.top && bar.top < text.bottom;
+  });
+  expect(overlap).toBe(false);
   await quote.click();
   await expect(message).toBeFocused();
   await expect(message).toHaveValue('> Local echo: Use _this section_\n>\n> Run `pnpm build`.\n\nWhich files change?');
@@ -299,7 +305,7 @@ test('saving a selection preserves tables, code and the link to the source messa
   await openWorkspace(page, harness);
   const text = 'Remember this\n\n| Step | Command |\n| --- | --- |\n| Test | `pnpm test` |\n\n```bash\npnpm build  # Build the UI\n```';
   await send(page, text);
-  const reply = page.locator('.transcript .markdown');
+  const reply = page.locator('.transcript [data-message-id] .markdown');
   await expect(reply.locator('.code-comment')).toHaveText('# Build the UI');
   const source = await reply.evaluate(node => {
     const selection = document.getSelection()!;

@@ -559,12 +559,12 @@
   .toast { margin-top:auto; font-size:var(--shade-meta,.75rem); line-height:1.5; overflow-wrap:anywhere; }
   .grip { position:absolute; inset:0 auto 0 -4px; width:8px; touch-action:none; cursor:col-resize; }
   .grip:hover::after,.grip:focus-visible::after { content:""; position:absolute; inset:0 3px; background:var(--note-accent-ink); }
-  .save-clip { position:fixed; z-index:8; left:0; translate:clamp(8px,var(--x) - 50%,100vw - 100% - 8px);
+  .save-clip { display:grid; grid-template-columns:auto auto; position:fixed; z-index:8; left:0; translate:clamp(8px,var(--x) - 50%,100vw - 100% - 8px);
     background:var(--surface); border-radius:var(--radius-sm); color:var(--pipal-foreground); }
   .save-clip button { min-height:var(--shade-control,30px); font-size:var(--shade-ui,.8125rem); border-color:var(--control-border); }
   .save-clip button:has(+ button) { border-end-end-radius:0; border-start-end-radius:0; }
   .save-clip button + button { margin-inline-start:-1px; border-start-start-radius:0; border-end-start-radius:0; }
-  .save-clip span { display:block; max-width:13rem; font-size:var(--shade-meta,.75rem); }
+  .save-clip span { grid-column:1 / -1; max-width:13rem; font-size:var(--shade-meta,.75rem); }
   @media (pointer:coarse), (max-width:760px) {
     .notes-opener { width:44px; height:44px; }
     dialog button,.search,.save-clip button { min-height:44px; }
