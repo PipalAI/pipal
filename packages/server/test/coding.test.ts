@@ -118,6 +118,67 @@ it.skipIf(spawnSync('rg', ['--version']).status !== 0)('searches by glob and reg
   expect(results[3].text.trim().split('\n')).toEqual(['docs/readme.md:1:test value 47', 'docs/readme.md:2:test value 48']);
   expect(results[0].text.trim()).toBe('visible.txt');
   expect(results[1].text.trim().split('\n')).toEqual([
-    'visible.txt:1:test value 42', 'visible.txt:2:' + long.slice(0, 300), 'visible.txt:3:test value 46'
+    'visible.txt:1:test value 42', 'visible.txt:2:' + long.slice(0, 300) + '…', 'visible.txt:3:test value 46'
   ]);
+});
+
+it.skipIf(spawnSync('rg', ['--version']).status !== 0)('shows the match in a clipped UTF-8 line and marks only confirmed overflows', async () => {
+  const rows = Array.from({ length: 51 }, (_, index) => 'target ' + (index + 1));
+  const wide = '👋'.repeat(150) + '字target' + '界'.repeat(150);
+  await writeFile(join(project, 'wide.ts'), 'first\n' + wide + '\n');
+  await writeFile(join(project, 'fifty.ts'), rows.slice(0, 50).join('\n'));
+  await writeFile(join(project, 'more.ts'), rows.join('\n'));
+  const { results } = await run(['wide.ts', 'fifty.ts', 'more.ts'].map(path => fauxToolCall('grep', { pattern: 'target', path })));
+  expect(results.map(result => result.failed)).toEqual([false, false, false]);
+  expect(results[0].text.trim()).toMatch(/^wide\.ts:2:…👋+字target界+…$/u);
+  expect(results[1].text.trim().split('\n')).toHaveLength(50);
+  expect(results[2].text).toContain('more.ts:50:target 50\nmore.ts: [More than 50 matching lines');
+  expect(results[2].text).not.toContain('target 51');
+});
+
+it.skipIf(spawnSync('rg', ['--version']).status !== 0)('distinguishes a filtered directory search from an explicit file and a binary match', async () => {
+  await writeFile(join(project, '.ignore'), 'ignored.ts\n');
+  await writeFile(join(project, 'ignored.ts'), 'target ignored\n');
+  await writeFile(join(project, 'blob.bin'), 'target binary\n' + 'x'.repeat(100_000) + '\0tail');
+  await writeFile(join(project, 'encoded.ts'), Buffer.from('target encoded\xff', 'latin1'));
+  const { results } = await run([
+    fauxToolCall('grep', { pattern: 'target ignored' }),
+    fauxToolCall('grep', { pattern: 'target ignored', path: 'ignored.ts' }),
+    fauxToolCall('grep', { pattern: 'target', path: 'blob.bin' }),
+    fauxToolCall('grep', { pattern: 'target', path: 'encoded.ts' })
+  ]);
+  expect(results.map(result => result.failed)).toEqual([false, false, false, false]);
+  expect(results[0].text).toContain('No matches in searched text');
+  expect(results[1].text.trim()).toBe('ignored.ts:1:target ignored');
+  expect(results[2].text.trim()).toBe('blob.bin: [Binary content omitted.]');
+  expect(results[3].text.trim()).toBe('encoded.ts:1:[Non-UTF-8 match omitted.]');
+});
+
+it.skipIf(spawnSync('rg', ['--version']).status !== 0)('keeps the overall search limit visible to the model', async () => {
+  await Promise.all(Array.from({ length: 200 }, (_, index) => writeFile(join(project, index + '.ts'), 'value ' + index)));
+  await writeFile(join(project, 'extra.js'), 'value 201');
+  const { results } = await run([
+    fauxToolCall('find', { pattern: '*.ts' }),
+    fauxToolCall('find', { pattern: '*' }),
+    fauxToolCall('grep', { pattern: 'value' })
+  ]);
+  expect(results[0].text.trimEnd().split('\n').filter(file => file.endsWith('.ts'))).toHaveLength(200);
+  for (const result of results.slice(1)) {
+    const lines = result.text.trimEnd().split('\n');
+    expect(lines).toHaveLength(200);
+    expect(lines.at(-1)).toContain('Search results truncated after 199 entries.');
+  }
+});
+
+it.skipIf(spawnSync('rg', ['--version']).status !== 0)('handles a literal dash path, missing match offsets and a dense extra line', async () => {
+  await writeFile(join(project, '-'), 'first\n' + 'x'.repeat(400) + '\n');
+  await writeFile(join(project, 'dense.ts'), 'x'.repeat(80_000) + '\n' + 'x\n'.repeat(49) + 'x'.repeat(800_000));
+  const { results } = await run([
+    fauxToolCall('grep', { pattern: '\\A', path: '-' }),
+    fauxToolCall('grep', { pattern: 'x', path: 'dense.ts' })
+  ]);
+  expect(results.map(result => result.failed)).toEqual([false, false]);
+  expect(results[0].text).toContain('-:1:first');
+  expect(results[1].text).toContain('dense.ts: [Oversized match omitted.');
+  expect(results[1].text).toContain('dense.ts:50:x\ndense.ts: [More than 50 matching lines');
 });

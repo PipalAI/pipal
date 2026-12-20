@@ -64,7 +64,7 @@ export function codingSearch(environment: CodingEnvironment) {
     }),
     defineTool({
       name: 'grep',
-      description: 'Search project text with a ripgrep regular expression. Returns paths and line numbers and honors ignore files.',
+      description: 'Search by ripgrep regex for path:line:excerpt. Directory searches skip ignored files and files over 2 MiB. Specify a file to bypass those filters.',
       parameters: obj({
         pattern: str({ minLength: 1, maxLength: 4096, description: 'Ripgrep regular expression.' }), path,
         glob: opt(str({ minLength: 1, maxLength: 256, description: 'Optional file glob, for example *.ts.' }))
