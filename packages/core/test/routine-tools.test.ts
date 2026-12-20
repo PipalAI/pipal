@@ -164,6 +164,15 @@ it('lists an empty chat without creating a routines document', async () => {
   expect(await test.hasRoutines()).toBe(false);
 });
 
+it('reads a complete prompt that fits in one tool response without a continuation', async () => {
+  const test = await open();
+  const prompt = 'a'.repeat(32_768);
+  const { id, revision } = await test.routines.create(String(test.chat.id), { ...definition, prompt });
+  const page = await test.call('list_routines', { readPrompt: { id, revision } }, await test.invocation());
+  expect(page.next).toBeUndefined();
+  expect(page.text).toBe(prompt);
+});
+
 it('keeps routine results below Pi’s output limit and pages long prompts without splitting characters', async () => {
   const test = await open();
   const chat = String(test.chat.id);

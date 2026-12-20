@@ -421,10 +421,13 @@ export function createRoutines(options: {
           if (readPrompt) {
             const { id, revision, offset = 0 } = readPrompt;
             const { prompt } = find(state, id, revision);
-            const chars = Array.from(prompt);
-            const end = offset + 4096;
-            const next = end < chars.length ? { readPrompt: { id, revision, offset: end } } : undefined;
-            return output(JSON.stringify({ text: chars.slice(offset, end).join(''), next }));
+            const remaining = offset ? Array.from(prompt).slice(offset) : undefined;
+            const full = JSON.stringify({ text: remaining?.join('') ?? prompt });
+            if (Buffer.byteLength(full) <= 50 * 1024) return output(full);
+            // Each code point takes at most six JSON bytes, leaving 2 KiB for the cursor.
+            const text = (remaining ?? Array.from(prompt)).slice(0, 8192).join('');
+            const next = { readPrompt: { id, revision, offset: offset + 8192 } };
+            return output(JSON.stringify({ text, next }));
           }
           const { items } = state;
           const start = after ? items.indexOf(find(state, after)) + 1 : 0;
