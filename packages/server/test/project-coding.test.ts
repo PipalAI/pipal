@@ -176,6 +176,16 @@ it('updates a published file while preserving both versions and checking revisio
   } finally { await runtime.close(); }
 });
 
+it('rejects invalid read ranges before opening a file and accepts a corrected page', async () => {
+  await writeFile(join(root, 'notes.txt'), 'first\nsecond\nthird');
+  const page = (args: Record<string, number>) => fauxToolCall('read', { path: 'notes.txt', ...args });
+  const results = await run(page({ start_line: 2 }), page({ limit: -1 }), page({ limit: 0 }),
+    page({ offset: 0 }), page({ offset: 1.5 }), page({ offset: 2 ** 53 }), page({ offset: 2, limit: 1 }));
+  expect(results.map(result => result.failed)).toEqual([true, true, true, true, true, true, false]);
+  expect(creates()).toHaveLength(1);
+  expect(results.at(-1)?.text).toMatch(/^second[\s\S]*Use offset=3 to continue/);
+});
+
 it('reads like Pi: truncation notices with continuation offsets, an error past the end, and images', async () => {
   await writeFile(join(root, 'data.csv'), Array.from({ length: 3000 }, (_, index) => `row ${index + 1}`).join('\n') + '\n');
   await writeFile(join(root, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));

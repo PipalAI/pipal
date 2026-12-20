@@ -7,6 +7,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
 import { projectCodingName } from './extension-names.ts';
 import { images } from './images.ts';
+import { projectReadParameters } from './project-tool-definitions.ts';
 
 type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
 type Workspace = {
@@ -16,9 +17,11 @@ type Workspace = {
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-const reader = createReadTool({ images });
 const editingTools: readonly ToolRegistration[] = [
-  { ...reader, description: reader.description + ' Files come from the selected project, up to 512 KiB each.', replay: 'safe' },
+  {
+    ...createReadTool({ images }), parameters: projectReadParameters, replay: 'safe',
+    description: 'Read text or an image (jpg, png, gif, webp, bmp) from the selected project, up to 512 KiB per file. Text pages stop at 2,000 lines or 50 KiB. Continue at the reported offset.'
+  },
   { ...createEditTool(), replay: 'unsafe' },
   { ...createWriteTool(), replay: 'unsafe' }
 ];

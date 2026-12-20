@@ -1,7 +1,15 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { int, obj, opt, str } from '@earendil-works/pi-schema';
+import { int, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { projectShellName } from './extension-names.ts';
+
+// Pi coerces integer inputs by truncation. Validate whole lines before slicing or opening a file.
+const wholeLine = { minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 };
+export const projectReadParameters = obj({
+  path: str({ minLength: 1, description: 'Relative or absolute path inside the project.' }),
+  offset: opt(num({ ...wholeLine, description: 'First line, starting at 1.' })),
+  limit: opt(num({ ...wholeLine, description: 'Maximum lines to return.' }))
+});
 
 const bashArguments = {
   command: str({ minLength: 1 }),

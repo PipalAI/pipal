@@ -56,13 +56,14 @@ it('lets Pipal inspect project files and rejects legacy writes and shell calls',
   await writeFile(join(project, 'feature.txt'), 'original\n');
   const { offered, results } = await run([
     fauxToolCall('read', { path: 'feature.txt' }),
+    fauxToolCall('read', { path: 'feature.txt', start_line: 2, end_line: 3 }),
     fauxToolCall('write', { path: 'feature.txt', content: 'changed\n' }),
     fauxToolCall('edit', { path: 'feature.txt', edits: [{ oldText: 'original', newText: 'changed' }] }),
     fauxToolCall('bash', { command: 'echo changed > feature.txt' }),
     fauxToolCall('powershell', { command: 'Set-Content feature.txt changed' })
   ]);
   expect(offered.sort()).toEqual(['read', 'ls', 'find', 'grep', 'create_routine', 'list_routines', 'update_routine', 'pause_routine', 'delete_routine'].sort());
-  expect(results.map(result => result.failed)).toEqual([false, true, true, true, true]);
+  expect(results.map(result => result.failed)).toEqual([false, true, true, true, true, true]);
   expect(results[0].text.trim()).toBe('original');
   expect(await readFile(join(project, 'feature.txt'), 'utf8')).toBe('original\n');
 });

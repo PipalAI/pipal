@@ -7,6 +7,7 @@ import { contains } from '@pipal/core/workspace';
 import { codingEnvironment } from './coding-environment.ts';
 import { codingSearch } from './coding-search.ts';
 import { projectReadExtensionName } from './extension-names.ts';
+import { projectReadParameters } from './project-tool-definitions.ts';
 
 export async function createProjectReadExtension(directory: string, dataDir: string) {
   const [cwd, data, home] = await Promise.all([realpath(directory), realpath(dataDir), realpath(homedir())]);
@@ -16,7 +17,7 @@ export async function createProjectReadExtension(directory: string, dataDir: str
   const environment = codingEnvironment(cwd, data);
   const tool = createReadTool();
   const read: typeof tool = {
-    ...tool, replay: 'safe',
+    ...tool, parameters: projectReadParameters, replay: 'safe',
     execute(args, api, context) {
       return tool.execute(args, Object.create(api, { env: { value: environment.reader } }), context);
     }
