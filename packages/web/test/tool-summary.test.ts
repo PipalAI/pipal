@@ -13,6 +13,8 @@ it('previews the first useful file line or last useful command line', () => {
   expect(toolOutcome('read', output, false)).toBe('first');
   expect(toolOutcome('bash', output, false)).toBe('last');
   expect(toolOutcome('read', '{\n' + output, false)).toBe('first');
+  expect(toolOutcome('read', '{\n  "keys": [\n  ]\n}', false)).toBe('"keys": [');
+  expect(toolOutcome('read', '\n{\n  }', false)).toBe('{');
   expect(toolOutcome('powershell', output + '});', false)).toBe('last');
 });
 

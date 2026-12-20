@@ -71,11 +71,14 @@ export function toolText(body: string) {
  * diagnostics (e.g. timeouts and file errors) in a final harness block. */
 export function toolOutcome(name: string, text: string, failed: boolean) {
   text = text.trimEnd();
-  const substantive = (line: string) => /[^\s[\]{}(),;]/.test(line);
+  const content = /[^\s[\]{}(),;]/;
+  const substantive = (line: string) => content.test(line);
   const showTail = failed || name === 'bash' || name === 'powershell' || name === 'git_clone';
   // A successful command or file read usually needs just one line of the log.
   if (!failed && !text.endsWith('</harness>')) {
-    const line = showTail ? text.slice(text.lastIndexOf('\n') + 1) : text.split('\n', 1)[0];
+    const at = showTail ? text.length : text.search(content);
+    const end = showTail ? -1 : text.indexOf('\n', at);
+    const line = text.slice(text.lastIndexOf('\n', at) + 1, end < 0 ? undefined : end);
     if (substantive(line)) return excerpt(line);
   }
   const lines = text.split('\n');
