@@ -11,6 +11,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { lastMessage } from '../../../tests/faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
+import { parseToolCallArguments } from '@earendil-works/pi-ai/utils/json-parse';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -1801,8 +1802,11 @@ it('asks again on a key of its own when the workspace changes back to one it alr
   expect(calls).toEqual(['pwd']);
 }, 15_000);
 
-it('keeps the document of a rejected publish call out of snapshots and history', async () => {
+it.each(['schema', 'JSON'])('keeps a rejected publish document out of %s diagnostics and history', async reason => {
   const marker = 'REJECTED_DOCUMENT_MARKER';
+  const details = reason === 'schema' ? 'revises' : 'JSON';
+  const request = JSON.stringify({ title: 'Bad', html: `<p>${marker}</p>`, revises: 'v1' });
+  const parsed = parseToolCallArguments(reason === 'schema' ? request : request.slice(0, -1));
   let seen = '';
   const runtime = await open({
     extensions: [webArtifactsExtension],
@@ -1810,7 +1814,7 @@ it('keeps the document of a rejected publish call out of snapshots and history',
     mockResponse: ctx => {
       const result = ctx.messages.at(-1);
       if (result?.role !== 'toolResult') {
-        return fauxAssistantMessage(fauxToolCall('publish_web_artifact', { title: 'Bad', html: `<p>${marker}</p>`, revises: 'v1' }), { stopReason: 'toolUse' });
+        return fauxAssistantMessage({ ...fauxToolCall('publish_web_artifact', {}), ...parsed }, { stopReason: 'toolUse' });
       }
       seen = contentText(result.content);
       return fauxAssistantMessage('Done.');
@@ -1819,9 +1823,9 @@ it('keeps the document of a rejected publish call out of snapshots and history',
   const { id } = await runtime.create();
   await runtime.submit(id, 'Publish it.', 'bad');
   const state = await settled(runtime, id);
-  expect(seen).toContain('revises');
+  expect(seen).toContain(details);
   expect(seen).not.toContain(marker);
-  expect(state.messages.find(message => message.name === 'publish_web_artifact')).toMatchObject({ failed: true, text: expect.stringContaining('revises') });
+  expect(state.messages.find(message => message.name === 'publish_web_artifact')).toMatchObject({ failed: true, text: expect.stringContaining(details) });
   expect(JSON.stringify(state)).not.toContain(marker);
   expect(JSON.stringify(await runtime.history(id, Number.MAX_SAFE_INTEGER))).not.toContain(marker);
 });

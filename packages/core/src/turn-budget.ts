@@ -190,7 +190,12 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
         // The assistant call already contains these arguments. Keep any different values from a repair or hook.
         if (call.parent || !result.isError || result.diagnostics?.length !== 1) return;
         const [error] = result.diagnostics;
-        if (error.code !== 'invalid_arguments' || !error.message.startsWith(`Validation failed for tool "${call.name}":\n`)) return;
+        if (error.code !== 'invalid_arguments') return;
+        if (call.argumentsError) {
+          const message = `Invalid JSON arguments for "${call.name}". Retry with a complete JSON object matching the tool schema.`;
+          return { ...result, diagnostics: [{ ...error, message }] };
+        }
+        if (!error.message.startsWith(`Validation failed for tool "${call.name}":\n`)) return;
         const echo = '\n\nReceived arguments:\n' + JSON.stringify(call.arguments, null, 2);
         if (!error.message.endsWith(echo)) return;
         return { ...result, diagnostics: [{ ...error, message: error.message.slice(0, -echo.length) }] };
