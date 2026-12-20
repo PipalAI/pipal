@@ -19,7 +19,8 @@ function excerpt(fragment: string) {
   // When clipping, keep the hit near the start of the sidebar preview, even after a long token.
   const start = Math.max(0, fragment.indexOf(hitMarker) - 24);
   const clip = text.slice(start, start + 238).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '');
-  return (start > 0 ? '…' : '') + clip + (start + 238 < text.length ? '…' : '');
+  // Copy the short preview so a slice cannot keep the full FTS result alive.
+  return [start > 0 ? '…' : '', clip, start + 238 < text.length ? '…' : ''].join('');
 }
 
 function hit(row: Record<string, unknown>) {
