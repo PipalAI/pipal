@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { dockerShellHint, localShellHint, projectAccess, workspaceLabel } from './workspace-choice';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
@@ -37,6 +38,7 @@
   }
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
+  let visible = $state(false);
   let access = $derived(projectAccess(agent, location));
   let canName = $derived(!projectLocked && !!access?.canCreateProjects);
   let hasWorkspace = $derived(!!location && location !== 'none');
@@ -56,11 +58,12 @@
   let runtimeLabel = $derived(['Runtime settings', modelName,
     destination || (project && 'project ' + project), levels.length > 0 && 'thinking ' + thinkingName, yolo && 'YOLO'].filter(Boolean).join(', '));
 
-  export function open(field: 'model' | 'thinking' = 'model') {
+  export async function open(field: 'model' | 'thinking' = 'model') {
     if (disabled) return;
     if (!panel.matches(':popover-open')) {
       trigger.focus({ preventScroll:true });
       trigger.click();
+      await tick();
     }
     const target = panel.querySelector<HTMLSelectElement>(`select[data-field="${field}"]:enabled`)
       ?? panel.querySelector<HTMLSelectElement>('select:enabled')
@@ -107,7 +110,14 @@
   </svg>
 </button>
 <div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}
-  ontoggle={(event) => { if (event.newState === 'open') onopen(); }}>
+  onbeforetoggle={event => {
+    visible = event.newState === 'open';
+    if (visible) onopen();
+  }}>
+  {#if visible}{@render controls()}{/if}
+</div>
+
+{#snippet controls()}
   <div class="panel-heading">
     <div>
       <h2>Runtime</h2>
@@ -154,7 +164,7 @@
   {#if usingChatGPTPlan}
     <p class="plan-usage">Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>
   {/if}
-</div>
+{/snippet}
 
 <style>
   .plan-usage { margin-top:.8rem; padding-top:.65rem; border-top:1px solid var(--line); font-size:.72rem; color:var(--muted); }

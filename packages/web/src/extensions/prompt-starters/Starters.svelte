@@ -6,6 +6,7 @@
   let { context }: { context: UiContext } = $props();
   const id = $props.id();
   let menu = $state<HTMLDivElement>();
+  let open = $state(false);
 </script>
 
 {#if !context.conversationId}
@@ -13,8 +14,9 @@
     popovertarget={id} disabled={!context.canEditDraft}>
     <Icon name="bulb"/><span>Starters</span>
   </button>
-  <div bind:this={menu} {id} popover="auto" class="starter-menu" role="group" aria-label="Conversation starters">
-    {#each starters as [label, prompt]}
+  <div bind:this={menu} {id} popover="auto" class="starter-menu" role="group" aria-label="Conversation starters"
+    onbeforetoggle={event => { open = event.newState === 'open'; }}>
+    {#each open ? starters : [] as [label, prompt]}
       <button type="button" disabled={!context.canEditDraft} onclick={() => {
         menu?.hidePopover();
         insertStarter(context, prompt);

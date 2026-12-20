@@ -1,5 +1,5 @@
 <script>
-  import { onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick } from 'svelte';
   import Icon from '../../lib/Icon.svelte';
   import { request, read, remember } from './notes/api.js';
   import { Draft } from './notes/draft.svelte.js';
@@ -90,7 +90,8 @@
   function show() {
     if (open) return;
     returnFocus = document.activeElement;
-    open = true;
+    // Mount the controls before the native dialog picks a focus target.
+    flushSync(() => { open = true; });
     remember('open', '1');
     displayPanel();
   }
@@ -152,6 +153,8 @@
       if (!await settle()) return false;
       stopSearch();
       draft = null; // Re-read the last saved version when the panel reopens.
+      rows = [];
+      total = 0;
       open = false;
       remember('open', '0');
       panel.close();
@@ -356,6 +359,10 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape navigates back from a note.) -->
 <dialog {@attach portal} bind:this={panel} id="shade-notes" aria-label="Notes" onkeydown={panelKeys}
   oncancel={e => { e.preventDefault(); void close(); }}>
+  {#if open}{@render contents()}{/if}
+</dialog>
+
+{#snippet contents()}
   <header>
     {#if draft}
       <button type="button" class="back" aria-label="Back to notes" disabled={busy} onclick={() => enter('list')}><Icon name="chevron"/>Notes</button>
@@ -458,7 +465,7 @@
   <div class="grip" role="separator" tabindex="0" aria-label="Resize notes" aria-orientation="vertical"
     aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} onkeydown={gripKeys}
     onpointerdown={gripStart} onpointermove={gripMove} onpointerup={() => remember('width', String(width))}></div>
-</dialog>
+{/snippet}
 
 {#if clip}
   <div {@attach portal} class="save-clip" style:left={clip.left + 'px'} style:top={clip.top + 'px'}>
