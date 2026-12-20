@@ -12,7 +12,7 @@ import { cookieName, sessions, sessionSeconds } from './auth.ts';
 import type { PasskeyStore } from './passkey-store.ts';
 import { mountPasskeys } from './passkeys.ts';
 import type { ExtensionFetch } from './extensions.ts';
-import { body, boundedText, compileRequest, emptyBody, uuid } from './request.ts';
+import { body, boundedText, compileRequest, emptyBody, uuid, workspaceRevision } from './request.ts';
 import { mountRoutines } from './routine-routes.ts';
 import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
@@ -65,7 +65,6 @@ const conversationFields = {
   model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
 const conversation = compileRequest(obj({ ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid) }));
-const workspaceRevision = opt(int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
   workspaceRevision, steerId: opt(taskId),

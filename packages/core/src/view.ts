@@ -10,6 +10,7 @@ import type {
 } from './contracts.ts';
 import type { Worker } from './workers.ts';
 import { timeLimitError } from './contracts.ts';
+import { RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
@@ -105,6 +106,12 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
 export type WorkspacePin = {
   project?: string; projectScope?: string; location?: WorkspaceChoice; workspaceRevision?: number;
 };
+
+export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
+  if (expected !== undefined && expected !== (meta.workspaceRevision ?? 0)) {
+    throw new RuntimeError(409, 'The workspace changed. Review the current workspace and try again.', 'workspace_revision_conflict');
+  }
+}
 
 // Only the binding crosses a workspace change. Approval grants belong to the interactive chat.
 export function workspacePin(meta: WorkspacePin): WorkspacePin {

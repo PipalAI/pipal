@@ -1,4 +1,4 @@
-import { compile, obj, str, type JsonSchema, type Validator } from '@earendil-works/pi-schema';
+import { compile, int, obj, opt, str, type JsonSchema, type Validator } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -8,6 +8,8 @@ export const uuid = str({
   format: 'uuid',
   pattern: '^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
 });
+
+export const workspaceRevision = opt(int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 
 const requestFormats: Record<string, (value: string) => boolean> = {
   ...formats,

@@ -7,8 +7,8 @@
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled }: {
-    id: string; title: string; archived: boolean; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
+  let { id, title, archived, workspace, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled }: {
+    id: string; title: string; archived: boolean; workspace?: { revision: number; name: string }; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
     manageChat: (group: RoutineGroup) => void; viewMessage: (id: string) => void;
     /** Shows the chat where a routine's run waits for a workspace decision. */
     openChat: (group: RoutineGroup) => void;
@@ -17,16 +17,18 @@
   const handleUnauthorized = getUnauthorizedHandler();
   let dialog: HTMLDialogElement;
   let heading: HTMLHeadingElement;
-  // A new routine keeps its ID across retries. An edit keeps the revision it opened.
-  type Editor = { id: string; initial?: Routine; once?: boolean };
-  let editor = $state.raw<Editor | undefined>(untrack(() => once) ? { id: crypto.randomUUID(), once: true } : undefined);
+  // Keep the ID and workspace revision across retries, even if the chat stream reports a switch.
+  type Editor = { id: string; initial?: Routine; once?: boolean; workspaceRevision?: number };
+  function newRoutine(once = false): Editor {
+    return { id: crypto.randomUUID(), once, workspaceRevision: workspace?.revision };
+  }
+  let editor = $state.raw<Editor | undefined>(untrack(() => once ? newRoutine(true) : undefined));
   let groups = $state.raw<RoutineGroup[]>();
   let deleting = $state('');
   let busy = $state(false);
   let dirty = $state(false);
-  let error = $state('');
-  // The routine changed after the editor loaded it, so saving was refused and the editor offers to reload it.
-  let conflict = $state(false);
+  let error = $state.raw<Error>();
+  let conflict = $derived(error instanceof ApiError ? error.code : undefined);
   let stale = $state('');
   // Each change or Refresh fetches the list again.
   let fetches = $state(0);
@@ -34,7 +36,7 @@
   onMount(() => dialog.showModal());
 
   function report(e: unknown) {
-    if (!handleUnauthorized(e)) error = e instanceof Error ? e.message : 'Could not reach Pipal.';
+    if (!handleUnauthorized(e)) error = e instanceof Error ? e : new Error('Could not reach Pipal.');
   }
   $effect(() => {
     if (editor) return;
@@ -72,12 +74,12 @@
     (dialog.querySelector<HTMLElement>(`[data-routine="${routine}"] .edit`) ?? dialog.querySelector<HTMLElement>('.foot button') ?? heading).focus();
   }
   function edit(initial?: Routine) {
-    editor = { id: initial?.id ?? crypto.randomUUID(), initial };
-    error = ''; conflict = false; deleting = '';
+    editor = initial ? { id: initial.id, initial } : newRoutine();
+    error = undefined; deleting = '';
   }
   async function cancelEdit() {
     const routine = editor?.initial?.id;
-    error = ''; conflict = false; editor = undefined;
+    error = undefined; editor = undefined;
     await tick();
     focusRoutine(routine);
   }
@@ -91,7 +93,7 @@
   async function mutate(routine: string, action: () => Promise<Routine | undefined>) {
     if (busy) return false;
     const trigger = document.activeElement;
-    busy = true; error = ''; conflict = false;
+    busy = true; error = undefined;
     try {
       const result = await action();
       const current = groups?.[0]?.routines ?? [];
@@ -101,7 +103,6 @@
       deleting = ''; editor = undefined; fetches++;
       return true;
     } catch (e) {
-      conflict = !!editor?.initial && e instanceof ApiError && e.status === 409 && e.code === 'routine_revision_conflict';
       report(e);
       return false;
     } finally {
@@ -116,11 +117,11 @@
   }
   async function save(input: RoutineInput) {
     if (!editor) return;
-    const { id: routine, initial, once } = editor;
+    const { id: routine, initial, once, workspaceRevision } = editor;
     const chat = id;
     const saved = await mutate(routine, () => initial
       ? api<Routine>(path + '/' + routine, 'PUT', { ...input, revision: initial.revision })
-      : api<Routine>(path, 'POST', { ...input, id: routine }));
+      : api<Routine>(path, 'POST', { ...input, id: routine, workspaceRevision }));
     // Schedule message takes the composer's text, so sending it again would repeat it.
     if (saved && once) scheduled(chat, input.prompt);
   }
@@ -131,9 +132,9 @@
     busy = true;
     try {
       const current = (await api<Routine[]>(path)).find(item => item.id === routine);
-      error = ''; conflict = false;
+      error = undefined;
       if (current) editor = { id: routine, initial: current };
-      else { editor = undefined; error = 'This routine was deleted.'; }
+      else { editor = undefined; error = new Error('This routine was deleted.'); }
     } catch (e) { report(e); }
     finally { busy = false; }
     await tick();
@@ -152,15 +153,22 @@
   </div>
     <button class="dialog-close" aria-label="Close routines" onclick={() => { dialog.close(); close(); }}><Icon name="close"/></button>
   </div>
-  {#if error}<div class="error" role="alert">{error}
-    {#if conflict && editor?.initial}<button disabled={busy} onclick={reload}>Reload routine</button>{/if}
+  {#if error}<div class="error" role="alert">{error.message}
+    {#if conflict === 'routine_revision_conflict' && editor?.initial}
+      <button disabled={busy} onclick={reload}>Reload routine</button>
+    {:else if conflict === 'workspace_revision_conflict' && editor && workspace && editor.workspaceRevision !== workspace.revision}
+      <button disabled={busy} onclick={() => {
+        editor = { ...editor!, workspaceRevision: workspace!.revision };
+        error = undefined;
+      }}>Use {workspace.name}</button>
+    {/if}
   </div>{/if}
   {#if stale && !editor}<div class="error" role="alert">{stale}
     <button onclick={() => { stale = ''; fetches++; }}>Refresh</button>
   </div>{/if}
   {#if editor}
     <!-- A reloaded routine starts a new editor, which compares its input with the routine as it is now. -->
-    {#key editor}
+    {#key editor.initial}
       <RoutineEditor initial={editor.initial} once={!!editor.once} draft={editor.once ? draft : ''} {serviceChecks} {busy} bind:dirty {save} cancel={cancelEdit}/>
     {/key}
   {:else}

@@ -25,7 +25,7 @@ import { defaultDevelopmentProject, developmentProjectName, formatMessageText, m
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import {
-  Chat, WorkspaceChange, workspacePin, type WorkspacePin, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelPages, type Metadata,
+  Chat, WorkspaceChange, checkWorkspaceRevision, workspacePin, type WorkspacePin, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelPages, type Metadata,
   type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
@@ -679,11 +679,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
       return rows;
     }, context);
-  }
-  function checkWorkspaceRevision(meta: Metadata, expected?: number) {
-    if (expected !== undefined && expected !== (meta.workspaceRevision ?? 0)) {
-      throw new RuntimeError(409, 'The workspace changed. Review the current workspace and try again.');
-    }
   }
   async function switchWorkspace(conv: Conversation, location: WorkspaceChoice, patch: ConversationPatch) {
     if (!locations || !workspaceAvailable()) throw new RuntimeError(400, 'Workspace selection is unavailable.');

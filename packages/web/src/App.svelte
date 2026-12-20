@@ -7,7 +7,7 @@
   import { isUiCommandAvailable, type UiContext } from './lib/ui-extensions';
   import Composer from './lib/Composer.svelte';
   import ConversationThread from './lib/ConversationThread.svelte';
-  import { workspaceSettingsKey } from './lib/workspace-choice';
+  import { workspaceLabel, workspaceSettingsKey } from './lib/workspace-choice';
   import CommandSwitcher, { type SwitcherItem } from './lib/CommandSwitcher.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import AppearancePicker from './lib/AppearancePicker.svelte';
@@ -332,6 +332,7 @@
     {#key panel}
       {#await loadRoutines() then Routines}
         <Routines id={panel === 'all-routines' ? '' : selected} title={selectedRow?.title ?? ''} archived={!!selectedRow?.archived}
+          workspace={runtime.managed ? { revision: selectedRow?.workspaceRevision ?? 0, name: workspaceLabel(workspaceChoice ?? 'none', project) } : undefined}
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
           once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}

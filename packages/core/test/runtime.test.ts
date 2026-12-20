@@ -2312,6 +2312,21 @@ it('switches an idle conversation without transferring YOLO, project access or s
   expect(calls).toEqual(['first', 'second']);
 });
 
+it('rejects stale routine creation but replays a committed request in its original workspace', async () => {
+  const runtime = await open(switchingFixture().options);
+  const { id } = await runtime.create({ location: 'none' });
+  const key = crypto.randomUUID();
+  await runtime.configure(id, { location: 'local', project: 'Reports' });
+  await expect(runtime.routines.create(id, morningRoutine, key, 0)).rejects.toMatchObject({ status: 409 });
+  expect(await runtime.routines.list(id)).toEqual([]);
+
+  const saved = await runtime.routines.create(id, morningRoutine, key, 1);
+  expect(saved.workspaceName).toBe('This machine · Reports');
+  await runtime.configure(id, { location: 'none' });
+  expect(await runtime.routines.create(id, morningRoutine, key, 1)).toEqual(saved);
+  expect(await runtime.routines.list(id)).toEqual([saved]);
+});
+
 it('keeps a scheduled run in its original project and restores the interactive workspace afterwards', async () => {
   const { options, calls } = switchingFixture();
   const runtime = await open(options);

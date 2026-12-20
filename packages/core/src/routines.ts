@@ -13,7 +13,7 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, topLevelPages, workspacePin, type WorkspacePin } from './view.ts';
+import { Chat, checkWorkspaceRevision, topLevelPages, workspacePin, type WorkspacePin } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
 // A routine stored before revisions has none, and reads as revision 1. `timeLimit` records that the run deadline ended the run.
@@ -310,7 +310,7 @@ export function createRoutines(options: {
   function checkActive(archived: boolean) {
     if (archived) throw new RuntimeError(409, 'Restore this chat before scheduling a prompt.');
   }
-  function createChange(input: RoutineInput, id: string = randomUUID()): Change {
+  function createChange(input: RoutineInput, id: string = randomUUID(), workspaceRevision?: number): Change {
     const definition = validate(input);
     const key = id.toLowerCase();
     return (state, archived, workspace) => {
@@ -320,6 +320,7 @@ export function createRoutines(options: {
             && sameRoutineCondition(existing.condition, definition.condition)) return existing;
         throw new RuntimeError(409, 'This routine ID is already in use.');
       }
+      checkWorkspaceRevision(workspace, workspaceRevision);
       if (definition.condition && !options.checkService) throw new RuntimeError(400, 'Local service checks are unavailable on this host.');
       checkActive(archived);
       if (state.items.length >= routineLimit) throw new RuntimeError(409, `A chat can have ${routineLimit} routines. Delete one to add another.`);
@@ -433,8 +434,8 @@ export function createRoutines(options: {
         if (item.lastRun?.submissionId !== undefined && inputs.includes(item.lastRun.submissionId)) item.lastRun.timeLimit = true;
       }
     },
-    async create(chat: string, input: RoutineInput, id?: string) {
-      return (await change(chat, createChange(input, id)))!;
+    async create(chat: string, input: RoutineInput, id?: string, workspaceRevision?: number) {
+      return (await change(chat, createChange(input, id, workspaceRevision)))!;
     },
     /** Replace a routine's definition. With `revision`, only the routine at that revision: an editor's copy that is not current is refused. */
     async edit(chat: string, id: string, input: RoutineInput, revision?: number) {
