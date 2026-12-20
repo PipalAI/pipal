@@ -135,7 +135,7 @@ File edits and shell commands ask for approval by default. Enable **Start new ch
 
 Ask Pipal for a Git patch or another project file. Its **Download file** link saves the published version, even if the workspace changes later.
 
-If a reply reaches its turn or time limit, or you stop it, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
+If a reply reaches its turn or time limit, you stop it, or the provider disconnects after sending text, choose **Resume response** above the composer. Pipal continues in the same chat using the saved tool results and the end of any interrupted reply. Your unsent draft stays in the composer.
 
 In the **Docker** workspace, shell commands run without network access. With web search enabled, Pipal can look up a package’s documentation. With `extensions.project_shell.allow_git_clone = true`, you can also ask “Clone `https://github.com/pallets/flask.git` into `flask`.” The checkout persists at `/workspace/flask` across calls and chats. To download dependencies with `npm install` or `pip install`, choose **This machine** or **SSH machine** and check out the project there. [Docker setup and clone requirements](docs/server.md#project-tools-and-shells)
 

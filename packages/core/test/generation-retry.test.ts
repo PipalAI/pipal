@@ -199,6 +199,7 @@ it.each(['before output', 'after text', 'after OpenAI search', 'after DeepSeek s
     });
     if (early) expect(requests[1].body.input).toEqual(requests[0].body.input);
     if (hosted) expect(requests[0].body.tools).toContainEqual({ type: deepseek ? 'deepseek_web_search' : 'web_search' });
+    if (early || hosted) expect(settled.resumableRunId).toBeUndefined();
     expect(settled).toMatchObject(early ? { status: 'idle' } : { status: 'failed', error: 'model error' });
     expect(settled.messages.at(-1)).toMatchObject(early ? { text: 'Second attempt', failed: false }
       : { failed: true, calls: [], text: hosted ? '' : 'First words',
@@ -251,6 +252,7 @@ it('uses the two durable retries when the stream repeatedly ends after empty fra
   await runtime.submit(id, 'Please answer', 'one-input');
   await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'), { timeout: 4000 });
   expect(requests).toHaveLength(3);
+  expect((await runtime.get(id)).resumableRunId).toBeUndefined();
   expect((await runtime.get(id)).messages.filter(m => m.role === 'assistant').map(m => [m.text, m.failed]))
     .toEqual([['', true], ['', true], ['', true]]);
 });
@@ -310,4 +312,44 @@ it('retries unfinished local arguments and the next empty generation, executing 
   expect((await runtime.get(id)).messages.filter(m => m.role === 'tool')).toMatchObject([
     { name: tool.name, text: 'Local result', failed: false }
   ]);
+});
+
+it('resumes a disconnected draft once after a restart and model switch, keeping completed work', async () => {
+  const execute = vi.fn(async () => ({ output: [{ type: 'text' as const, text: 'Report queued. Receipt Q-372.' }] }));
+  const tool = defineTool({ name: 'queue_report', description: 'Start a report', parameters: obj({}), execute });
+  const options = { dataDir, openaiModel: 'gpt-5-mini', deepseekModel: 'deepseek-flash', hostedSearchEnabled: true,
+    agent: { instructions: '' }, extensions: [defineExtension({ name: 'test.reports', tools: [tool] })] };
+  const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: tool.name, arguments: '{}' };
+  const draft = 'Opening section\n' + 'Verified dispatch row.\n'.repeat(800) + 'Next check row 843';
+  const citation = { type: 'url_citation', url: 'https://example.org/ledger', title: 'Page title' };
+  reply = (res, attempt) => {
+    if (attempt === 1) return res.end(frames({ type: 'response.output_item.done', output_index: 0, item: call },
+      { type: 'response.completed', response: { status: 'completed', output: [call] } }));
+    if (attempt === 2) return res.end(frames(added, { ...text, delta: draft },
+      { type: 'response.output_text.annotation.added', annotation: citation }));
+    answer(res, true, 'Row 843 needs review.');
+  };
+  runtime = await createRuntime(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Queue one report and write a handoff.', 'report');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('failed'));
+  expect(requests).toHaveLength(2);
+  await runtime.close();
+  runtime = await createRuntime(options);
+  const saved = await runtime.configure(id, { model: 'deepseek/deepseek-flash' });
+  expect(saved.messages.at(-1)).toMatchObject({ text: draft, failed: true });
+  expect(saved.resumableRunId).toBeDefined();
+  const resume = () => runtime!.resume(id, saved.resumableRunId!);
+  const [first, duplicate] = await Promise.all([resume(), resume()]);
+  expect(duplicate).toEqual(first);
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  expect(requests).toHaveLength(3);
+  const history = JSON.stringify(requests[2].body.messages);
+  expect(history.match(/Receipt Q-372/g)).toHaveLength(1);
+  expect(history.match(/Next check row 843/g)).toHaveLength(1);
+  expect(history).toContain(citation.url);
+  expect(history).not.toContain(citation.title);
+  expect(history).not.toContain('Opening section');
+  expect(execute).toHaveBeenCalledOnce();
+  expect((await runtime.get(id)).resumableRunId).toBeUndefined();
 });

@@ -9,7 +9,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
+  AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -1098,20 +1098,25 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
         const { meta, live, place } = await admission(tx, conv, submissions);
-        if (resumableTask(meta, live) !== Number(runId)) {
+        const failure = live.runFailure;
+        let last: EntryRecord | undefined;
+        if (failure?.reason === 'aborted' || failure?.reason === 'model_error') {
+          // A background summary can finish after the reply and append its own entry.
+          const query = { conversationId: conv.id, minEntryId: failure.first };
+          let page = await tx.scanEntries(query, 1);
+          while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
+          last = page.items[0];
+        }
+        const attempt = resumableTask(meta, live, last);
+        if (!attempt || attempt.taskId !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
         }
         let content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.';
-        const failure = live.runFailure;
-        if (failure?.reason === 'aborted') {
-          // Pi omits aborted assistant messages from model context. Supply the visible tail of this attempt only.
-          const { items: [last] } = await tx.scanEntries({ conversationId: conv.id, minEntryId: failure.first }, 1);
-          const partial = last?.byTaskId === failure.taskId && last.model?.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
-          if (partial && partial.role === 'assistant') {
-            const tail = contentText(partial.content).slice(-messageLimit / 2);
-            content += citationNote(partial, tail);
-            if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
-          }
+        // Pi omits aborted and failed assistant messages. Carry only visible text and citations forward.
+        if (attempt.partial) {
+          const tail = contentText(attempt.partial.content).slice(-messageLimit / 2).toWellFormed();
+          content += citationNote(attempt.partial, tail);
+          if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
         }
         const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } }, meta.routineWorkspace);
         return { id: receipt, fresh: true };

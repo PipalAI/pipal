@@ -1,8 +1,8 @@
 import { setImmediate } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, Page, ToolSlot } from '@earendil-works/pi-durable';
-import { defineEntry } from '@earendil-works/pi-durable';
-import type { Message } from '@earendil-works/pi-ai';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, Page, TaskId, ToolSlot } from '@earendil-works/pi-durable';
+import { CompactionEntry, defineEntry } from '@earendil-works/pi-durable';
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type {
   AttachmentInfo, ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, RetrySchedule,
@@ -73,7 +73,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
       ...(message.toolName === publishArtifactTool && message.isError && { text: withoutReceivedArguments(base.text) }),
       ...delegateDetails(message.toolName, message.details) };
   }
-  if (message.role !== 'assistant') return { ...base, role: entry.kind === 'pi.compaction' ? 'system' : 'user' };
+  if (message.role !== 'assistant') return { ...base, role: CompactionEntry.is(entry) ? 'system' : 'user' };
 
   const calls = message.content.flatMap(block => block.type === 'toolCall'
     ? [{ id: block.id, name: block.name, arguments: JSON.stringify(block.name === publishArtifactTool
@@ -140,10 +140,21 @@ export function summary(id: ConversationId, meta: Metadata, agent: AgentState, w
     { model: model ? `${model.provider}/${model.modelId}` : '', createdAt });
 }
 
-export function resumableTask(meta: Metadata, live: LiveState) {
+export function resumableTask(meta: Metadata, live: LiveState, last?: EntryRecord): { taskId: TaskId; partial?: AssistantMessage } | undefined {
   if (live.run || meta.switchedSinceRun) return;
-  if (!live.runFailure) return meta.closeoutRun;
-  if (live.runFailure.reason === 'aborted' || live.runFailure.reason === 'turn_limit') return live.runFailure.taskId;
+  const failure = live.runFailure;
+  if (!failure) return meta.closeoutRun && { taskId: meta.closeoutRun };
+  const { taskId, reason } = failure;
+  if (reason === 'turn_limit') return { taskId };
+  // Never offer a prior attempt's text for a later failure without output.
+  const message = last?.byTaskId === taskId ? last.model?.[0] : undefined;
+  if (reason === 'aborted') {
+    return { taskId, partial: message?.role === 'assistant' && message.stopReason === 'aborted' ? message : undefined };
+  }
+  if (reason === 'model_error' && message?.role === 'assistant' && message.stopReason === 'error'
+      && message.content.some(block => block.type === 'text' && block.text.trim())) {
+    return { taskId, partial: message };
+  }
 }
 
 function retrySchedule(retry: { from: number; at: number; error: string }): RetrySchedule {
@@ -166,7 +177,8 @@ export function snapshot(
   const compactionFailure = live.compactionFailure;
   const partial = live.generation?.message;
   const { searches } = readSearchMetadata(partial);
-  const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live);
+  const last = failure && view.entries.findLast(entry => !CompactionEntry.is(entry));
+  const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live, last);
   return {
     ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspace),
     messages: transcript, before: view.before, contextWindow,
@@ -180,7 +192,7 @@ export function snapshot(
     })) }),
     ...(compactionFailure && { lastCompactionFailure: { taskId: String(compactionFailure.taskId),
       trigger: compactionFailure.trigger, reason: modelFailure(compactionFailure.error).reason } }),
-    ...(resumable && { resumableRunId: String(resumable) }),
+    ...(resumable && { resumableRunId: String(resumable.taskId) }),
     ...(meta.delegations?.length && { delegations: meta.delegations.map(task => {
       const approvals = task.stopping ? undefined : requests.get(task.child);
       return {
