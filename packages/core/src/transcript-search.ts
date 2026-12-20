@@ -27,12 +27,14 @@ export function createTranscriptIndex(harness: Harness) {
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE VIRTUAL TABLE transcript USING fts5(chat UNINDEXED, body, message UNINDEXED, tokenize='porter unicode61')");
   const insert = db.prepare('INSERT INTO transcript (chat, body, message) VALUES (?, ?, ?)');
-  const matches = db.prepare(`
+  const matches = `
     SELECT chat, rowid
     FROM transcript
     WHERE transcript MATCH ? AND chat IN (SELECT value FROM json_each(?))
-    ORDER BY rank, chat DESC, rowid DESC
-  `);
+  `;
+  const rank = 'rank, chat DESC, rowid DESC';
+  const byRank = db.prepare(`${matches} ORDER BY ${rank}`);
+  const titlesFirst = db.prepare(`${matches} ORDER BY chat IN (SELECT value FROM json_each(?)) DESC, ${rank}`);
   // node:sqlite binds JS numbers as REAL. FTS5 needs an integer rowid alongside MATCH.
   const singleSnippet = db.prepare(`
     SELECT message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
@@ -41,7 +43,7 @@ export function createTranscriptIndex(harness: Harness) {
   // Ranking may sort thousands of matching messages. Format just the excerpt that wins for each chat.
   // Keep the rowid filter out of FTS5's constraints so it scans MATCH once for all winners.
   const snippets = db.prepare(`
-    SELECT rowid, message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
+    SELECT chat, message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
     FROM transcript WHERE transcript MATCH ?1
       AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?2)) THEN 1 ELSE 0 END
   `);
@@ -112,26 +114,27 @@ export function createTranscriptIndex(harness: Harness) {
       // Untrusted query text becomes literal prefixes. FTS operators and punctuation
       // never reach the parser. Rank partial matches to handle remembered questions.
       const expression = words.map(word => `"${word}"*`).join(' OR ');
-      const seen = new Set<ConversationId>();
-      const winners = new Map<number, ConversationId>();
-      for (const match of matches.iterate(expression, JSON.stringify([...chats.keys()]))) {
+      // Visit title hits before the body cutoff. If titles fill the page, only look for their snippets.
+      const titlesFillPage = results.size === resultLimit;
+      const scope = JSON.stringify([...(titlesFillPage ? results : chats).keys()]);
+      const rows = results.size && !titlesFillPage
+        ? titlesFirst.iterate(expression, scope, JSON.stringify([...results.keys()]))
+        : byRank.iterate(expression, scope);
+      const winners = new Map<ConversationId, number>();
+      for (const match of rows) {
         const id = Number(match.chat) as ConversationId;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        // Keep title matches first and generate snippets only for visible results.
-        if (results.size < resultLimit || results.has(id)) {
-          results.set(id, null);
-          winners.set(Number(match.rowid), id);
-        }
-        if (seen.size === resultLimit) break;
+        if (winners.has(id)) continue;
+        results.set(id, null);
+        winners.set(id, Number(match.rowid));
+        if ((titlesFillPage ? winners : results).size === resultLimit) break;
       }
       if (winners.size === 1) {
-        const [rowid, id] = winners.entries().next().value!;
+        const [id, rowid] = winners.entries().next().value!;
         const row = singleSnippet.get(rowid, expression);
         if (row) results.set(id, hit(row));
       } else if (winners.size > 1) {
-        for (const row of snippets.iterate({ 1: expression, 2: JSON.stringify([...winners.keys()]) })) {
-          results.set(winners.get(Number(row.rowid))!, hit(row));
+        for (const row of snippets.iterate({ 1: expression, 2: JSON.stringify([...winners.values()]) })) {
+          results.set(Number(row.chat) as ConversationId, hit(row));
         }
       }
     }
