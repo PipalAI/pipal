@@ -10,7 +10,7 @@ import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-searc
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { lastMessage } from '../../../tests/faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import type { UserMessage } from '@earendil-works/pi-ai';
+import type { Message, UserMessage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -235,6 +235,42 @@ it('keeps the failure category of a scheduled model request after a later messag
   const routines = await runtime.routines.list(id);
   expect(routines).toMatchObject([{ lastRun: { status: 'failed', reason: 'model_error', failureReason: 'chatgpt_reconnect' } }]);
   expect(JSON.stringify([failed, routines, log.mock.calls])).not.toContain(secret);
+});
+
+it('keeps active corrections in order when a summary drops them, without replaying them on the next request', async () => {
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const requests: (readonly Message[])[] = [];
+  const mockResponse: RuntimeOptions['mockResponse'] = ({ messages }) => {
+    if (getCurrentSystemPrompt(messages).includes('context summarization assistant')) return fauxAssistantMessage('Checked the export.');
+    requests.push(messages);
+    if (requests.length === 1) return fauxAssistantMessage(fauxToolCall('bash', { command: 'check' }), { stopReason: 'toolUse' });
+    if (requests.length === 2) return fauxAssistantMessage(fauxToolCall('read', { path: 'log' }), { stopReason: 'toolUse' });
+    return fauxAssistantMessage('Done.');
+  };
+  const settings = { extensions: [extension], agent, workspaceApproval, mockResponse };
+  let runtime = await open(settings);
+  const { id } = await runtime.create();
+  await runtime.close();
+  await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, reserveTokens: 128000, backgroundTokens: 0 } });
+  runtime = await open({ ...settings, dataDir: roots[0] });
+  const first = await runtime.submit(id, 'Repair the export.', 'first');
+  const pending = await approval(runtime, id);
+  const corrections = ['Read only from now on.', 'Report the failed check as JSON.'];
+  for (const [i, text] of corrections.entries()) {
+    await runtime.submit(id, text, 'steer-' + i, undefined, [], undefined, undefined, first.id);
+  }
+  await runtime.approveWorkspace(id, pending.taskId, true, pending.park);
+  const done = await settled(runtime, id);
+  const users = done.messages.filter(m => m.role === 'user');
+  expect(users.map(m => m.text)).toEqual(['Repair the export.', ...corrections]);
+  expect(requests[2].map(m => m.role)).toEqual(['system', 'user', 'assistant', 'toolResult']);
+  const context = inputText(requests[2][1]);
+  expect(context).toContain('Checked the export.');
+  expect(context).toContain(users.map(m => new Date(m.timestamp!).toISOString() + '\n' + m.text).join('\n\n'));
+  expect(context).toContain('Do not repeat completed actions.');
+  await runtime.submit(id, 'New request.', 'next');
+  await settled(runtime, id);
+  expect(requests[3].map(inputText).join('\n')).not.toContain('Earlier user messages');
 });
 
 it('keeps failures and continuation offsets in the summary without shortening live tool results', async () => {

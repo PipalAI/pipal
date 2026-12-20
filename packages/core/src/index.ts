@@ -991,6 +991,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
+      if (draft.entry?.kind === AttachmentMessage.kind) meta.attachmentInput = id;
+      else delete meta.attachmentInput;
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };
       else delete meta.routineWorkspace;

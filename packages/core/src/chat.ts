@@ -1,4 +1,4 @@
-import { defineDoc, type AgentState, type TaskId, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineDoc, type AgentState, type SubmissionId, type TaskId, type ToolRegistration } from '@earendil-works/pi-durable';
 import type { WebArtifactRef, WorkspaceChoice } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 import type { Worker } from './workers.ts';
@@ -34,6 +34,8 @@ export function revealControls(agent: AgentState, tools: readonly ToolRegistrati
 export type Metadata = WorkspacePin & {
   /** Only interactive runs accept guidance from the web composer. */
   interactive?: boolean;
+  /** Skip the potentially large upload entry when recovering text after compaction. */
+  attachmentInput?: SubmissionId;
   /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
   routineWorkspace?: WorkspacePin;
   switchedSinceRun?: true;

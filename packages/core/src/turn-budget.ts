@@ -1,7 +1,11 @@
 import type { AssistantMessage, Message, TextContent } from '@earendil-works/pi-ai';
+import { estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
-import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
+import {
+  AgentDoc, CompactionEntry, CompactionTask, GenerationTask, LiveDoc, ToolTask, UserEntry, defineExtension, hook, section,
+  type ConversationId, type Harness, type LiveRun, type SubmissionId, type Tx
+} from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
 import { messageLimit, workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
@@ -55,6 +59,29 @@ function summaryToolResult(message: Message): Message {
   return { ...message, content: [{ type: 'text', text: excerpt }] };
 }
 
+// Restore only complete, recent user instructions from the active run. Pi may
+// summarize them away while keeping the corresponding assistant/tool round.
+async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }: LiveRun, skip?: SubmissionId) {
+  const marker = await tx.latestHeadMarker(id);
+  if (!CompactionEntry.is(marker) || (first && first >= marker.head)) return;
+  const header = 'Earlier user messages in this run, oldest first. Follow later corrections. Do not repeat completed actions.';
+  let remaining = 2048 - Buffer.byteLength(header);
+  let context = '';
+  for (let i = inputs.length - 1; i >= Math.max(0, inputs.length - 4); i--) {
+    if (inputs[i] === skip) break;
+    const input = await tx.submission(inputs[i]);
+    if (!input?.entry) break;
+    if (input.entry >= marker.head) continue;
+    const message = (await tx.entry(UserEntry, input.entry))?.model?.[0];
+    if (message?.role !== 'user' || typeof message.content !== 'string') break;
+    const line = '\n\n' + new Date(message.timestamp).toISOString() + '\n' + message.content;
+    remaining -= Buffer.byteLength(line);
+    if (remaining < 0) break;
+    context = line + context;
+  }
+  if (context) return header + context;
+}
+
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
     name: 'pipal.turn-budget',
@@ -100,7 +127,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
     }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
-        const { available, modelId, thinkingLevel } = await harness().commit(async tx => {
+        const { available, modelId, thinkingLevel, earlier, limit } = await harness().commit(async tx => {
           const chat = await tx.doc(Chat, id);
           const { run } = await tx.doc(LiveDoc, id);
           const { maxTurns, model, thinkingLevel } = await tx.doc(AgentDoc, id);
@@ -108,7 +135,10 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           const available = maxTurns && run?.taskId === api.taskId ? Math.max(1, maxTurns - 1) - run.turns : undefined;
           if (run?.turns === 0) delete chat.closeoutRun;
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
-          return { available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
+          const earlier = chat.interactive && run?.taskId === api.taskId && (run.turns > 0 || run.inputs.length > 1)
+            ? await earlierInstructions(tx, id, run, chat.attachmentInput) : undefined;
+          const limit = earlier && model ? api.models.getModel(model.provider, model.modelId)?.contextWindow : undefined;
+          return { earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);
         const request = messages.slice();
         if (modelId) {
@@ -117,6 +147,14 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           const first = request[0];
           if (first?.role === 'system') request[0] = { ...first, sections: { ...first.sections, 'pipal.runtime': identity } };
           else request.unshift({ role: 'system', content: identity, timestamp: 0 });
+        }
+        // Keep earlier requests inside the summary and reserve space for the answer.
+        if (earlier && limit && request.reduce((sum, m) => sum + estimateMessageTokens(m), 0) + 2048 < limit) {
+          const index = request.findIndex(m => m.role === 'user');
+          const summary = request[index];
+          if (summary?.role === 'user' && Array.isArray(summary.content)) {
+            request[index] = { ...summary, content: [...summary.content, { type: 'text', text: earlier }] };
+          }
         }
         if (available === undefined || available > 2) return { messages: request };
         const final = available <= 0;
