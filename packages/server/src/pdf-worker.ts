@@ -93,13 +93,17 @@ function grayscalePng(canvas: Canvas) {
   const { width, height } = canvas;
   const ctx = canvas.getContext('2d');
   const rows = Buffer.alloc((width + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const { data } = ctx.getImageData(0, y, width, 1);
-    let p = y * (width + 1) + 1; // Filter byte stays zero.
-    for (let i = 0; i < data.length; i += 4) {
-      const gray = data[i];
-      if (gray !== data[i + 1] || gray !== data[i + 2] || data[i + 3] !== 255) return;
-      rows[p++] = gray;
+  // Batch native readbacks, keeping each RGBA copy at or below 384 KiB.
+  const band = 64;
+  for (let y = 0, p = 0; y < height; y += band) {
+    const { data } = ctx.getImageData(0, y, width, Math.min(band, height - y));
+    for (let i = 0; i < data.length;) {
+      p++; // Leave the filter byte at zero.
+      for (let x = 0; x < width; x++, i += 4) {
+        const gray = data[i];
+        if (gray !== data[i + 1] || gray !== data[i + 2] || data[i + 3] !== 255) return;
+        rows[p++] = gray;
+      }
     }
   }
   const header = Buffer.alloc(13);
