@@ -74,11 +74,12 @@
     try {
       const page = await chat.fetchEarlier(selected, cursor, signal);
       if (signal.aborted) return;
-      const height = transcript.scrollHeight;
+      // Measure both values before the browser can anchor the old rows during layout.
+      const { scrollTop, scrollHeight } = transcript;
       chat.prepend(page, cursor);
       await tick();
       if (signal.aborted) return;
-      transcript.scrollTop += transcript.scrollHeight - height;
+      transcript.scrollTop = scrollTop + transcript.scrollHeight - scrollHeight;
       followsTranscript(transcript);
     } catch (cause) {
       if (!signal.aborted) report(cause);

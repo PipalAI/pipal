@@ -1387,6 +1387,31 @@ test('shows live search actions and restores the saved steps and sources on relo
   await expect(page.getByText('Invalid source')).toHaveCount(0);
 });
 
+test('keeps the reading position when scrolling during a history request', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Paged chat']);
+  const messages = (start: number) => Array.from({length:24}, (_, i) =>
+    ({ id:String(start + i), role:'user' as const, text:'Message ' + (start + i) }));
+  snapshot.before = 25;
+  snapshot.messages = messages(25);
+  const release = Promise.withResolvers<void>();
+  await page.route('**/history?before=25', async route => {
+    await release.promise;
+    await route.fulfill({json:{messages:messages(1)}});
+  });
+  await openSnapshot(page, harness, snapshot);
+  const reading = page.getByText('Message 28', {exact:true});
+  const top = () => reading.evaluate(el => el.getBoundingClientRect().top);
+  const request = page.waitForRequest('**/history?before=25');
+  await page.getByRole('button', {name:'Load earlier messages'}).click();
+  await request;
+  await page.locator('.transcript').evaluate(el => { el.scrollTop = 150; });
+  await expect(reading).toBeInViewport();
+  const before = await top();
+  release.resolve();
+  await expect(page.locator('article.user')).toHaveCount(48);
+  expect(Math.abs(await top() - before)).toBeLessThan(2);
+});
+
 test('preserves the full transcript when streaming advances during history loading', async ({page,harness,isMobile}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Paged chat']);
   const message = (id: number) => ({ id:String(id), role:'user' as const, text:'Message ' + id });
