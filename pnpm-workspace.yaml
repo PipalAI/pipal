@@ -1,6 +1,7 @@
 packages:
   - packages/*
 patchedDependencies:
+  'cron-parser@5.10.7': patches/cron-parser-5.10.7-cycle.patch
   '@earendil-works/pi-durable@1.10.0': patches/pi-durable-1.10.0-generation-retry.patch
 allowBuilds:
   "@google/genai": false

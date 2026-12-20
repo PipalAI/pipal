@@ -204,6 +204,7 @@ catalogs:
 
 patchedDependencies:
   '@earendil-works/pi-durable@1.10.0': ba3060414581ef5c21e14036da58743f25b934a28e1851b783e6b235849a491c
+  cron-parser@5.10.7: 5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b
 
 importers:
 
@@ -250,7 +251,7 @@ importers:
         version: 1.10.0
       cron-parser:
         specifier: 5.10.7
-        version: 5.10.7
+        version: 5.10.7(patch_hash=5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b)
 
   packages/server:
     dependencies:
@@ -2363,7 +2364,7 @@ snapshots:
 
   clsx@2.1.1: {}
 
-  cron-parser@5.10.7:
+  cron-parser@5.10.7(patch_hash=5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b):
     dependencies:
       luxon: 3.7.2
 

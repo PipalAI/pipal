@@ -1,0 +1,21 @@
+diff --git a/dist/CronExpression.js b/dist/CronExpression.js
+--- a/dist/CronExpression.js
++++ b/dist/CronExpression.js
+@@ -482,7 +482,17 @@
+             }
+         }
+         let stepCount = 0;
++        let visited;
+         while (++stepCount < LOOP_LIMIT) {
++            // Sub-hour clock changes can send the search back to the same state.
++            // Leave short searches allocation-free.
++            if (stepCount > 32) {
++                visited ??= new Set();
++                const state = [currentDate.getTime(), currentDate.dstStart, currentDate.dstStartLandingHour, currentDate.dstEnd].join('/');
++                if (visited.has(state))
++                    throw new Error(exports.LOOPS_LIMIT_EXCEEDED_ERROR_MESSAGE);
++                visited.add(state);
++            }
+             this.#validateTimeSpan(currentDate);
+             if (!CronExpression.#matchSchedule(currentDate.getMonth() + 1, this.#fields.month.values)) {
+                 currentDate.applyDateOperation(dateMathVerb, CronDate_1.TimeUnit.Month, this.#fields.hour.values.length);

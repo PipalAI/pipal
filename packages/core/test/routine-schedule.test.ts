@@ -1,3 +1,4 @@
+import { CronDate } from 'cron-parser';
 import { expect, it, vi } from 'vitest';
 import { dueOccurrence, nextOccurrence, wallClockTimer } from '../src/routine-schedule.ts';
 
@@ -40,8 +41,9 @@ it.each([
   ['0 * * * *', 'Australia/Lord_Howe', '2027-04-03T14:00Z', '2027-04-03T14:00:02Z'],
   ['0 * * * *', 'Australia/Lord_Howe', '2027-04-03T14:00Z', '2027-04-03T14:10Z'],
   ['0 2 * * *', 'Pacific/Chatham', '2026-09-20T13:15Z', '2026-09-26T14:00Z']
-])('reports %s in %s at a half-hour daylight-saving change as a schedule error or a valid occurrence', (expression, timezone, due, now) => {
+])('bounds the search for %s in %s at a clock change', (expression, timezone, due, now) => {
   // The parser can loop or step back near these changes. Neither may reach the alarm as an untyped error or a past run time.
+  using steps = vi.spyOn(CronDate.prototype, 'applyDateOperation');
   const schedule = { kind: 'cron' as const, expression, timezone };
   const check = (run: () => void) => { try { run(); } catch (error) { expect(error).toMatchObject({ status: 400 }); } };
   check(() => expect(nextOccurrence(schedule, at(now))).toBeGreaterThan(at(now)));
@@ -49,6 +51,8 @@ it.each([
     const { scheduledAt, nextRunAt } = dueOccurrence(schedule, at(due), at(now));
     expect([scheduledAt <= at(now), nextRunAt! > at(now)]).toEqual([true, true]);
   });
+  expect(steps).toHaveBeenCalled();
+  expect(steps.mock.calls.length).toBeLessThan(256);
 });
 
 it('fires a timer within a minute of its wall-clock time after the machine sleeps, and never after its monotonic time', () => {
