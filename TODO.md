@@ -58,4 +58,4 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 - [x] **Remove obsolete server and browser formats.** The configuration loader rejects retired shell names. Each project location uses its own saved preference. Only structured attachments have file previews.
 
-- [ ] **Decide whether to retire compact conversation streams.** The handler in `packages/server/src/conversation-events.ts` uses `?compact=1` to send `update` events without unchanged messages, and `connect()` in `packages/web/src/lib/watch-conversation.ts` uses `?delta=1`. The wire-format tests in `tests/sse-delta.test.ts` cover both modes. Compact mode is documented in `docs/server.md`, so retiring it is the maintainer’s call.
+- [x] **Keep compact conversation streams.** The documented `?compact=1` endpoint lets readers skip unchanged messages without implementing delta edits. It adds no work to the browser’s delta path.

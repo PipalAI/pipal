@@ -115,6 +115,21 @@ it('reconstructs every distinct JSON snapshot and preserves the exact legacy wir
   }
 });
 
+it('keeps a rolling tool tail when many log lines have the same prefix', async () => {
+  const lines = Array.from({ length: 36 }, (_, i) =>
+    `PASS packages/web/src/extensions/shade/appearance/controls/components/preview-${i}.test.ts\n`);
+  const output = lines.slice(0, 24).join('');
+  const start = lines.slice(0, 12).join('').length;
+  const tail = lines.slice(24).join('');
+  const view = (output: string) => ({ ...first, liveTools: [{ name: 'bash', status: 'running', output }] });
+  const { request } = await host(async function* () {
+    yield view(output);
+    yield view(output.slice(start) + tail);
+  });
+  const [, delta] = frames(await (await request('/conversations/1/events?delta=1')).text());
+  expect(JSON.parse(delta.data).edits).toEqual([['slice', ['liveTools', 0, 'output'], start, output.length, tail]]);
+});
+
 it('restores generation backoff on reconnect after reopening SQLite and deletes it on wake and stop', async () => {
   // Hold Pi's clock still across reconnects. Its actual scheduler, storage and timers run normally.
   vi.useFakeTimers({ toFake: ['Date'] });

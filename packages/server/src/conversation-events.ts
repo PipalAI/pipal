@@ -1,3 +1,4 @@
+import { overlap } from '@earendil-works/chord/delta';
 import type { Context, Handler } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import type { ChatMessage, ConversationSnapshot, PipalRuntime } from '@pipal/core';
@@ -22,11 +23,10 @@ function sameMessage(before: ChatMessage, after: ChatMessage) {
 function diff(before: unknown, after: unknown, edits: Edit[], path: Path = []) {
   if (before === after) return;
   if (typeof before === 'string' && typeof after === 'string' && before.length >= 32) {
-    // Try one suffix for a rolling output tail. Compare the entire overlap before reusing it.
-    const start = before.indexOf(after.slice(0, 32), Math.max(0, before.length - after.length));
-    const overlap = before.length - start;
-    if (start >= 0 && overlap >= 32 && after.slice(0, overlap) === before.slice(start)) {
-      edits.push(['slice', path, start, before.length, after.slice(overlap)]);
+    // Shared log prefixes can match several times before the retained tail.
+    const kept = overlap(before, after, Math.min(before.length, after.length), 128);
+    if (kept >= 32) {
+      edits.push(['slice', path, before.length - kept, before.length, after.slice(kept)]);
       return;
     }
   }
