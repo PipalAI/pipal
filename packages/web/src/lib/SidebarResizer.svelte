@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
 
-  let { resize }: { resize: (width: number) => void } = $props();
+  let { shellWidth, resize }: { shellWidth: number; resize: (width: number) => void } = $props();
 
   const defaultWidth = 260;
   const minimum = 220;
   const storageKey = 'pipal.sidebarWidth';
-  let viewport = $state(0);
   let preferred = $state(defaultWidth);
   let preview = $state<number>();
-  let maximum = $derived(viewport ? Math.max(minimum, Math.min(560, Math.floor(viewport * .45))) : 560);
+  // An open panel can narrow the shell. Keep room for the chat without changing the saved width.
+  let maximum = $derived(shellWidth ? Math.max(minimum, Math.min(560, Math.floor(shellWidth * .45), shellWidth - 360)) : 560);
   function clamp(value: number) { return Math.max(minimum, Math.min(maximum, Math.round(value))); }
   let width = $derived(clamp(preview ?? preferred));
   let drag: { id: number; startX: number; startWidth: number } | undefined;
@@ -59,7 +59,6 @@
   }
 </script>
 
-<svelte:window bind:innerWidth={viewport} />
 <!-- A focusable ARIA window splitter uses the separator role and arrow keys. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="divider" class:dragging={preview !== undefined} role="separator" tabindex="0"

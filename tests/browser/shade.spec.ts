@@ -161,6 +161,7 @@ test('Shade saves, searches and inserts notes, including interactive Markdown ta
   await expect(editor).toHaveCSS('font-family', /JetBrains Mono/);
   await editor.fill('# Packing list\n- [ ] Check **tickets**\n- [x] Bring passport');
   await notes.getByRole('button', { name: 'Preview' }).click();
+  await expect(notes.getByRole('button', { name: 'Wrap code lines' })).toHaveCount(0);
   await expect(notes.getByText('tickets', { exact: true })).toHaveCSS('font-family', /Instrument Sans/);
   await notes.getByText('tickets', { exact: true }).click();
   await expect(notes.getByRole('checkbox', { name: 'Check tickets' })).toBeChecked();
@@ -178,6 +179,57 @@ test('Shade saves, searches and inserts notes, including interactive Markdown ta
   if (isMobile) await expect(notes).toBeHidden();
   await expect(message).toHaveValue('Review this\n\n# Packing list\n- [x] Check **tickets**\n- [ ] Bring passport');
   await expect(message).toBeFocused();
+});
+
+test('opening Notes leaves room for chat and preserves the preferred sidebar width', async ({ page, harness }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openWorkspace(page, harness);
+  await send(page, 'Check the reading layout');
+  await expect(page.locator('.transcript .markdown')).toBeVisible();
+  const sidebar = page.getByRole('separator', { name: 'Sidebar width' });
+  const preferred = (await sidebar.getAttribute('aria-valuemax'))!;
+  await sidebar.press('End');
+  await expect(sidebar).toHaveAttribute('aria-valuenow', preferred);
+  await page.getByRole('button', { name: 'Notes', exact: true }).click();
+  await page.getByRole('separator', { name: 'Resize notes' }).press('End');
+  await expect(sidebar).not.toHaveAttribute('aria-valuenow', preferred);
+  await expect.poll(() => page.locator('.work').evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(360);
+  const title = (await page.locator('.work > header h1').boundingBox())!;
+  const picker = (await page.locator('.work > header .workspace-chip').boundingBox())!;
+  expect(title.width).toBeGreaterThan(0);
+  expect(title.x + title.width).toBeLessThanOrEqual(picker.x);
+  for (const element of ['.work > header', '.controls', '.runtime-chip']) {
+    expect(await page.locator(element).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Close notes' }).click();
+  await expect(sidebar).toHaveAttribute('aria-valuenow', preferred);
+});
+
+test('Notes preview wraps long code by default and remembers the choice without editing the note', async ({ page, harness, message }) => {
+  await openWorkspace(page, harness);
+  await message.fill('/new-note');
+  await page.getByRole('option', { name: /\/new-note/ }).click();
+  const notes = page.getByRole('dialog', { name: 'Notes', exact: true });
+  const editor = notes.getByRole('textbox', { name: 'Note', exact: true });
+  const body = '# Example\n\n```sh\n  echo ' + 'abcdef'.repeat(30) + '\n```';
+  await editor.fill(body);
+  await notes.getByRole('button', { name: 'Preview' }).click();
+  const wrap = notes.getByRole('button', { name: 'Wrap code lines' });
+  const code = notes.locator('pre');
+  const overflows = () => code.evaluate(pre => pre.scrollWidth > pre.clientWidth);
+  await expect(wrap).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(overflows).toBe(false);
+  await wrap.click();
+  await expect.poll(overflows).toBe(true);
+  await expect(notes.getByText('Saved', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(wrap).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(overflows).toBe(true);
+  await wrap.press('Space');
+  await expect.poll(overflows).toBe(false);
+  await notes.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(wrap).toHaveCount(0);
+  await expect(editor).toHaveValue(body);
 });
 
 test('saving a selection preserves tables, code and the link to the source message', async ({ page, harness }) => {

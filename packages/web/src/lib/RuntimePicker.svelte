@@ -161,11 +161,11 @@
   .plan-usage a { color:var(--pipal-accent); }
   .runtime-chip {
     anchor-name:--pipal-runtime; display:inline-flex; align-items:center; gap:7px; min-width:0;
-    max-width:100%; height:var(--composer-control); padding:0 .6rem; background:var(--surface); border:1px solid var(--control-line);
+    max-width:100%; height:var(--composer-control); padding:0 .4rem; background:transparent; border:0;
     font:500 .8rem/1.2 var(--pipal-font); color:var(--muted);
   }
   .runtime-chip svg { flex:none; }
-  .runtime-chip:hover:enabled { border-color:var(--control-border); }
+  .runtime-chip:hover:enabled { color:var(--pipal-foreground); }
   .runtime-chip:has(+ .runtime-panel:popover-open) {
     background:var(--tint); color:var(--pipal-accent);
   }
@@ -173,7 +173,8 @@
   .model,.detail { max-width:24ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .destination { max-width:38ch; }
   .model { color:var(--pipal-foreground); font-weight:600; }
-  .effort { border-inline-start:1px solid var(--line); padding-inline-start:7px; white-space:nowrap; font-weight:400; }
+  .effort { white-space:nowrap; font-weight:400; }
+  .effort::before { content:'·'; margin-inline-end:7px; }
   .yolo {
     flex:none; padding:1px 5px; border:1px solid var(--danger); border-radius:var(--radius-sm);
     color:var(--danger); font-size:.7rem; font-weight:700; letter-spacing:.04em;

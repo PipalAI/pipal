@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { highlight, renderMarkdown, toggleTask, toggleTaskAt, wrapSelection, continueList, shiftLines, isListLine } from './markdown.js';
 
-  let { draft, preview, changed, save, busy = false } = $props();
+  let { draft, preview, wrapCode, changed, save, busy = false } = $props();
   let textarea = $state();
   let composing = $state(false);
 
@@ -58,7 +58,7 @@
 
 <div class="scroll">
   {#if preview}
-    <div class="preview" onchange={check}>
+    <div class="preview" class:wrapped={wrapCode} onchange={check}>
       {@html renderMarkdown(draft.body) || '<p>Nothing to preview yet.</p>'}
     </div>
   {:else}
@@ -102,8 +102,10 @@
   .preview :global(h3) { font-size:1.07em; }
   .preview > :global(:first-child) { margin-top:0; }
   .preview :global(blockquote) { margin:1em 0; padding-inline-start:.9rem; border-inline-start:2px solid var(--note-accent-ink); color:var(--muted); }
-  .preview :global(pre) { padding:1rem 1.1rem; border:1px solid var(--line); background:var(--sidebar);
+  .preview :global(hr) { margin:1.5em 0; border:0; border-top:1px solid var(--line); }
+  .preview :global(pre) { padding:.85rem .9rem; border:0; background:var(--sidebar);
     font-size:var(--shade-code,.8125rem); line-height:1.65; overflow:auto; }
+  .preview.wrapped :global(pre) { white-space:pre-wrap; overflow-wrap:anywhere; }
   .preview :global(:not(pre) > code) { padding:.08em .3em; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--note-toolbar); font-size:.92em; }
   .preview :global(table) { display:block; overflow-x:auto; overflow-wrap:normal; border-collapse:collapse;
     margin-block:clamp(.875rem,2vw,1.25rem); font-size:var(--shade-code,.8125rem); }

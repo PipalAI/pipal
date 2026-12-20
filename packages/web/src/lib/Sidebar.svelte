@@ -10,11 +10,12 @@
   import SidebarChatActions from './SidebarChatActions.svelte';
   import SidebarResizer from './SidebarResizer.svelte';
 
-  let { workspace, drawer, documentVisible, shortcut, newChat, choose, openChatRoutines, openPanel, close, resize, children }: {
+  let { workspace, drawer, documentVisible, shortcut, shellWidth, newChat, choose, openChatRoutines, openPanel, close, resize, children }: {
     workspace: ChatWorkspace;
     drawer: boolean;
     documentVisible: boolean;
     shortcut: string;
+    shellWidth: number;
     newChat: () => void;
     choose: (row: ConversationSummary) => void;
     openChatRoutines: (row: ConversationSummary) => void;
@@ -27,6 +28,10 @@
   const handleUnauthorized = getUnauthorizedHandler();
   const mobile = new MediaQuery('(max-width: 760px)');
   const chatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+  const seconds = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+  const dayAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
   let sidebar: HTMLElement;
   let closeButton: HTMLButtonElement;
   let { active, archived, busy, rows, waiting } = $derived(workspace);
@@ -52,7 +57,24 @@
     return Array.from(Map.groupBy(visible, row => row.createdAt >= today ? 'Today' : 'Earlier'),
       ([label, rows]) => ({ label, rows }));
   });
-  let chatsByTitle = $derived(Map.groupBy(visible, row => row.title));
+  let duplicateTimes = $derived.by(() => {
+    const times = new Map<string, { label: string; full: string }>();
+    for (const chats of Map.groupBy(visible, row => row.title).values()) {
+      if (chats.length === 1) continue;
+      const sameDay = new Set(chats.map(row => new Date(row.createdAt).toDateString())).size === 1;
+      const format = sameDay ? clock : day;
+      // Add detail only where a short label would still be ambiguous.
+      for (const [label, matches] of Map.groupBy(chats, row => format.format(row.createdAt))) {
+        for (const row of matches) {
+          times.set(row.id, {
+            label: matches.length === 1 ? label : (sameDay ? seconds : dayAndTime).format(row.createdAt),
+            full: chatTimestamp.format(row.createdAt)
+          });
+        }
+      }
+    }
+    return times;
+  });
 
   $effect(() => {
     if (!documentVisible || (mobile.current && !drawer)) return;
@@ -163,19 +185,23 @@
     {#each historyGroups as group (group.label)}
       <h2 class="list-heading">{group.label}</h2>
       {#each group.rows as row (row.id)}
+        {@const created = duplicateTimes.get(row.id)}
         <div class="chat-row">
-          <a href={chatPath(row.id)} title={row.title} aria-current={row.id === selected ? 'page' : undefined}
+          <a href={chatPath(row.id)} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
             aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row)}>
-            <span class="nav-title">{row.title}</span>
+            <span class="nav-heading">
+              <span class="nav-title">{row.title}</span>
+              {#if created}
+                <time class="nav-time" datetime={new Date(row.createdAt).toISOString()} title={created.full}
+                  aria-label={created.full}>{created.label}</time>
+              {/if}
+            </span>
             {#if row.id === selected && selectedApproval !== undefined ? selectedApproval : waiting.has(row.id)}
               <span class="nav-approval">Needs approval</span>
             {/if}
-            {#if (chatsByTitle.get(row.title)?.length ?? 0) > 1}
-              <time class="nav-time" datetime={new Date(row.createdAt).toISOString()}>{chatTimestamp.format(row.createdAt)}</time>
-            {/if}
             {#if row.snippet}<span class="nav-snippet">{row.snippet}</span>{/if}
           </a>
-          <SidebarChatActions {row} {busy} running={row.id === selected && running}
+          <SidebarChatActions {row} {busy} created={created?.full} running={row.id === selected && running}
             routines={() => openChatRoutines(row)}
             save={patch => workspace.saveConversation(row.id, patch)} />
         </div>
@@ -197,5 +223,17 @@
     </button>
     <button aria-haspopup="dialog" onclick={() => openPanel('settings')}><Icon name="settings"/>Settings</button>
   </div>
-  <SidebarResizer {resize} />
+  <SidebarResizer {shellWidth} {resize} />
 </aside>
+
+<style>
+  .nav-heading { display:flex; align-items:baseline; gap:.5rem; }
+  .nav-title { min-width:0; flex:1; }
+  .nav-time { white-space:nowrap; font-variant-numeric:tabular-nums; }
+  a:has(.nav-time) { scroll-margin-block-start:2rem; }
+  a:focus-visible .nav-time::after {
+    content:attr(title); position:absolute; z-index:1; inset-inline-end:0; inset-block-end:100%;
+    max-width:100%; padding:.25rem .45rem; white-space:normal; pointer-events:none;
+    color:var(--pipal-foreground); background:var(--surface); border:1px solid var(--control-border); border-radius:var(--radius-sm);
+  }
+</style>

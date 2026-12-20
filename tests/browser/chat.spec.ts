@@ -1603,9 +1603,44 @@ test('sidebar groups recent chats by local day and timestamps only duplicate tit
   await expect(history.locator('.nav-title')).toHaveText(['Check logs', 'Release plan', 'Check logs']);
   const timestamps = history.locator('time');
   await expect(timestamps).toHaveCount(2);
+  const shortDates = await page.evaluate(values => values.map(value =>
+    new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric'}).format(value)), [dates[0].getTime(), dates[2].getTime()]);
+  await expect(timestamps).toHaveText(shortDates);
   await expect(timestamps.first()).toHaveAttribute('datetime', dates[0].toISOString());
   await expect(timestamps.last()).toHaveAttribute('datetime', dates[2].toISOString());
   await expect(history.getByRole('link', {name:'Release plan', exact:true}).locator('time')).toHaveCount(0);
+});
+
+test('duplicate chats share one line with a compact time and expose their exact creation date', async ({page,harness,isMobile}) => {
+  const title = 'Find a good hotel near the railway station for the weekend';
+  const chats = await seedChats(page.request, harness, [title, title, title]);
+  const dates = [new Date(2025, 5, 20, 10, 44, 30), new Date(2025, 5, 20, 9, 52, 26), new Date(2025, 5, 20, 9, 52, 1)];
+  await page.route('**/api/v1/conversations', route => route.fulfill({
+    json: chats.map((chat, index) => ({...chat, createdAt:dates[index].getTime()}))
+  }));
+  await page.goto(harness.url + '/chats/new');
+  if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+  const history = page.getByRole('navigation', {name:'Conversations'});
+  const timestamps = history.locator('time');
+  const expected = await page.evaluate(([first, second, third]) => {
+    const brief = new Intl.DateTimeFormat(undefined, {timeStyle:'short'});
+    const precise = new Intl.DateTimeFormat(undefined, {timeStyle:'medium'});
+    return {
+      times:[brief.format(first), precise.format(second), precise.format(third)],
+      full:new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'}).format(first)
+    };
+  }, dates.map(date => date.getTime()));
+  await expect(timestamps).toHaveText(expected.times);
+  await expect(timestamps.first()).toHaveAttribute('title', expected.full);
+  const trigger = history.getByRole('button', {name:'Options for ' + title}).first();
+  await trigger.locator('..').hover();
+  const heading = (await history.locator('.nav-title').first().boundingBox())!;
+  const time = (await timestamps.first().boundingBox())!;
+  expect(time.y).toBeLessThan(heading.y + heading.height);
+  expect(time.x).toBeGreaterThanOrEqual(heading.x + heading.width);
+  expect(time.x + time.width).toBeLessThanOrEqual((await trigger.boundingBox())!.x);
+  await trigger.click();
+  await expect(history.getByRole('group', {name:'Chat options'})).toContainText(expected.full);
 });
 
 test('double-clicking the open chat title renames the conversation', async ({page,harness}) => {

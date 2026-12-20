@@ -60,6 +60,7 @@
   let drawer = $state(false);
   let visibility = $state<DocumentVisibilityState>();
   let sidebarWidth = $state(260);
+  let shellWidth = $state(0);
   let thread = $state<ReturnType<typeof ConversationThread>>();
   let composer = $state<ReturnType<typeof Composer>>();
   let title = $state<string>();
@@ -281,9 +282,9 @@
   <main class="waiting"><Mark /><p>{stage === 'loading' ? 'Opening workspace…' : error}</p>
   {#if stage === 'unavailable'}<button onclick={bootstrap}>Retry connection</button>{/if}</main>
 {:else}
-  <div class="shell" style:--sidebar-width={sidebarWidth + 'px'}>
+  <div class="shell" bind:clientWidth={shellWidth} style:--sidebar-width={sidebarWidth + 'px'}>
     {#if drawer}<button class="scrim" aria-hidden="true" tabindex="-1" onclick={() => setDrawer(false)}></button>{/if}
-    <Sidebar bind:this={sidebar} {workspace} {drawer} {shortcut} documentVisible={visibility === 'visible'}
+    <Sidebar bind:this={sidebar} {workspace} {drawer} {shortcut} {shellWidth} documentVisible={visibility === 'visible'}
       {newChat} {choose} {openChatRoutines}
       close={() => setDrawer(false)} resize={width => { sidebarWidth = width; }}
       openPanel={name => { if (name === 'all-routines') drawer = false; panel = name; }}>
@@ -298,9 +299,9 @@
             <button disabled={busy || !title?.trim()}>Save</button><button type="button" disabled={busy} onclick={() => finishRename()}>Cancel</button>
           </form>
         {:else if selected}
-          {@render workspacePicker()}
           <h1 tabindex="-1" bind:this={heading} title={currentTitle === undefined ? undefined : currentTitle + ' · Double-click to rename'}
             ondblclick={startRename}>{currentTitle ?? 'Opening conversation…'}</h1>
+          {@render workspacePicker()}
         {/if}
         <ExtensionSlot extensions={uiRegistry.headerActions} context={uiContext} />
         <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />

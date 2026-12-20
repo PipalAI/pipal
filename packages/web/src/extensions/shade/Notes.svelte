@@ -9,6 +9,7 @@
   let panel, opener, search = $state(), editor = $state(), Editor = $state.raw();
   let open = $state(false), narrow = $state(false), busy = $state(false);
   let width = $state(defaultWidth), preview = $state(false);
+  let wrapCode = $state(read('wrapCode') !== '0');
   let draft = $state.raw(null);
   let rows = $state.raw([]), total = $state(0), query = $state(''), selected = $state(0);
   let loading = $state(false), error = $state.raw(null), message = $state(''), undo = $state('');
@@ -186,6 +187,11 @@
     preview = !preview;
     remember('preview', preview ? '1' : '0');
     if (!preview) void tick().then(() => editor?.focus());
+  }
+
+  function toggleWrap() {
+    wrapCode = !wrapCode;
+    remember('wrapCode', wrapCode ? '1' : '0');
   }
 
   async function insert() {
@@ -400,13 +406,14 @@
       }}>↩ From {draft.source.title || 'conversation'}</a>
     {/if}
     <div class="modes">
-      <button type="button" aria-pressed={!preview} onclick={() => { if (preview) togglePreview(); }}>Edit</button>
-      <button type="button" aria-pressed={preview} onclick={() => { if (!preview) togglePreview(); }}>Preview</button>
+      <button class="mode" type="button" aria-pressed={!preview} onclick={() => { if (preview) togglePreview(); }}>Edit</button>
+      <button class="mode" type="button" aria-pressed={preview} onclick={() => { if (!preview) togglePreview(); }}>Preview</button>
+      <button class="icon-button wrap" type="button" aria-label="Wrap code lines" title="Wrap code lines" aria-pressed={wrapCode} onclick={toggleWrap}><Icon name="wrap"/></button>
       <button class="pin" type="button" aria-label={draft.pinned ? 'Unpin note' : 'Pin note'} aria-pressed={draft.pinned} disabled={busy} onclick={() => { draft.pinned = !draft.pinned; changed(); }}>
         {draft.pinned ? 'Pinned' : 'Pin'}
       </button>
     </div>
-    <Editor bind:this={editor} {draft} {preview} {changed} save={() => save()} {busy}/>
+    <Editor bind:this={editor} {draft} {preview} {wrapCode} {changed} save={() => save()} {busy}/>
     <footer>
       <button type="button" disabled={!draft.body.trim()} onclick={copy}>Copy</button>
       <button type="button" class="insert" disabled={busy || !draft.body.trim() || !context.canEditDraft} onclick={insert}>Insert into message</button>
@@ -462,41 +469,43 @@
 
 <style>
   .notes-opener { display:grid; place-items:center; flex:none; width:var(--shade-control,30px); height:var(--shade-control,30px); padding:0; border:1px solid transparent; color:var(--muted); background:transparent; }
-  .notes-opener[aria-expanded=true] { background:var(--shade-selected,var(--tint)); border-color:var(--control-border); color:var(--pipal-foreground); }
+  .notes-opener[aria-expanded=true] { background:var(--shade-selected,var(--tint)); color:var(--shade-accent-ink,var(--pipal-accent)); }
   /* These pixel values mirror minWidth, maxWidth and defaultWidth. */
   dialog { --panel-width:clamp(280px,var(--shade-notes-width,380px),min(720px,42vw));
-    --note-toolbar:color-mix(in srgb,var(--pipal-foreground) 4%,var(--pipal-background));
+    --note-surface:color-mix(in srgb,var(--sidebar) 60%,var(--pipal-background));
+    --note-toolbar:color-mix(in srgb,var(--pipal-foreground) 4%,var(--note-surface));
     --note-accent-ink:color-mix(in srgb,var(--pipal-accent) 65%,var(--pipal-foreground));
     --note-selected:var(--shade-selected,color-mix(in srgb,var(--pipal-foreground) 18%,var(--pipal-background)));
     position:fixed; inset:0 0 0 auto; width:var(--panel-width); height:100dvh; max-width:100%; max-height:none; margin:0;
-    padding:0; border:0; border-left:1px solid var(--line); background:var(--pipal-background); color:var(--pipal-foreground);
+    padding:0; border:0; border-left:1px solid var(--line); background:var(--note-surface); color:var(--pipal-foreground);
     overflow:visible; z-index:5; text-align:left; }
   :global(:root[data-scheme="light"]) dialog { --note-accent-ink:color-mix(in srgb,var(--pipal-accent) 25%,var(--pipal-foreground)); }
   dialog[open] { display:flex; flex-direction:column; }
   @media (min-width:961px) {
     :global(body:has(#shade-notes[open]) .shell) { margin-right:clamp(280px,var(--shade-notes-width,380px),min(720px,42vw)); }
   }
-  header,.modes,footer,.toast { display:flex; align-items:center; flex:none; gap:.375rem; padding:.5rem .75rem; border-bottom:1px solid var(--line); }
+  header,.modes,footer,.toast { display:flex; align-items:center; flex:none; gap:.375rem; padding:.5rem .75rem; }
   /* Match Core's .work header; the body portal does not inherit --header-height. */
-  header { height:48px; padding:0 .75rem 0 1rem; background:var(--note-toolbar); }
+  header { height:48px; padding:0 .75rem 0 1rem; }
   header h2 { font-size:var(--shade-text,.875rem); line-height:1.4; font-weight:600; }
   dialog button { min-height:var(--shade-control,30px); padding:.25rem .55rem; font-size:var(--shade-ui,.8125rem); line-height:1.4; }
-  header button,.modes button,footer button { background:transparent; white-space:nowrap; }
+  header button,.modes button,footer button { background:transparent; border-color:transparent; color:var(--muted); white-space:nowrap; }
   header button,.icon-button { display:inline-flex; align-items:center; justify-content:center; gap:.35rem; }
   .icon-button { flex:none; width:var(--shade-control,30px); padding:0; background:transparent; border-color:transparent; }
-  header .back,.modes button,footer button { border-color:transparent; }
-  header .back { padding-inline:.1rem .35rem; font-size:var(--shade-text,.875rem); font-weight:600; }
+  header .back { padding-inline:.1rem .35rem; font-size:var(--shade-text,.875rem); font-weight:600; color:var(--pipal-foreground); }
   .back :global(svg) { transform:rotate(180deg); }
-  .new { border-color:var(--control-border); }
   .row small,.empty { color:var(--muted); }
   .count,.save-state,time { color:var(--shade-subtle,var(--muted)); font-size:var(--shade-meta,.75rem); font-variant-numeric:tabular-nums; }
   .save-state :global(svg) { width:13px; height:13px; vertical-align:-.15em; margin-right:.3em; color:var(--syntax-green); }
   .save-state { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .new,.pin,.delete,.dismiss { margin-left:auto; }
-  .modes { padding:.25rem .6rem 0; }
-  .modes button { margin-bottom:-1px; padding-block:.45rem; color:var(--muted); }
+  .new,.delete,.dismiss { margin-left:auto; }
+  .modes { padding:0 .75rem; border-bottom:1px solid var(--line); }
+  .modes .mode { margin-bottom:-1px; padding:.45rem .4rem; border-bottom:2px solid transparent; border-radius:0; }
+  .mode + .mode { margin-inline-end:auto; }
   .modes [aria-pressed=true] { color:var(--note-accent-ink); font-weight:600; }
-  .modes [aria-pressed=true]:not(.pin) { border-bottom:2px solid currentColor; border-radius:0; }
+  .modes .mode[aria-pressed=true] { border-bottom-color:currentColor; }
+  dialog:not(:has(:global(.preview pre))) .wrap { display:none; }
+  .modes .wrap[aria-pressed=true] { background:var(--note-selected); color:var(--shade-accent-ink,var(--note-accent-ink)); }
   .pin[aria-pressed=true]::before { content:"◆ "; font-size:.72em; }
   .source { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding:.5rem 1rem; color:var(--note-accent-ink); font-size:var(--shade-meta,.75rem); text-underline-offset:.2em; }
   .search-box { display:flex; align-items:center; margin:.75rem 1rem; padding-inline:.65rem; gap:.5rem; border:1px solid var(--line);
@@ -525,8 +534,8 @@
   .empty code { color:var(--note-accent-ink); }
   .notice { background:var(--note-toolbar); border-inline-start:3px solid var(--danger); border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
   .notice p { margin-bottom:.35rem; }
-  footer,.toast { flex-wrap:wrap; border-bottom:0; border-top:1px solid var(--line); background:var(--note-toolbar); }
-  footer .insert { border-color:var(--control-border); }
+  footer,.toast { flex-wrap:wrap; border-top:1px solid var(--line); }
+  footer .insert { color:var(--note-accent-ink); font-weight:550; }
   footer .delete { color:var(--danger); }
   .toast { margin-top:auto; font-size:var(--shade-meta,.75rem); line-height:1.5; overflow-wrap:anywhere; }
   .grip { position:absolute; inset:0 auto 0 -4px; width:8px; touch-action:none; cursor:col-resize; }

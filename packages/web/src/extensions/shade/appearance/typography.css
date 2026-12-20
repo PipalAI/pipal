@@ -46,8 +46,8 @@
 :root[data-shade-chat-font="fira"] { --pipal-font-chat:"Fira Code", monospace; }
 
 :root[data-shade-ui-font] {
-  .brand strong { font-size:1.3125em; font-weight:650; letter-spacing:-.04em; }
-  [data-pipal-region="header"] h1 { font-size:clamp(1rem,3cqi,1.1875rem); letter-spacing:-.025em; }
+  .brand strong { font-size:1.1875em; font-weight:650; letter-spacing:-.04em; }
+  [data-pipal-region="header"] h1 { font-size:clamp(1rem,3cqi,1.125rem); letter-spacing:-.018em; }
   .activity-heading :is(.tool,.names) { font-family:var(--pipal-font-mono); font-size:var(--shade-meta); }
   time { font-variant-numeric:tabular-nums; }
 
@@ -60,18 +60,18 @@
 
   /* Let Comfortable and Compact set their own reading and navigation sizes. */
   &:not([data-shade-size]) {
-    #workspace-navigation > nav a { font-size:.875rem; font-weight:450; }
-    #workspace-navigation > nav a[aria-current="page"] { font-weight:650; }
+    #workspace-navigation > nav a { font-weight:430; }
+    #workspace-navigation > nav a[aria-current="page"] { font-weight:600; }
     .speaker { font-size:.8125rem; }
-    #shade-notes .preview { font-size:1rem; line-height:1.7; }
+    #shade-notes .preview { font-size:.9375rem; line-height:1.65; }
     .markdown {
       h1 { font-size:1.45em; }
       h2 { font-size:1.25em; }
       h3 { font-size:1.1em; }
       ul { padding-inline-start:1.45em; }
-      :is(ul,ol):not(:first-child) { margin-top:.6em; }
-      :is(ul,ol):not(:last-child) { margin-bottom:.75em; }
-      li + li { margin-top:.3em; }
+      :is(ul,ol):not(:first-child) { margin-top:.8em; }
+      :is(ul,ol):not(:last-child) { margin-bottom:1em; }
+      li + li { margin-top:.4em; }
     }
   }
 }

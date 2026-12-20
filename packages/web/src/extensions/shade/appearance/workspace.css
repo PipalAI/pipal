@@ -9,11 +9,11 @@
   --shade-leading:1.75;
   --shade-control:30px;
   --shade-subtle:light-dark(
-    color-mix(in srgb,var(--pipal-foreground) 90%,var(--pipal-background)),
+    color-mix(in srgb,var(--pipal-foreground) 94%,var(--pipal-background)),
     color-mix(in srgb,var(--pipal-foreground) 78%,var(--pipal-background))
   );
   --shade-hover:color-mix(in srgb,var(--pipal-foreground) 8%,var(--pipal-background));
-  --shade-selected:color-mix(in srgb,var(--pipal-accent) 13%,var(--sidebar));
+  --shade-selected:color-mix(in srgb,var(--pipal-accent) 10%,var(--sidebar));
   --shade-border:var(--control-line);
 }
 :root[data-shade-size="compact"] {
@@ -29,9 +29,12 @@
 html:root[data-shade-accent] {
   --surface:color-mix(in srgb,var(--palette-fg) 4%,var(--palette-bg));
   --line:color-mix(in srgb,var(--palette-fg) 12%,var(--palette-bg));
-  --muted:light-dark(
-    color-mix(in srgb,var(--palette-fg) 94%,var(--palette-bg)),
-    color-mix(in srgb,var(--palette-fg) 84%,var(--palette-bg))
+  /* Keep the palette's warmth in the conversation and soften the navigation. */
+  --muted:oklch(from var(--shade-subtle) l calc(c * .4) h);
+  --sidebar-text:color-mix(in srgb,oklch(from var(--palette-fg) l calc(c * .35) h) 90%,var(--sidebar));
+  --danger:light-dark(
+    oklch(from var(--palette-red) min(l, .49) c h),
+    oklch(from var(--palette-red) max(l, .75) c h)
   );
   --tint:var(--shade-hover);
   --sidebar-accent:var(--shade-accent-ink);
@@ -47,6 +50,12 @@ html:root[data-shade-accent] {
     oklch(from var(--pipal-accent) min(l, .42) c h),
     oklch(from var(--pipal-accent) max(l, .78) c h)
   );
+  .transcript :is(.plain,.markdown) {
+    color:light-dark(var(--pipal-foreground),color-mix(in srgb,var(--pipal-foreground) 85%,white));
+  }
+  .brand, [data-pipal-region="header"] h1, .markdown :is(p,li) > strong {
+    color:light-dark(color-mix(in srgb,var(--pipal-foreground) 85%,black),color-mix(in srgb,var(--pipal-foreground) 65%,white));
+  }
 }
 html:root[data-shade-accent="red"] { --palette-accent:var(--palette-red); --palette-on:var(--shade-on-red); }
 html:root[data-shade-accent="orange"] { --palette-accent:var(--palette-orange); --palette-on:var(--shade-on-orange); }
@@ -58,13 +67,10 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 
 /* Only explicit Compact or Comfortable choices change Pipal's chat layout. */
 :root[data-shade-size] [data-pipal-region="composer"] { box-shadow:none; }
-:root[data-shade-size] [data-pipal-region="composer"]:has(textarea:focus) {
-  outline:1px solid var(--pipal-accent); outline-offset:-1px;
-}
 :root[data-shade-size] :is(.workspace-dialog, [popover]) { box-shadow:none; }
 
 /* Conversation type and rhythm, including delegated and streaming responses. */
-:root[data-shade-size] :is(.thread,.dock-inner,[data-pipal-region="welcome"]) { max-width:48rem; }
+:root[data-shade-size] .work { --thread-width:48rem; }
 :root[data-shade-size] .transcript-flow { --entry-gap:1.1rem; --activity-gap:.5rem; }
 :root[data-shade-size] .transcript-flow > article.user:not(:first-child) { margin-block-start:1.5rem; }
 :root[data-shade-size] [data-pipal-region="transcript"] article { font-size:var(--shade-text); line-height:var(--shade-leading); letter-spacing:0; }
@@ -111,14 +117,11 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] [aria-current="page"] :is(.nav-time,.nav-snippet) { color:var(--pipal-foreground); }
 :root[data-shade-size] .list-heading { font-size:.6875rem; color:var(--shade-subtle); }
 :root[data-shade-size] [data-pipal-region="header"] > button:not(.workspace-chip) { min-height:var(--shade-control); min-width:var(--shade-control); padding:.35rem; }
-:root[data-shade-size] [data-pipal-region="composer"] { --composer-control:var(--shade-control); border-color:var(--control-border); }
+:root[data-shade-size] [data-pipal-region="composer"] { --composer-control:var(--shade-control); }
 :root[data-shade-size] .composer-body { padding:.6rem .75rem; }
 :root[data-shade-size] .new-conversation .composer-body { padding:.9rem 1rem .7rem; }
 :root[data-shade-size] [data-pipal-region="composer"] textarea { font-size:var(--shade-text); line-height:1.6; }
-:root[data-shade-size] :is(.runtime-chip,.workspace-chip) {
-  font-size:var(--shade-meta);
-  &:has(+ .runtime-panel:popover-open, + .workspace-dialog[open]) { border-color:var(--pipal-accent); }
-}
+:root[data-shade-size] :is(.runtime-chip,.workspace-chip) { font-size:var(--shade-meta); }
 :root[data-shade-size] [data-pipal-region="composer"] :is(.attach-files,.send) > svg { width:15px; height:15px; }
 :root[data-shade-size] :is(.runtime-panel,.workspace-chip + .workspace-dialog) { font-size:var(--shade-ui); }
 :root[data-shade-size] .workspace-chip + .workspace-dialog :is(p,small) { font-size:var(--shade-meta); }

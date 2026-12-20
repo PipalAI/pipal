@@ -3,9 +3,10 @@
   import type { ConversationPatch, ConversationSummary } from '@pipal/core/contracts';
   import Icon from './Icon.svelte';
 
-  let { row, busy, running, save, routines }: {
+  let { row, busy, created, running, save, routines }: {
     row: ConversationSummary;
     busy: boolean;
+    created?: string;
     running: boolean;
     save: (patch: ConversationPatch) => Promise<boolean>;
     routines: () => void;
@@ -94,6 +95,7 @@
       </div>
     </form>
   {:else if open}
+    {#if created}<small>{created}</small>{/if}
     <button class="action" type="button" onclick={rename} disabled={busy}><Icon name="pencil" />Rename</button>
     <button class="action" type="button" aria-haspopup="dialog" onclick={() => { dismiss(); routines(); }} disabled={busy}><Icon name="calendar" />Routines</button>
     <button class="action" type="button" onclick={() => apply({archived:!row.archived})} disabled={busy || running}>
@@ -128,6 +130,8 @@
     color:var(--pipal-foreground); background:var(--pipal-background); border:1px solid var(--control-border);
     border-radius:var(--radius); font:500 .82rem/1.4 var(--pipal-font); box-shadow:0 4px 14px #0002;
   }
+  .actions:has(small) { --panel-width:13rem; }
+  small { display:block; padding:.4rem .5rem; color:var(--muted); font-size:.72rem; border-bottom:1px solid var(--line); }
   .editing { --panel-width:17rem; padding:12px; }
   @supports (position-anchor:auto) and (top:anchor(bottom)) {
     .actions {

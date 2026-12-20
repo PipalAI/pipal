@@ -25,11 +25,13 @@ Use **Ctrl+K** or **⌘K** and type a palette name to switch quickly.
 
 Open **Notes** next to **Appearance**, or type `/new-note`. The first nonempty line becomes the title. Notes autosave. You can pin a note, preview Markdown, or insert it into the current draft. Click a task in Preview to check it off, or press **Ctrl+Enter** or **⌘Enter** on its line in the editor.
 
+Code blocks wrap by default in **Preview**. Use **Wrap code lines** to switch to horizontal scrolling. The browser remembers this choice. Your note keeps its original line breaks.
+
 Select text in a chat and choose **Save note**. A selection containing messages links back to the first selected message. Tool output alone links to the chat. The quick switcher searches note titles, and the search field inside Notes also matches body text.
 
 All signed-in browsers and workspaces on the same Pipal instance share one notebook. Shade exposes no model tools. Pipal sends note text to the model only if you include it in a message or otherwise supply it as context.
 
-![A Markdown checklist open beside the workspace in Catppuccin Latte with JetBrains Mono.](screenshots/notes.png)
+![A Markdown checklist open beside the workspace in Catppuccin Latte, with code wrapping enabled in Preview.](screenshots/notes.png)
 
 ## Turn Shade off
 

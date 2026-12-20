@@ -54,7 +54,7 @@
   }
 </script>
 
-<button type="button" class="workspace-chip" class:existing aria-haspopup="dialog" aria-label={'Workspace, ' + current}
+<button type="button" class="workspace-chip" class:existing class:empty={location === 'none'} aria-haspopup="dialog" aria-label={'Workspace, ' + current}
   title={current} {disabled} onclick={open}>
   {#if existing}<Icon name="folder"/>{/if}
   <span>
@@ -119,28 +119,25 @@
 <style>
   .workspace-chip {
     display:inline-flex; align-items:center; min-width:0; gap:5px; height:var(--composer-control);
-    padding:0 .45rem; border:1px solid var(--control-line); background:var(--surface); color:var(--muted); font:500 .8rem/1.2 var(--pipal-font);
+    padding:0 .45rem; border:0; background:transparent; color:var(--muted); font:500 .8rem/1.2 var(--pipal-font);
   }
-  .workspace-chip.existing { max-width:36%; height:var(--header-control); font-size:.75rem; }
+  .workspace-chip.existing { max-width:32%; height:var(--header-control); font-size:.75rem; }
   .short-location { display:none; }
   .workspace-chip > span { max-width:32ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .workspace-chip:hover:enabled { border-color:var(--control-border); }
+  .workspace-chip:hover:enabled { color:var(--pipal-foreground); }
   .workspace-chip:has(+ dialog[open]) { background:var(--tint); color:var(--pipal-accent); }
   .workspace-chip:has(+ dialog[open]) > svg { transform:rotate(180deg); }
   .workspace-chip :global(svg) { flex:none; }
   @container (32rem < width <= 38rem) { .workspace-chip:not(.existing) .project { display:none; } }
-  @container (max-width:45rem) {
+  @container (max-width:52rem) {
     .full-location { display:none; }
     .short-location { display:inline; }
   }
-  @media (max-width:760px) {
-    .workspace-chip.existing {
-      padding-inline:.25rem; gap:4px; border-color:transparent; background:transparent; color:var(--sidebar-accent);
-    }
-    .workspace-chip.existing::after { content:''; height:1.125rem; border-inline-end:1px solid var(--control-line); margin-inline-start:.35rem; }
-  }
-  @media (max-width:480px) {
-    .workspace-chip.existing > :global(svg:first-child) { display:none; }
+  @container (max-width:32rem) {
+    .workspace-chip.existing { padding-inline:.25rem; gap:4px; }
+    .workspace-chip.existing:not(.empty) > :global(svg:first-child) { display:none; }
+    .workspace-chip.existing.empty { width:var(--header-control); justify-content:center; }
+    .workspace-chip.existing.empty > :is(span,svg:last-child) { display:none; }
   }
   dialog { padding:1.1rem 1.1rem max(1.1rem, var(--dialog-bottom, 0px)); overflow-wrap:anywhere; font-size:.84rem; }
   header,footer { display:flex; gap:.5rem; align-items:center; }
