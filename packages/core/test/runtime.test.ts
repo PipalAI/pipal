@@ -904,7 +904,7 @@ it('gives a streaming reply one finishing window and resumes from its saved text
   expect(done.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Make a patch.', 'Resume response']);
   expect(done.messages.at(-1)?.text).toBe('Remaining patch lines.');
   expect(resumedPrompt).toContain(JSON.stringify(partial));
-  expect(await runtime.search('resume')).toMatchObject([{ id, snippet: 'Resume response' }]);
+  expect(await runtime.search('resume')).toMatchObject([{ id, snippet: 'Resume response', messageId: done.messages.at(-2)!.id }]);
   expect(await runtime.search('interrupted')).toEqual([]);
   expect(calls).toEqual(['create patch']);
   expect(await runtime.resume(id, run)).toEqual(first);
@@ -1143,12 +1143,13 @@ it('retrieves remembered questions from transcripts saved before the first searc
   }
   const titleOnly = await runtime.search('NDAY NO');
   expect(titleOnly[0]).toMatchObject({ title: 'Monday notes', snippet: null });
+  expect(titleOnly[0]).not.toHaveProperty('messageId');
   const id = titleOnly[0].id;
   await runtime.submit(id, 'How do we secure the gate?', 'follow-up');
-  await settled(runtime, id);
+  const reply = (await settled(runtime, id)).messages.at(-1)!;
   const [a, b] = await Promise.all([runtime.search('padlock'), runtime.search('padlock')]);
   expect(a).toEqual(b);
-  expect(a).toMatchObject([{ id, snippet: 'Use the silver padlock.' }]);
+  expect(a).toMatchObject([{ id, snippet: 'Use the silver padlock.', messageId: reply.id }]);
   await runtime.configure(id, { archived: true });
   expect(await runtime.search('padlock')).toEqual([]);
   expect(await runtime.search('padlock', true)).toEqual([{ ...a[0], archived: true }]);
@@ -1229,6 +1230,25 @@ it('restarts an interrupted transcript backfill at the first uncommitted page', 
   expect(await runtime.search('anchor')).toMatchObject([{ id, snippet: 'Anchor' }]);
 });
 
+it('links search snippets by original message index even when an entry has hidden messages', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const runtime = await open();
+  const { id } = await runtime.create({ title: 'Lighthouse' });
+  const harness: Harness = await harnessOpen.mock.results[0].value;
+  const entry = await harness.commit(tx => tx.appendEntry(Number(id) as ConversationId, {
+    kind: 'test.group', model: [
+      { role: 'system', content: 'hiddenword', timestamp: 1 },
+      { role: 'user', content: 'Where is the beacon?', timestamp: 2 },
+      fauxAssistantMessage('At the lighthouse.')
+    ]
+  }), BACKGROUND_CONTEXT);
+  const { messages } = await runtime.get(id);
+  expect(messages.map(message => message.id)).toEqual([entry.id + '.1', entry.id + '.2']);
+  expect(await runtime.search('hiddenword')).toEqual([]);
+  expect(await runtime.search('beacon')).toMatchObject([{ id, snippet: messages[0].text, messageId: messages[0].id }]);
+  expect(await runtime.search('lighthouse')).toMatchObject([{ id, snippet: messages[1].text, messageId: messages[1].id }]);
+});
+
 it('picks the best snippet per chat and keeps later-indexed winners in rank order', async () => {
   const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
   const older = await runtime.create({ title: 'Network notes' });
@@ -1237,17 +1257,17 @@ it('picks the best snippet per chat and keeps later-indexed winners in rank orde
   await settled(runtime, older.id);
   expect(await runtime.search('reconnect')).toMatchObject([{ id: older.id, snippet: weak }]);
   const winner = 'Reconnect reconnect reconnect reconnect.';
-  await runtime.submit(older.id, winner, 'second');
+  const second = await runtime.submit(older.id, winner, 'second');
   await settled(runtime, older.id);
   expect(await runtime.search('reconnect')).toMatchObject([{ id: older.id, snippet: winner }]);
   const newer = await runtime.create({ title: 'Test notes' });
   const strong = 'Reconnect reconnect reconnect reconnect reconnect.';
-  await runtime.submit(newer.id, strong, 'newer');
+  const latest = await runtime.submit(newer.id, strong, 'newer');
   await settled(runtime, newer.id);
   const both = await runtime.search('reconnect');
   expect(both).toMatchObject([
-    { id: newer.id, snippet: strong },
-    { id: older.id, snippet: winner }
+    { id: newer.id, snippet: strong, messageId: latest.messageId },
+    { id: older.id, snippet: winner, messageId: second.messageId }
   ]);
   await runtime.configure(newer.id, { archived: true });
   expect(await runtime.search('reconnect')).toEqual([both[1]]);
@@ -1258,9 +1278,9 @@ it('indexes visible text files and caps excerpts, keeping model-only attachment 
   const { id } = await runtime.create();
   const file = { id: 'doc', name: 'sample.pdf', mimeType: 'application/pdf', parts: [{ type: 'text' as const, text: 'extractedsecret' }] };
   await runtime.submit(id, 'See my attachment', 'files', { ids: [file.id], prepare: async () => [file] }, [{ name: 'notes.txt', text: 'n'.repeat(600) + ' tailword' }]);
-  await settled(runtime, id);
+  const { messages } = await settled(runtime, id);
   expect(await runtime.search('extractedsecret')).toEqual([]);
-  expect(await runtime.search('notes')).toMatchObject([{ id }]);
+  expect(await runtime.search('notes')).toMatchObject([{ id, messageId: messages[0].id }]);
   expect((await runtime.search('nnnn'))[0].snippet?.length).toBeLessThanOrEqual(240);
   expect((await runtime.search('tailword'))[0].snippet).toContain('tailword');
 });

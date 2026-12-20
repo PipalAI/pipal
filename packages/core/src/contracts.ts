@@ -132,6 +132,8 @@ export interface ConversationSummary {
 }
 export interface ConversationSearchResult extends ConversationSummary {
   snippet: string | null;
+  /** The public message that supplied the snippet. Absent for title-only matches. */
+  messageId?: string;
 }
 export interface WebSearchActivity {
   id: string;

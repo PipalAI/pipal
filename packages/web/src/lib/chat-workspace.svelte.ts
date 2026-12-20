@@ -145,8 +145,9 @@ export class ChatWorkspace {
   #write(id: string, replace = false, hash = '') {
     let path = chatPath(id);
     if (this.archived !== !!this.byId.get(id)?.archived) path += this.archived ? '?view=archived' : '?view=recent';
-    if (location.pathname + location.search === path) return;
-    window.history[replace ? 'replaceState' : 'pushState'](null, '', path + hash);
+    path += hash;
+    if (location.pathname + location.search + location.hash === path) return;
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', path);
   }
 
   restore(initial = false) {
@@ -166,11 +167,14 @@ export class ChatWorkspace {
     this.archived = !missing && (view === 'archived' || (view !== 'recent' && !!row?.archived));
     const hash = row && !home ? location.hash : '';
     this.#write(id, true, hash);
+    this.#followHash(hash);
+    if (missing) this.error = 'Conversation not found.';
+  }
+  #followHash(hash: string) {
     const message = /^#message-([1-9]\d*\.\d+)$/.exec(hash);
     // Bound automatic paging for links that may no longer point to a message.
     if (message) this.viewMessage(message[1], performance.now() + 30_000);
     else this.active.messageJump = undefined;
-    if (missing) this.error = 'Conversation not found.';
   }
   viewMessage(id: string, deadline = Infinity) {
     this.active.follow = false;
@@ -182,10 +186,11 @@ export class ChatWorkspace {
     this.archived = !this.archived;
     this.#write(this.active.id);
   }
-  choose({ id, archived }: Pick<ConversationSummary, 'id' | 'archived'>) {
+  choose({ id, archived }: Pick<ConversationSummary, 'id' | 'archived'>, hash = '') {
     this.archived = archived;
-    this.#write(id);
+    this.#write(id, false, hash);
     if (!id || id !== this.active.id) this.#select(id);
+    this.#followHash(hash);
   }
   #select(id: string, initial?: ConversationSnapshot, refresh = true) {
     this.#reset(id);

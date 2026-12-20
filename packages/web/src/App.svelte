@@ -207,10 +207,11 @@
     if (!drawer) heading?.focus();
   }
 
-  async function choose(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+  async function choose(row: Pick<ConversationSummary, 'id' | 'archived'>, hash = '') {
     const fromDrawer = drawer;
-    workspace.choose(row);
+    workspace.choose(row, hash);
     drawer = false;
+    if (hash) return;
     await tick();
     if (fromDrawer || row.archived) heading?.focus({ preventScroll: true });
     else composer?.focus();

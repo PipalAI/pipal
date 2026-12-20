@@ -794,10 +794,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!index || !chats.size) return [];
       // Load model and workspace details only for the ranked results.
       const results: ConversationSearchResult[] = [];
-      for (const [id, snippet] of index.search(chats, query)) {
+      for (const [id, hit] of index.search(chats, query)) {
         const meta = chats.get(id)!;
         const agent = (await harness.snapshot(AgentDoc, id, context))!;
-        results.push({ ...summary(id, meta, agent, workspaceStatus(meta)), snippet });
+        results.push({ ...summary(id, meta, agent, workspaceStatus(meta)), ...(hit ?? { snippet: null }) });
       }
       return results;
     });

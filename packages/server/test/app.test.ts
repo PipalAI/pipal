@@ -244,7 +244,7 @@ it('negotiates compression for large chat lists and leaves short lists alone', a
 
 it('stops disconnected reads and lets the next search find the same entry', async () => {
   const { id } = await runtime.create();
-  await runtime.submit(id, 'Find the lighthouse', 'search');
+  const { messageId } = await runtime.submit(id, 'Find the lighthouse', 'search');
   const path = '/conversations/search?q=lighthouse';
   for (const target of [path, '/conversations', '/routines', '/conversations/' + id + '/session-info']) {
     const cancel = new AbortController();
@@ -252,7 +252,7 @@ it('stops disconnected reads and lets the next search find the same entry', asyn
     cancel.abort('Client connection prematurely closed.');
     expect((await pending).status, target).toBe(499);
   }
-  expect(await (await request('GET', path)).json()).toMatchObject({ results: [{ id }] });
+  expect(await (await request('GET', path)).json()).toMatchObject({ results: [{ id, snippet: 'Find the lighthouse', messageId }] });
 });
 
 async function snapshots(path: string) {

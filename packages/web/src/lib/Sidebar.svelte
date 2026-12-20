@@ -17,7 +17,7 @@
     shortcut: string;
     shellWidth: number;
     newChat: () => void;
-    choose: (row: ConversationSummary) => void;
+    choose: (row: ConversationSummary, hash: string) => void;
     openChatRoutines: (row: ConversationSummary) => void;
     openPanel: (name: 'settings' | 'all-routines' | 'switcher') => void;
     close: () => void;
@@ -50,7 +50,7 @@
   let previousSearch = '';
   let lastSearchableEntry = $derived(current?.messages.at(-1)?.id);
   let currentTitle = $derived(current?.title);
-  let visible: (ConversationSummary & { snippet?: string | null })[] = $derived(
+  let visible: (ConversationSummary & Partial<ConversationSearchResult>)[] = $derived(
     chatQuery ? searchResults : rows.filter(row => row.archived === archived)
   );
   // Keep the full list for search and duplicate titles. Mount rows in batches, starting
@@ -141,10 +141,10 @@
     return () => clearTimeout(timer);
   });
 
-  function openChatLink(event: MouseEvent, row: ConversationSummary) {
+  function openChatLink(event: MouseEvent, row: ConversationSummary, hash: string) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    if (!busy) choose(row);
+    if (!busy) choose(row, hash);
   }
 
   export function focusClose() {
@@ -191,9 +191,10 @@
       {#each group.rows as row (row.id)}
         {@const format = duplicateFormats.get(row.id)}
         {@const created = format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) }}
+        {@const hash = row.snippet && row.messageId ? '#message-' + row.messageId : ''}
         <div class="chat-row">
-          <a href={chatPath(row.id)} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
-            aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row)}>
+          <a href={chatPath(row.id) + hash} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
+            aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row, hash)}>
             <span class="nav-heading">
               <span class="nav-title">{row.title}</span>
               {#if created}

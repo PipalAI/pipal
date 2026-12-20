@@ -1765,12 +1765,14 @@ test('sidebar actions manage another chat without leaving the open conversation'
 });
 
 test('sidebar search filters chats in the current view and survives opening the quick switcher', async ({page,harness,isMobile}) => {
-  const [, design] = await seedChats(page.request, harness, ['Release plan', 'Design notes', 'Release archive'], 'Release archive');
+  const [plan, design] = await seedChats(page.request, harness, ['Release plan', 'Design notes', 'Release archive'], 'Release archive');
   const text = 'The fallback palette uses ultramarine.';
   const messages = harness.url + '/api/v1/conversations/' + design.id + '/messages';
-  await expect(await page.request.post(messages, {
+  const sent = await page.request.post(messages, {
     headers: { Origin: harness.origin }, data: { requestId: 'palette', text }
-  })).toBeOK();
+  });
+  await expect(sent).toBeOK();
+  const { messageId } = await sent.json();
   await page.goto(harness.url);
   const openNav = page.getByRole('button', {name:'Open navigation'});
   if (isMobile) await openNav.click();
@@ -1778,6 +1780,7 @@ test('sidebar search filters chats in the current view and survives opening the 
   const rows = page.getByRole('navigation', {name:'Conversations'}).getByRole('link');
   await search.fill('rELeAse');
   await expect(rows).toHaveText(['Release plan']);
+  await expect(rows).toHaveAttribute('href', new URL(harness.url + '/chats/' + plan.id).pathname);
   const switcher = page.getByRole('button', {name:'Open quick switcher'});
   await switcher.click();
   const dialog = page.getByRole('dialog', {name:'Quick switcher'});
@@ -1799,9 +1802,65 @@ test('sidebar search filters chats in the current view and survives opening the 
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Design notes');
   await expect(rows.first()).toContainText('ultramarine');
+  const url = new URL(harness.url + '/chats/' + design.id + '#message-' + messageId);
+  await expect(rows.first()).toHaveAttribute('href', url.pathname + url.hash);
+  if (!isMobile) {
+    const opened = page.context().waitForEvent('page');
+    await rows.first().click({modifiers:['ControlOrMeta']});
+    const tab = await opened;
+    await expect(tab).toHaveURL(url.href);
+    await expect(tab.locator('article.user')).toBeFocused();
+    await tab.close();
+    await expect(search).toHaveValue('ultramarine');
+  }
   await rows.first().click();
-  await expect(page).toHaveURL(harness.url + '/chats/' + design.id);
+  await expect(page).toHaveURL(url.href);
   await expect(page.locator('article.user')).toContainText(text);
+  await expect(page.locator('article.user')).toBeFocused();
+});
+
+test('opens archived search excerpts across history pages and refocuses same-chat links', async ({page,harness,isMobile}) => {
+  const [, chat] = await seedChats(page.request, harness, ['Current', 'Old notes'], 'Old notes');
+  const earlier = { id:'10.2', role:'assistant', text:'Early lighthouse' };
+  const latest = { id:'11.0', role:'user' as const, text:'Recent beacon' };
+  chat.before = 10;
+  chat.messages = [latest];
+  await streamSnapshot(page, chat);
+  await page.route('**/history?before=10', route => route.fulfill({json:{messages:[earlier]}}));
+  await page.route('**/conversations/search?*', route => {
+    const query = new URL(route.request().url()).searchParams.get('q');
+    const match = query === 'lighthouse' ? earlier : latest;
+    const messageId = query === 'legacy' ? undefined : match.id;
+    return route.fulfill({json:{results:[{ ...chat, snippet:match.text, messageId }]}});
+  });
+  await page.goto(harness.url);
+  const openNav = page.getByRole('button', {name:'Open navigation'});
+  const search = page.getByRole('searchbox', {name:'Search chats'});
+  const result = page.getByRole('link', {name:/Old notes/});
+  const url = harness.url + '/chats/' + chat.id;
+  if (isMobile) await openNav.click();
+  await page.getByRole('button', {name:'Archived', exact:true}).click();
+  await search.fill('lighthouse');
+  await expect(result).toContainText(earlier.text);
+  await result.press('Enter');
+  await expect(page).toHaveURL(url + '#message-' + earlier.id);
+  const target = page.locator('article[data-message-id="10.2"]');
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  if (isMobile) await openNav.click();
+  await search.fill('beacon');
+  await expect(result).toContainText(latest.text);
+  await result.click();
+  await expect(page).toHaveURL(url + '#message-' + latest.id);
+  await expect(page.locator('article[data-message-id="11.0"]')).toBeFocused();
+  await page.goBack();
+  await expect(target).toBeFocused();
+  if (isMobile) await openNav.click();
+  await search.fill('legacy');
+  await expect(result).toHaveAttribute('href', new URL(url).pathname);
+  await result.click();
+  await expect(page).toHaveURL(url);
+  await expect(page.getByRole('heading', {name:chat.title})).toBeFocused();
 });
 
 test('quick switcher finds recent and archived chats and preserves per-chat drafts', async ({page,harness,message}) => {

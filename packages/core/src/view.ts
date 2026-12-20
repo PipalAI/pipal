@@ -55,8 +55,12 @@ function withoutReceivedArguments(text: string) {
   return at < 0 ? text : text.slice(0, at) + (text.endsWith('\n</harness>') ? '\n</harness>' : '');
 }
 
+export function messageId(entry: EntryRecord, index: number) {
+  return `${entry.id}.${index}`;
+}
+
 function chatMessage(entry: EntryRecord, message: Message, index: number): ChatMessage {
-  const id = `${entry.id}.${index}`;
+  const id = messageId(entry, index);
   if (message.role === 'user' && AttachmentMessage.is(entry)) {
     return { id, timestamp: message.timestamp, role: 'user', ...entry.data };
   }

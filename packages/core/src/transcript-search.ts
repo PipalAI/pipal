@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { CompactionEntry, ResetEntry, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness } from '@earendil-works/pi-durable';
 import { formatMessageText } from './contracts.ts';
-import { AttachmentMessage, ResumeMessage, resumeLabel, readPages } from './view.ts';
+import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, readPages } from './view.ts';
 
 const resultLimit = 50;
 const hitMarker = '\u0001';
@@ -17,25 +17,16 @@ function excerpt(fragment: string) {
   return (start > 0 ? '…' : '') + text.slice(start, start + 238) + (start + 238 < text.length ? '…' : '');
 }
 
-function searchableText(entry: EntryRecord): string[] {
-  // Attachment model input can contain extracted PDF pages and image bytes. Index
-  // only the user-facing message, including its expandable text files.
-  if (AttachmentMessage.is(entry)) {
-    return [formatMessageText(entry.data.text, entry.data.textFiles)];
-  }
-  if (ResumeMessage.is(entry)) return [resumeLabel];
-  if (CompactionEntry.is(entry) || ResetEntry.is(entry)) return [];
-  return (entry.model ?? [])
-    .filter(message => message.role === 'user' || message.role === 'assistant')
-    .map(message => contentText(message.content));
+function hit(row: Record<string, unknown>) {
+  return { snippet: excerpt(String(row.body)), messageId: String(row.message) };
 }
 
 // This derived index is rebuilt on the first search after a restart. Keeping it
 // in memory avoids a second on-disk transcript and dependencies on Pi's SQL schema.
 export function createTranscriptIndex(harness: Harness) {
   const db = new DatabaseSync(':memory:');
-  db.exec("CREATE VIRTUAL TABLE transcript USING fts5(chat UNINDEXED, body, tokenize='porter unicode61')");
-  const insert = db.prepare('INSERT INTO transcript (chat, body) VALUES (?, ?)');
+  db.exec("CREATE VIRTUAL TABLE transcript USING fts5(chat UNINDEXED, body, message UNINDEXED, tokenize='porter unicode61')");
+  const insert = db.prepare('INSERT INTO transcript (chat, body, message) VALUES (?, ?, ?)');
   const matches = db.prepare(`
     SELECT chat, rowid
     FROM transcript
@@ -44,18 +35,32 @@ export function createTranscriptIndex(harness: Harness) {
   `);
   // node:sqlite binds JS numbers as REAL. FTS5 needs an integer rowid alongside MATCH.
   const singleSnippet = db.prepare(`
-    SELECT snippet(transcript, 1, char(1), '', ' … ', 16) AS body
+    SELECT message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
     FROM transcript WHERE rowid = CAST(? AS INTEGER) AND transcript MATCH ?
   `);
   // Ranking may sort thousands of matching messages. Format just the excerpt that wins for each chat.
   // Keep the rowid filter out of FTS5's constraints so it scans MATCH once for all winners.
   const snippets = db.prepare(`
-    SELECT rowid, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
+    SELECT rowid, message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
     FROM transcript WHERE transcript MATCH ?1
       AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?2)) THEN 1 ELSE 0 END
   `);
   const coverage = new Map<ConversationId, EntryId>();
   const indexedThrough = (chat: ConversationId) => coverage.get(chat) ?? 0;
+
+  function indexEntry(chat: ConversationId, entry: EntryRecord) {
+    if (!entry.model || CompactionEntry.is(entry) || ResetEntry.is(entry)) return;
+    // Attachments and resumes expose one user message. Never index extracted PDFs or the resume prompt.
+    const userText = AttachmentMessage.is(entry) ? formatMessageText(entry.data.text, entry.data.textFiles)
+      : ResumeMessage.is(entry) ? resumeLabel : undefined;
+    for (let index = 0; index < entry.model.length; index++) {
+      const message = entry.model[index];
+      if (message.role !== 'user' && (message.role !== 'assistant' || userText !== undefined)) continue;
+      const body = userText ?? contentText(message.content);
+      if (body.trim()) insert.run(chat, body.replaceAll(hitMarker, ' '), messageId(entry, index));
+      if (userText !== undefined) break;
+    }
+  }
 
   // Check one page per commit so large workspaces release the commit line between pages.
   async function update(ids: ConversationId[], signal?: AbortSignal) {
@@ -83,9 +88,7 @@ export function createTranscriptIndex(harness: Harness) {
     try {
       for await (const entries of pages) {
         for (const entry of entries) {
-          for (const body of searchableText(entry)) {
-            if (body.trim()) insert.run(chat, body.replaceAll(hitMarker, ' '));
-          }
+          indexEntry(chat, entry);
           last = entry.id;
         }
       }
@@ -99,7 +102,7 @@ export function createTranscriptIndex(harness: Harness) {
 
   function search(chats: ReadonlyMap<ConversationId, { title: string }>, query: string) {
     const needle = query.toLowerCase();
-    const results = new Map<ConversationId, string | null>();
+    const results = new Map<ConversationId, ReturnType<typeof hit> | null>();
     for (const [id, chat] of chats) {
       if (chat.title.toLowerCase().includes(needle)) results.set(id, null);
       if (results.size === resultLimit) break;
@@ -117,7 +120,7 @@ export function createTranscriptIndex(harness: Harness) {
         seen.add(id);
         // Keep title matches first and generate snippets only for visible results.
         if (results.size < resultLimit || results.has(id)) {
-          results.set(id, '');
+          results.set(id, null);
           winners.set(Number(match.rowid), id);
         }
         if (seen.size === resultLimit) break;
@@ -125,10 +128,10 @@ export function createTranscriptIndex(harness: Harness) {
       if (winners.size === 1) {
         const [rowid, id] = winners.entries().next().value!;
         const row = singleSnippet.get(rowid, expression);
-        if (row) results.set(id, excerpt(String(row.body)));
+        if (row) results.set(id, hit(row));
       } else if (winners.size > 1) {
         for (const row of snippets.iterate({ 1: expression, 2: JSON.stringify([...winners.keys()]) })) {
-          results.set(winners.get(Number(row.rowid))!, excerpt(String(row.body)));
+          results.set(winners.get(Number(row.rowid))!, hit(row));
         }
       }
     }
