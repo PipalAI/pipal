@@ -1992,8 +1992,9 @@ it('runs a routine that comes due during its chat’s run as soon as the run end
   await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([{ state: 'finished', lastRun: { status: 'completed' } }]));
 }, 15_000);
 
-it('lists, archives and restores a chat without routines without writing a routines document', async () => {
-  const runtime = await open();
+it('keeps a chat without routines free of a routines document through expiry, listing and archiving', async () => {
+  const clock = manualClock();
+  const runtime = await open({ clock, runTimeoutMs: 60_000 });
   const { id } = await runtime.create();
   expect(await runtime.routines.list(id)).toEqual([]);
   expect(await runtime.routines.listAll()).toEqual([]);
@@ -2044,6 +2045,9 @@ it('pins the project to its directory identity and refuses stale tools after a r
 });
 
 it('opens a user-named project on first use and replays a creation receipt without provisioning it again', async () => {
+  await runtime.submit(id, 'a'.repeat(4096), 'long');
+  await clock.advance(120_000);
+  expect(await settled(runtime, id)).toMatchObject({ error: 'time limit reached' });
   const { extension } = workspaceTool();
   const projects = [{ id: 'source', directory: '/src', scope: 'legacy' }];
   const openProject = vi.fn(async (id: string) => { projects.push({ id, directory: '/projects/' + id, scope: id }); });

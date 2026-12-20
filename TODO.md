@@ -42,7 +42,7 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 - [ ] **Look up delegated submissions by their request ID.** In `packages/core/src/workers.ts`, `Supervisor.start` admits the input with a request ID based on the assignment generation, then also saves its submission ID for `Supervisor.collect` and `describe()`. Replace that field and its reset in `assign()` with `tx.submissionByRequest()` for both reads, using the child ID and the existing generation-based key, and keep the admission result for arming the deadline. This saves one line net, and the supervisor can still deduplicate its submission.
 
-- [ ] **Read routines only when an expiring run contains a scheduled input.** In `packages/core/src/index.ts`, `expire()` calls `hasRoutines()` on every arm and timer check before it knows whether an input has expired. On actual expiry, use the reserved `routine:` prefix to identify scheduled receipts among the timer input and the other live run inputs before calling `timeLimit()` in `packages/core/src/routines.ts`. Defer this change because it adds about four lines net.
+- [x] **Read routines only when an expiring run contains a scheduled input.** The deadline check looks for a reserved `routine:` request ID among the timer and live inputs before opening the routines document.
 
 - [x] **Reuse Markdown tokens when they cover the full reply.** Replies with link definitions or raw HTML reuse the full token list. The renderer still parses the whole reply when it has only the tail or skipped lexing.
 

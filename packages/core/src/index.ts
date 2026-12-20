@@ -857,8 +857,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   // Read the current budget on every wake, including any time reserved for an active workspace operation.
   async function expire(conv: Conversation, submissionId: SubmissionId, recovering = false) {
     if (closed) return;
-    // A chat without routines keeps no routines document. Only the scheduler, on this line, starts a routine's run.
-    const scheduled = await hasRoutines(harness, conv.id);
     // Reuse the first deadline check's receipt for the sender. Pi disallows table reads after admission writes.
     let entry: EntryId | undefined;
     const state = await conv.commit(async tx => {
@@ -881,11 +879,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return meta.deadline;
       }
       meta.timeLimit = true;
-      if (scheduled) {
-        const { run } = live;
-        await routines.timeLimit(tx, conv.id, [submissionId, ...run?.inputs ?? []]);
-        if (run && options.routineNotifier && receipt.requestId?.startsWith('routine:')) {
-          (await tx.doc(RoutineDeadline, conv.id, String(run.taskId), null)).expired = true;
+      // Only a scheduled input can own a routine. Opening the document otherwise would create it.
+      const inputs = [submissionId, ...live.run?.inputs ?? []];
+      for (const id of inputs) {
+        const input = id === submissionId ? receipt : await tx.submission(id);
+        if (!input?.requestId?.startsWith('routine:')) continue;
+        await routines.timeLimit(tx, conv.id, inputs);
+        if (live.run && options.routineNotifier) {
+          (await tx.doc(RoutineDeadline, conv.id, String(live.run.taskId), null)).expired = true;
         }
       }
       return 'expired';
@@ -896,6 +897,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (run) await harness.abortTask(run.taskId, context);
       }
     } else if (state === 'expired') await conv.abort(context);
+        break;
     else if (state !== undefined && !closed) {
       disarm(submissionId);
       timers.set(submissionId, clock.setTimer(() => {
