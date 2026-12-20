@@ -1,5 +1,6 @@
 /// <reference lib="esnext.temporal" />
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
   LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
@@ -57,7 +58,7 @@ const serviceCondition = obj({
 const reference = { id: str({ format: 'uuid' }), revision: num({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 }) };
 const patchFields = { ...reference, name: opt(definitionFields.name), prompt: opt(definitionFields.prompt), schedule: opt(definitionFields.schedule) };
 const withCondition = obj({ ...patchFields, condition: opt(union([serviceCondition, lit(false)])) });
-type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
+type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin, fromTool: boolean) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
 // Tool results must stay valid JSON under Pi's 50 KiB limit, even with escaped Unicode.
@@ -312,7 +313,7 @@ export function createRoutines(options: {
   async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false) {
     const state = await tx.doc(Routines, id);
     const chat = await tx.doc(Chat, id);
-    const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat);
+    const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat, fromTool);
     const result = item && await present(tx, id, item);
     await rearm(tx, id, state);
     return result;
@@ -327,19 +328,25 @@ export function createRoutines(options: {
   function createChange(input: RoutineInput, id: string = randomUUID(), workspaceRevision?: number): Change {
     const definition = validate(input);
     const key = id.toLowerCase();
-    return (state, archived, workspace) => {
+    const sameDefinition = (item: StoredRoutine) => item.name === definition.name && item.prompt === definition.prompt
+      && sameSchedule(item.schedule, definition.schedule) && sameRoutineCondition(item.condition, definition.condition);
+    return (state, archived, workspace, fromTool) => {
       const existing = state.items.find(item => item.id === key);
       if (existing) {
-        if (existing.name === definition.name && existing.prompt === definition.prompt && sameSchedule(existing.schedule, definition.schedule)
-            && sameRoutineCondition(existing.condition, definition.condition)) return existing;
+        if (sameDefinition(existing)) return existing;
         throw new RuntimeError(409, 'This routine ID is already in use.');
       }
       checkWorkspaceRevision(workspace, workspaceRevision);
       if (definition.condition && !options.checkService) throw new RuntimeError(400, 'Local service checks are unavailable on this host.');
       checkActive(archived);
+      const pin = workspace.location ? workspacePin(workspace) : undefined;
+      if (fromTool) {
+        const match = state.items.find(item => item.state === 'active' && sameDefinition(item) && isDeepStrictEqual(item.workspace, pin));
+        if (match) return match;
+      }
       if (state.items.length >= routineLimit) throw new RuntimeError(409, `A chat can have ${routineLimit} routines. Delete one to add another.`);
       const item: StoredRoutine = {
-        ...(workspace.location && { workspace: workspacePin(workspace) }),
+        ...(pin && { workspace: pin }),
         ...definition, id: key, revision: 1, state: 'active', nextRunAt: nextOccurrence(definition.schedule, Date.now()), lastRun: null
       };
       state.items.push(item);
@@ -407,7 +414,7 @@ export function createRoutines(options: {
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
       // Create and update are offered together. Describe the shared formats once and validate both calls in full.
-      description: 'Schedule a self-contained prompt in this chat even with the browser closed. Runs with the current model in the workspace selected now. Switching workspaces resets automatic approvals. Confirm only on success using nextRunLocal.'
+      description: 'Schedule a self-contained prompt in this chat even with the browser closed. Runs with the current model in the workspace selected now. Switching workspaces resets automatic approvals. Reuses an identical active routine in this workspace revision. Confirm only on success using nextRunLocal.'
         + ' Use an IANA timezone (e.g. Asia/Kolkata). For once, set a future unambiguous localTime (YYYY-MM-DDTHH:mm, no offset). For cron, use five numeric fields (minute hour day-of-month month day-of-week, e.g. 0 7 * * * for 7 AM daily).'
         + (options.checkService ? ' Service conditions require cron. Watch a host systemd service or launchd label (default scope system). Run on active/inactive changes after the first stable check.' : ''),
       parameters: options.checkService ? obj({ ...definitionFields, condition: opt(serviceCondition) }) : obj(definitionFields),

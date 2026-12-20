@@ -226,7 +226,9 @@ The browser sends its IANA timezone with each new message. The chat saves it as 
 
 The default `pipal.routines` extension lets the main chat manage its own routines. Delegated specialists cannot manage them. Include `pipal.routines` in an explicit `extensions.enabled` allowlist or use `extensions.disabled` to switch off the chat tools. Changes take effect for existing chats on their next message. With the tools off, Pipal offers a prompt and schedule for **Routines → New routine**. The web app and HTTP API still use the same scheduler. Jobs scheduled outside Pipal do not appear in Routines.
 
-Use `create_routine` with a name, self-contained prompt and schedule. Before changing a routine, take its ID and current revision from `list_routines`. Pass both to `update_routine`, `pause_routine` or `delete_routine`. The update tool accepts just the fields to change and keeps the rest. On hosts with service checks, set `condition` to `false` to remove a check. To resume a routine, call `pause_routine` with `paused` set to `false`.
+Use `create_routine` with a name, self-contained prompt and schedule. If an identical routine is already active in this chat with the same workspace and revision, the tool returns that routine. This includes routines you created manually. You can still create a separate copy in **Routines**.
+
+Before changing a routine, take its ID and current revision from `list_routines`. Pass both to `update_routine`, `pause_routine` or `delete_routine`. The update tool accepts just the fields to change and keeps the rest. On hosts with service checks, set `condition` to `false` to remove a check. To resume a routine, call `pause_routine` with `paused` set to `false`.
 
 The list tool returns up to eight routines at once. Tool results show a `promptPreview` for prompts longer than 256 characters. To read the stored text, call `list_routines` with `readPrompt` containing the routine’s ID and revision. If either operation returns `next`, use that object as the arguments for the next call. An edit between prompt pages invalidates the old revision. The web app and HTTP API still receive the full definitions.
 

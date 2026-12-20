@@ -123,6 +123,54 @@ it('replays creation after reopening without duplicating or resurrecting a delet
   expect(await test.list()).toEqual([]);
 });
 
+it('reuses the active routine when the model retries with a fresh task after reopening', async () => {
+  const test = await open();
+  const created = await test.call('create_routine', definition, await test.invocation());
+  await test.reopen();
+  const api = await test.invocation();
+  const retry = () => test.call('create_routine', { ...definition, name: definition.name + ' ' }, api);
+  expect(await retry()).toEqual(created);
+  expect(await test.call('create_routine', definition, await test.invocation())).toEqual(created);
+  expect(await test.call('list_routines', {}, await test.invocation())).toEqual({ routines: [created] });
+  await test.routines.remove(String(test.chat.id), created.id);
+  expect(await retry()).toEqual(created);
+  expect(await test.list()).toEqual([]);
+});
+
+it('keeps manual duplicates and distinguishes paused or changed routines', async () => {
+  const test = await open();
+  const chat = String(test.chat.id);
+  const create = async (input = definition) => test.call('create_routine', input, await test.invocation());
+  const first = await create();
+  expect(await test.routines.create(chat, definition, first.id)).toMatchObject({ id: first.id });
+  await expect(test.routines.create(chat, { ...definition, prompt: 'Changed' }, first.id)).rejects.toMatchObject({ status: 409 });
+  const second = await test.routines.create(chat, definition, crypto.randomUUID());
+  expect(second.id).not.toBe(first.id);
+  await test.routines.setPaused(chat, first.id, true);
+  expect((await create()).id).toBe(second.id);
+  await test.routines.setPaused(chat, second.id, true);
+  await create();
+  await create({ ...definition, schedule: { ...definition.schedule, timezone: 'UTC' } });
+  await create({ ...definition, prompt: definition.prompt + ' ' });
+  expect((await test.list()).map(item => item.state)).toEqual(['paused', 'paused', 'active', 'active', 'active']);
+});
+
+it('matches the full execution workspace pin, including its revision', async () => {
+  const test = await open();
+  const pin = { location: 'local' as const, project: 'Reports', projectScope: 'original', workspaceRevision: 1 };
+  const create = async () => test.call('create_routine', definition, await test.invocation());
+  await test.chat.commit(async tx => { Object.assign(await tx.doc(Chat, test.chat.id), pin); }, context);
+  const original = await create();
+  await test.chat.commit(async tx => { (await tx.doc(Chat, test.chat.id)).workspaceRevision = 3; }, context);
+  const revisited = await create();
+  expect(revisited.id).not.toBe(original.id);
+  await test.chat.commit(async tx => { (await tx.doc(Chat, test.chat.id)).projectScope = 'replacement'; }, context);
+  expect((await create()).id).not.toBe(revisited.id);
+  await test.chat.commit(async tx => { (await tx.doc(Chat, test.chat.id)).routineWorkspace = pin; }, context);
+  expect(await create()).toEqual(original);
+  expect(await test.list()).toHaveLength(3);
+});
+
 it('rejects stale updates and replays a successful edit without overwriting a later edit', async () => {
   const test = await open();
   const created = await test.routines.create(String(test.chat.id), definition);
