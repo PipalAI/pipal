@@ -97,6 +97,12 @@
     return button;
   }
 
+  // A detached label would keep the entire previous chat alive until the timer fires.
+  function resetCopyLabel(ref: WeakRef<HTMLElement>) {
+    const label = ref.deref();
+    if (label) label.textContent = 'Copy';
+  }
+
   function createToolbar() {
     const bar = document.createElement('div');
     bar.className = 'code-bar';
@@ -125,7 +131,7 @@
         label.textContent = 'Copy unavailable';
       }
       clearTimeout(reset);
-      reset = window.setTimeout(() => label.textContent = 'Copy', 2200);
+      reset = window.setTimeout(resetCopyLabel, 2200, new WeakRef(label));
     };
     bar.append(language, wrap, copy);
     return bar;
