@@ -42,18 +42,18 @@ const Changed = defineSignal({ name: 'pipal.routines-changed', version: 1, schem
 const done = { status: 'terminal', outcome: { status: 'completed', result: null } } as const;
 const retryMs = 5000;
 const routineLimit = 50;
-const timezone = str({ minLength: 1, maxLength: 128, description: 'IANA timezone, e.g. Asia/Kolkata.' });
+const timezone = str({ minLength: 1, maxLength: 128 });
 const definitionFields = {
   name: str({ minLength: 1, maxLength: 160 }),
-  prompt: str({ minLength: 1, maxLength: messageLimit, description: 'Self-contained instructions for each run.' }),
+  prompt: str({ minLength: 1, maxLength: messageLimit }),
   schedule: union([
-    obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32, description: 'Future YYYY-MM-DDTHH:mm, no offset.' }), timezone }),
-    obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128, description: 'Five numeric fields (minute hour day-of-month month day-of-week). 0 7 * * * runs daily at 7 AM.' }), timezone })
+    obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32 }), timezone }),
+    obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128 }), timezone })
   ])
 };
 const serviceCondition = obj({
   kind: lit('service'), name: str({ pattern: serviceNamePattern.source }), scope: opt(oneOf(['system', 'user']))
-}, { description: 'Cron only. Watch a systemd service or launchd label on this host. Run on active/inactive changes after the first stable check.' });
+});
 const reference = { id: str({ format: 'uuid' }), revision: num({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 }) };
 const patchFields = { ...reference, name: opt(definitionFields.name), prompt: opt(definitionFields.prompt), schedule: opt(definitionFields.schedule) };
 const withCondition = obj({ ...patchFields, condition: opt(union([serviceCondition, lit(false)])) });
@@ -406,7 +406,10 @@ export function createRoutines(options: {
   const updateParameters: typeof withCondition = options.checkService ? withCondition : obj(patchFields);
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
-      description: 'Schedule a prompt in this chat even with the browser closed. Uses the current model and keeps the original workspace. Switching workspaces resets automatic approvals. Confirm only on success using nextRunLocal.',
+      // Create and update are offered together. Describe the shared formats once and validate both calls in full.
+      description: 'Schedule a self-contained prompt in this chat even with the browser closed. Runs with the current model in the workspace selected now. Switching workspaces resets automatic approvals. Confirm only on success using nextRunLocal.'
+        + ' Use an IANA timezone (e.g. Asia/Kolkata). For once, set a future unambiguous localTime (YYYY-MM-DDTHH:mm, no offset). For cron, use five numeric fields (minute hour day-of-month month day-of-week, e.g. 0 7 * * * for 7 AM daily).'
+        + (options.checkService ? ' Service conditions require cron. Watch a host systemd service or launchd label (default scope system). Run on active/inactive changes after the first stable check.' : ''),
       parameters: options.checkService ? obj({ ...definitionFields, condition: opt(serviceCondition) }) : obj(definitionFields),
       execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
@@ -438,7 +441,7 @@ export function createRoutines(options: {
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
-      description: 'Use id and revision from list_routines. Send only changes. Paused stays paused.'
+      description: 'Use id and revision from list_routines. Send only changes in create_routine format. Never copy promptPreview into prompt. Paused stays paused.'
         + (options.checkService ? ' Set condition to false to remove the service check.' : ''),
       parameters: updateParameters,
       execute: ({ id, revision, condition, ...changes }, api, ctx) => mutate(api, ctx, editChange(id, revision, current => {
