@@ -7,15 +7,15 @@
   "packageManager": "pnpm@12.30.1",
   "engines": { "node": ">=26.13.1 <27" },
   "scripts": {
-    "dev": "pnpm build && pnpm --parallel --filter @pipal/server --filter @pipal/web run dev",
-    "build": "pnpm --filter @pipal/web build",
+    "dev": "pnpm --filter @pipal/web build && pnpm --parallel --filter @pipal/server --filter @pipal/web run dev",
+    "build": "pnpm --filter @pipal/server build && pnpm --filter @pipal/web build",
     "brand": "node branding/generate.mjs",
     "ui-extension": "node scripts/ui-extension.mjs",
     "check": "pnpm -r --if-present check && tsc -p tsconfig.tests.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "spike": "vitest run tests/recovery.test.ts",
-    "start": "node packages/server/src/start.mjs"
+    "start": "node packages/server/dist/server.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "catalog:",

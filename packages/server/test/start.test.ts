@@ -40,7 +40,7 @@ async function start(home: string, { disabled, cache = '', exerciseAutomaticCach
   await writeFile(join(home, 'package.json'), '{"type":"module"}\n');
   await writeFile(join(home, 'main.ts'), `
     import { getCompileCacheDir } from 'node:module';
-    console.log(getCompileCacheDir() ?? 'uncached');
+    export function start() { console.log(getCompileCacheDir() ?? 'uncached'); }
   `);
   // Exercise the other POSIX branch on macOS with private, inert fixtures.
   const args = isDarwin && exerciseAutomaticCache

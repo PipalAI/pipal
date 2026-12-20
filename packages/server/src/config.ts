@@ -1,9 +1,8 @@
-import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { dirname, posix, resolve } from 'node:path';
 import { arr, bool, compile, int, map, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
-import { parse } from 'smol-toml';
+import { readConfigFile, type ConfigFile } from './config-file.ts';
 import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/contracts';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { codemodeExtensionName, mcpExtensionPrefix, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
@@ -19,7 +18,7 @@ const defaultExtensions = [
   hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
 ];
 const defaultModules = new Map([
-  ['shade', resolve(import.meta.dirname, 'extensions/shade/notes.mjs')]
+  ['shade', resolve(import.meta.dirname, '../src/extensions/shade/notes.mjs')]
 ]);
 const builtins = new Set([...defaultExtensions, 'pipal.workspace', codemodeExtensionName, projectReadExtensionName]);
 const settings = compile(obj({
@@ -69,20 +68,8 @@ const settings = compile(obj({
   }))
 }), { formats: { ...formats, url: value => URL.canParse(value) } });
 
-export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
-  const path = resolve(filename ?? 'config.toml');
-  let source = '';
-  try {
-    source = await readFile(path, 'utf8');
-  } catch (error) {
-    if (filename !== undefined || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  let parsed: unknown;
-  try {
-    parsed = parse(source);
-  } catch {
-    throw new Error(`Invalid TOML in ${path}.`);
-  }
+export async function loadConfig(file?: string | ConfigFile) {
+  const { path, parsed } = typeof file === 'object' ? file : await readConfigFile(file);
   const invalid = (issues: string) => new Error(`Invalid Pipal configuration in ${path}: ${issues}`);
   if (!settings.check(parsed)) {
     throw invalid(settings.errors(parsed).map(({ path, message }) =>

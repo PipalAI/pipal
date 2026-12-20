@@ -57,7 +57,7 @@ function localProjectEnvironment() {
 
 async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
   const [runner, fileWorker] = await Promise.all(['development-runner.mjs', 'project-files.mjs'].map(name =>
-    readFile(new URL(name, import.meta.url), 'utf8')));
+    readFile(new URL('../src/' + name, import.meta.url), 'utf8')));
   const runnerArgs = local ? ['--input-type=module', '-e', runner] : [
     '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
     '-oForwardX11=no', '-oConnectTimeout=8', '-oServerAliveInterval=10', '-oServerAliveCountMax=3',

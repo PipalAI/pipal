@@ -8,11 +8,11 @@ import { createServer, type AddressInfo } from 'node:net';
 
 export type Harness = { origin: string; url: string; token: string };
 
-export const test = base.extend<{ apiKeyModel: string; disabledExtensions: string[]; harness: Harness; message: Locator }>({
+export const test = base.extend<{ apiKeyModel: string; extensions: string; harness: Harness; message: Locator }>({
   apiKeyModel: ['', {option:true}],
-  disabledExtensions: [[], {option:true}],
+  extensions: ['', {option:true}],
   message: async ({ page }, use) => use(page.getByRole('textbox', { name: 'Message', exact: true })),
-  harness: async ({apiKeyModel,disabledExtensions}, use) => {
+  harness: async ({apiKeyModel,extensions}, use) => {
     const basePath = (await readFile('packages/web/build/pipal-base-path.txt', 'utf8')).trim().slice(0, -1);
     const temp = await mkdtemp(join(tmpdir(),'pipal-browser-'));
     const probe = createServer();
@@ -21,9 +21,9 @@ export const test = base.extend<{ apiKeyModel: string; disabledExtensions: strin
     await new Promise<void>(resolve => probe.close(() => resolve()));
     const config = join(temp,'config.toml');
     await writeFile(config, '[server]\nport = '+port+'\n[agent]\ninstructions = '+JSON.stringify(resolve('agents/chat.md'))
-      + (disabledExtensions.length ? '\n[extensions]\ndisabled = '+JSON.stringify(disabledExtensions) : '')
+      + (extensions ? '\n[extensions]\n' + extensions : '')
       + (apiKeyModel ? '\n[runtime]\nopenai_model = '+JSON.stringify(apiKeyModel) : ''));
-    const child = spawn(process.execPath,['packages/server/src/main.ts'],{
+    const child = spawn(process.execPath,['packages/server/dist/server.mjs'],{
       env: {...process.env,PIPAL_CONFIG:config,OPENAI_API_KEY:'offline-browser-fixture'}, stdio:['ignore','ignore','pipe']
     });
     let diagnostics = '';

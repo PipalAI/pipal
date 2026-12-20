@@ -43,10 +43,10 @@ Review that revision and its dependencies. Pass the full commit ID you reviewed 
 
 ```sh
 pnpm ui-extension enable checklist ../pipal-checklist '<full-reviewed-commit>'
-pnpm build
+pnpm --filter @pipal/web build
 ```
 
-Start Pipal with `pnpm start`, or reload the already-running workspace after the build. If `pnpm dev` is running, wait for its watch build and reload. Type `/checklist` in a new chat to verify this example.
+For a running server, rebuild only the web client and reload the workspace. Use the same base path as before, for example `pnpm --filter @pipal/web build --base=/ai/`. If `pnpm dev` is running, wait for its watch build and reload. For a fresh checkout, run `pnpm build` followed by `pnpm start`. Type `/checklist` in a new chat to verify this example.
 
 Pipal copies files from the commit into `packages/web/src/.pipal-ui/<id>-<commit>/`. The active record at `packages/web/src/.pipal-ui-active/<id>.js` identifies the source and selected commit. Pulling new commits or editing the working tree leaves the built extension on its approved revision. Use the CLI to manage these generated files.
 
@@ -248,7 +248,7 @@ The component slots add content inside the bundled workspace. To take control of
 
 You can build the **entire workspace in Svelte 5**, including navigation, the transcript, settings and the composer. A custom Svelte client talks to the same HTTP and streaming APIs as the bundled client. Other frameworks and plain JavaScript can use those APIs too. Model-callable host tools run in Node.js and can live in the same Git repository as your Svelte UI.
 
-Point the web entry at your own client, or configure your own frontend build to emit `index.html` and its assets into `packages/web/build/`. Run `pnpm start` to serve that build and the API from the same origin. Keep your source outside the output directory because the stock `pnpm build` regenerates it. A replacement client chooses which features to expose and must mount any UI extensions it wants to support.
+Point the web entry at your own client, or configure your own frontend build to emit `index.html`, its assets and `pipal-base-path.txt` containing the base path (usually `/`) into `packages/web/build/`. Run `pnpm --filter @pipal/server build` and `pnpm start` to serve that build and the API from the same origin. Keep your source outside the output directory because the stock `pnpm build` regenerates it. A replacement client chooses which features to expose and must mount any UI extensions it wants to support.
 
 To bring up a minimal chat client, implement this round trip first. All paths below use the `/api/v1` prefix.
 

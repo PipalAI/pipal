@@ -38,7 +38,7 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
   let child: ChildProcess | undefined;
   let closed: Promise<unknown[]> | undefined;
   async function start(recovery = false) {
-    child = spawn(process.execPath, ['packages/server/src/main.ts'], {
+    child = spawn(process.execPath, ['packages/server/dist/server.mjs'], {
       env: { ...process.env, PIPAL_CONFIG: config, PIPAL_PASSKEY_RECOVERY: recovery ? '1' : '' },
       stdio: ['ignore', 'ignore', 'pipe']
     });

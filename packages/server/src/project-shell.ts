@@ -103,8 +103,8 @@ export async function createProjectTools({ image, volume, allow_git_clone: allow
   const identity = [imageId, volume, createdAt];
   if (allowClone) identity.push('git_clone');
   const scope = hash('sha256', JSON.stringify(identity));
-  const source = await readFile(new URL('./project-files.mjs', import.meta.url), 'utf8');
-  const cloneStageSource = allowClone ? await readFile(new URL('./clone-stage.mjs', import.meta.url), 'utf8') : '';
+  const source = await readFile(new URL('../src/project-files.mjs', import.meta.url), 'utf8');
+  const cloneStageSource = allowClone ? await readFile(new URL('../src/clone-stage.mjs', import.meta.url), 'utf8') : '';
   const environment = new NodeExecutionEnv({ cwd: process.cwd() });
 
   // All calls share this backend’s volume. The lock queues them in order and drops canceled waiters.

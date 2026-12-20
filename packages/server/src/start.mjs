@@ -57,4 +57,21 @@ function initCompileCache() {
 }
 
 initCompileCache();
-await import('./main.ts');
+try {
+  const file = import.meta.env?.SSR ? await (await import('./config-file.ts')).readConfigFile() : undefined;
+  // Host modules import installed Pi. Their signal tokens must share the host's registry.
+  const useSource = Object.keys(file?.parsed.extensions?.modules ?? {}).length > 0;
+  if (file && !useSource) {
+    // Pi normally resolves OAuth flows relative to its installed package.
+    const { registerLazyOAuthFlows } = await import('@earendil-works/pi-ai/lazy-oauth');
+    registerLazyOAuthFlows();
+  }
+  const { start } = useSource
+    ? await import(new URL('../src/main.ts', import.meta.url).href)
+    : await import('./main.ts');
+  await start(file);
+} catch (error) {
+  if (!import.meta.env?.SSR && error instanceof SyntaxError) throw error;
+  console.error(error instanceof Error ? error.message : 'Failed to start Pipal.');
+  process.exitCode = 1;
+}

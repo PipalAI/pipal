@@ -53,7 +53,8 @@ it.each([
     chatgpt: { status: () => ({ connected }) }, closed: new Promise(() => {}), close: () => closed.resolve()
   });
 
-  await import('../src/main.ts');
+  const { start } = await import('../src/main.ts');
+  const running = start();
   await starting.promise;
   try {
     expect([responses.mock.calls.length, completions.mock.calls.length]).toEqual([0, 0]);
@@ -65,5 +66,6 @@ it.each([
   } finally {
     server.emit('close');
     await closed.promise;
+    await running;
   }
 });

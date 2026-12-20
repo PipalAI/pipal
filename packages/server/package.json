@@ -4,9 +4,11 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "build": "vite build",
     "dev": "cd ../.. && node --watch packages/server/src/start.mjs",
     "check": "tsc --noEmit -p tsconfig.json"
   },
+  "devDependencies": { "vite": "catalog:" },
   "dependencies": {
     "@earendil-works/chord": "catalog:",
     "@earendil-works/pi-ai": "catalog:",

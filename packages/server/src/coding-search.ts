@@ -21,7 +21,7 @@ export function codingSearch(environment: CodingEnvironment) {
     const checked = await environment.projectPath(target);
     const base = (await stat(checked)).isDirectory() ? checked : dirname(checked);
     const result = await environment.exec([
-      process.execPath, '--max-old-space-size=96', fileURLToPath(new URL('./project-search.ts', import.meta.url)),
+      process.execPath, '--max-old-space-size=96', fileURLToPath(new URL('../src/project-search.ts', import.meta.url)),
       mode, relative(environment.cwd, checked) || '.', base, storage, pattern, glob, ...exclusions
     ], {
       timeout: 10, inheritEnv: false, env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },

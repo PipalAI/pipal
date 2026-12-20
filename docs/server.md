@@ -10,7 +10,9 @@ On supported POSIX hosts other than macOS, `pnpm start` and the local developmen
 
 macOS skips the automatic cache because directory modes alone cannot establish write access when extended ACLs are present. On any host, set `NODE_COMPILE_CACHE` to an operator-provisioned directory to let Node use it directly. Set `NODE_DISABLE_COMPILE_CACHE=1` to disable caching. You can delete the cache while the server is stopped.
 
-`node packages/server/src/main.ts` starts the server directly and uses Node’s normal environment settings. The packaged systemd unit supplies its own cache directory. [Linux deployment](deployment.md)
+`pnpm build` produces the server and browser bundles. Stop the host before a full rebuild because it can still request files from the previous build. For a UI-only update, rebuild [just the web client](customization.md) and reload. Keep the checkout and installed dependencies available. The server loads worker files from source. If the configuration declares custom host modules in `[extensions.modules]`, Pipal runs the source server so the modules share its Pi registries.
+
+`node packages/server/src/main.ts` starts the source server directly and uses Node’s normal environment settings. The packaged systemd unit runs the built entry point and supplies its own cache directory. [Linux deployment](deployment.md)
 
 ## Sign in with a passkey
 

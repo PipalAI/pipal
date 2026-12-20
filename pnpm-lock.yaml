@@ -201,6 +201,9 @@ catalogs:
     '@earendil-works/pi-schema':
       specifier: 1.10.0
       version: 1.10.0
+    vite:
+      specifier: 8.4.4
+      version: 8.4.4
 
 patchedDependencies:
   '@earendil-works/pi-durable@1.10.0': ba3060414581ef5c21e14036da58743f25b934a28e1851b783e6b235849a491c
@@ -297,6 +300,10 @@ importers:
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
+    devDependencies:
+      vite:
+        specifier: 'catalog:'
+        version: 8.4.4(@types/node@26.6.12)
 
   packages/web:
     dependencies:
@@ -326,7 +333,7 @@ importers:
         specifier: 4.8.1
         version: 4.8.1(picomatch@4.0.7)(svelte@5.62.0)(typescript@7.1.2)
       vite:
-        specifier: 8.4.4
+        specifier: 'catalog:'
         version: 8.4.4(@types/node@26.6.12)
 
 packages:

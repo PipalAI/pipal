@@ -1,8 +1,8 @@
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const worker = new URL('./pdf-worker.ts', import.meta.url);
-const codeReadPermissions = ['./pdf-worker.ts', '../package.json', '../node_modules', '../../../node_modules']
+const worker = new URL('../src/pdf-worker.ts', import.meta.url);
+const codeReadPermissions = ['../src/pdf-worker.ts', '../package.json', '../node_modules', '../../../node_modules']
   .map(path => '--allow-fs-read=' + fileURLToPath(new URL(path, import.meta.url)));
 
 export type PdfPart = { type: 'text'; text: string } | { type: 'image'; mimeType: 'image/png' | 'image/jpeg'; data: string };

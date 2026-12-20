@@ -265,7 +265,7 @@ test('saving a selection preserves tables, code and the link to the source messa
 });
 
 test.describe('when the host opts out of Notes', () => {
-  test.use({ disabledExtensions: ['shade'] });
+  test.use({ extensions: 'disabled = ["shade"]' });
   test('keeps Shade appearance and home without Notes actions or requests', async ({ page, harness, message }) => {
     const requests: string[] = [];
     page.on('request', request => {

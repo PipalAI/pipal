@@ -14,6 +14,7 @@ import pipal from '../../../package.json' with { type: 'json' };
 import { createApp } from './app.ts';
 import { loadAccessToken } from './auth.ts';
 import { loadConfig } from './config.ts';
+import type { ConfigFile } from './config-file.ts';
 import { clockExtension } from './clock.ts';
 import { codemodeExtensionName, mcpToolPrefix, projectReadExtensionName } from './extension-names.ts';
 import { publicWebExtension } from './public-web.ts';
@@ -23,9 +24,9 @@ import { openPasskeyStore, type PasskeyStore } from './passkey-store.ts';
 import { checkRoutineService, supportsServiceChecks, systemDiagnosticsExtension } from './system-diagnostics.ts';
 import { telegramDirectMessages, telegramRoutineNotifier } from './telegram.ts';
 
-async function start() {
+export async function start(file?: ConfigFile) {
   process.umask(0o077);
-  const { mcpServers, routineChannel, dmUserId, ...config } = await loadConfig();
+  const { mcpServers, routineChannel, dmUserId, ...config } = await loadConfig(file);
   const routineNotifier = telegramRoutineNotifier(routineChannel);
   const dms = telegramDirectMessages(dmUserId);
   // Only the Telegram client needs the token.
@@ -140,7 +141,8 @@ async function start() {
   }
 }
 
-start().catch(error => {
+// Keep direct source launches available without the production bundle.
+if (import.meta.main) start().catch(error => {
   console.error(error instanceof Error ? error.message : 'Failed to start Pipal.');
   process.exitCode = 1;
 });

@@ -25,7 +25,7 @@ pnpm dev
 
 Open **http://127.0.0.1:8080**. Unlock Pipal with the token from `data/access-token` on the host. To sign in with a passkey, enable [passkey mode](docs/server.md#sign-in-with-a-passkey).
 
-`pnpm dev` builds the UI and starts the server. Refresh the browser after a UI rebuild. Edits to server or core modules restart the backend automatically. To run a one-off build, use `pnpm build` followed by `pnpm start`.
+`pnpm dev` builds the UI and starts the server. Refresh the browser after a UI rebuild. Edits to server or core modules restart the backend automatically. For a one-off build of the server and UI, run `pnpm build` followed by `pnpm start`.
 
 On supported POSIX hosts other than macOS, local server starts reuse Node’s private compile cache when available. macOS supports an operator-provisioned cache through `NODE_COMPILE_CACHE`. [Startup cache settings](docs/server.md#startup-cache)
 

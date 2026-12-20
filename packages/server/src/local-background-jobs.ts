@@ -7,7 +7,7 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { jsonToolResult } from './extensions.ts';
 import { backgroundJobsDefinition, bashBackgroundDefinition, checkBashCommand, stopBackgroundJobDefinition } from './project-tool-definitions.ts';
 
-const worker = fileURLToPath(new URL('./local-background-worker.mjs', import.meta.url));
+const worker = fileURLToPath(new URL('../src/local-background-worker.mjs', import.meta.url));
 const jobId = /^\d{13}-[0-9a-f]{16}$/;
 const statusFile = 'status.json';
 const stopFile = 'stop';
