@@ -73,10 +73,20 @@ export type Routine = RoutineInput & {
 export type RoutineGroup = {
   conversationId: string; title: string; archived: boolean; routines: Routine[];
 };
+
+export const localTimePattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/;
+
+// Browsers omit zero seconds and trailing fractional zeros from datetime-local values.
+function localTimeKey(time: string) {
+  return time.replace(localTimePattern, (_, minute, second = '00', fraction = '') =>
+    minute + ':' + second + '.' + fraction.padEnd(3, '0'));
+}
+
 /** Whether two schedules name the same times in the same timezone. */
 export function sameSchedule(a: RoutineSchedule, b: RoutineSchedule) {
-  return a.timezone === b.timezone && (a.kind === 'once'
-    ? b.kind === 'once' && a.localTime === b.localTime : b.kind === 'cron' && a.expression === b.expression);
+  if (a.timezone !== b.timezone) return false;
+  if (a.kind === 'cron') return b.kind === 'cron' && a.expression === b.expression;
+  return b.kind === 'once' && (a.localTime === b.localTime || localTimeKey(a.localTime) === localTimeKey(b.localTime));
 }
 
 export function sameRoutineCondition(a?: RoutineCondition, b?: RoutineCondition) {

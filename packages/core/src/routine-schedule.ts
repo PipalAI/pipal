@@ -1,6 +1,6 @@
 /// <reference lib="esnext.temporal" />
 import { CronExpressionParser } from 'cron-parser';
-import type { RoutineSchedule } from './contracts.ts';
+import { localTimePattern, type RoutineSchedule } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 
 function cron(expression: string, timezone: string, now: number) {
@@ -25,7 +25,7 @@ export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
   if (schedule.kind === 'once') {
     let at: number;
     try {
-      if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?$/.test(schedule.localTime)) throw new RangeError();
+      if (!localTimePattern.test(schedule.localTime)) throw new RangeError();
       at = Temporal.PlainDateTime.from(schedule.localTime).toZonedDateTime(schedule.timezone, { disambiguation: 'reject' }).epochMilliseconds;
     } catch { throw new RuntimeError(400, 'Choose an unambiguous local date and time in this timezone.'); }
     if (at <= now) throw new RuntimeError(400, 'Choose a time in the future.');

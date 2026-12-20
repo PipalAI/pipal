@@ -137,6 +137,21 @@ it('reuses the active routine when the model retries with a fresh task after reo
   expect(await test.list()).toEqual([]);
 });
 
+it('matches equivalent one-off times on retry without rounding or bypassing validation', async () => {
+  const test = await open();
+  const create = async (suffix: string) => test.call('create_routine', {
+    ...definition, schedule: { kind: 'once', localTime: '2099-06-18T15:10' + suffix, timezone: 'America/Denver' }
+  }, await test.invocation());
+  const first = await create('');
+  expect(await create(':00')).toEqual(first);
+  expect(await create(':00.000')).toEqual(first);
+  const later = await create(':00.1');
+  expect(later.nextRunAt).toBe(first.nextRunAt + 100);
+  expect(await create(':00.100')).toEqual(later);
+  await expect(create(':00.0000')).rejects.toThrow(/unambiguous/);
+  expect(await test.list()).toHaveLength(2);
+});
+
 it('keeps manual duplicates and distinguishes paused or changed routines', async () => {
   const test = await open();
   const chat = String(test.chat.id);
