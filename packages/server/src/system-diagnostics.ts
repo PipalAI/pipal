@@ -1,7 +1,7 @@
 import { statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } from 'node:os';
 import { posix, win32 } from 'node:path';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
 import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { serviceNamePattern, type RoutineCheck, type RoutineCondition } from '@pipal/core/contracts';
 import { runDiagnosticCommand } from './diagnostics-command.ts';
@@ -165,6 +165,7 @@ const serviceFields = {
 
 export const systemDiagnosticsExtension = defineExtension({
   name: 'pipal.system-diagnostics',
+  sections: [section('diagnostics', () => 'Diagnostics measure the Pipal host. For an SSH machine or container, use evidence from that workspace. Report units and flag unavailable measurements.')],
   tools: [
     defineTool({
       name: 'system_overview',

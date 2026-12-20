@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { createRuntime, type PipalRuntime } from '@pipal/core';
@@ -75,9 +75,11 @@ it('offers no tools under an empty allowlist', async () => {
   const config = await loadConfig(path);
   const agent = await loadAgent(instructionsFile);
   let offered: string[] | undefined;
+  let prompt = '';
   const runtime = await createRuntime({
     ...config, agent, mockResponse: ctx => {
       offered = getCurrentTools(ctx.messages).map(tool => tool.name);
+      prompt = getCurrentSystemPrompt(ctx.messages);
       return fauxAssistantMessage('Done.');
     }
   });
@@ -86,6 +88,7 @@ it('offers no tools under an empty allowlist', async () => {
     await runtime.submit(id, 'Check available tools.', 'tools');
     await finished(runtime, id);
     expect(offered).toEqual([]);
+    expect(prompt).not.toMatch(/create_routine|wait_delegate|Bash|read_url|publish_web_artifact|system_overview/);
   } finally { await runtime.close(); }
 });
 

@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { sep } from 'node:path';
-import { defineExtension } from '@earendil-works/pi-durable';
+import { defineExtension, section } from '@earendil-works/pi-durable';
 import { createReadTool } from '@earendil-works/pi-durable/tools';
 import { contains } from '@pipal/core/workspace';
 import { codingEnvironment } from './coding-environment.ts';
@@ -21,5 +21,9 @@ export async function createProjectReadExtension(directory: string, dataDir: str
       return tool.execute(args, Object.create(api, { env: { value: environment.reader } }), context);
     }
   };
-  return defineExtension({ name: projectReadExtensionName, tools: [read, ...codingSearch(environment)] });
+  return defineExtension({
+    name: projectReadExtensionName,
+    sections: [section('host_project', () => 'Read and search inspect a read-only project on the Pipal host, independent of any selected development workspace.')],
+    tools: [read, ...codingSearch(environment)]
+  });
 }

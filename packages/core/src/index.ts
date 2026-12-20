@@ -198,7 +198,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   const registry = createRegistry();
-  const turnBudget = createTurnContext(() => harness);
+  const turnBudget = createTurnContext(() => harness, workspace?.extensions);
   registry.install(turnBudget);
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
@@ -209,14 +209,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const meta = await tx.doc(Chat, owner.conversationId);
     return { id: owner.conversationId, meta, stopping: meta.delegations?.some(task => task.child === child && task.stopping) };
   }
-  function workerSettings(meta: WorkspacePin, timezone?: string) {
-    return { ...grants(true, boundWorkspace(meta), meta.location, timezone),
+  function workerSettings(meta: WorkspacePin) {
+    return { ...grants(true, boundWorkspace(meta), meta.location),
       maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) };
   }
   async function prepareChild(tx: Tx, parentId: ConversationId, parent: Metadata, childId: ConversationId, title: string) {
     const settings = await tx.doc(AgentDoc, parentId);
     const pin = executionWorkspace(parent);
-    await configure(tx, childId, { ...workerSettings(pin, parent.timezone), model: settings.model, thinkingLevel: settings.thinkingLevel });
+    await configure(tx, childId, { ...workerSettings(pin), model: settings.model, thinkingLevel: settings.thinkingLevel });
     const child = await tx.doc(Chat, childId);
     child.title = title;
     child.createdAt = Date.now();
@@ -235,7 +235,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     arm, async beginBudget(tx, id, parent) {
       const meta = await tx.doc(Chat, id);
       meta.timezone = parent.timezone;
-      await configure(tx, id, workerSettings(meta, meta.timezone));
+      await configure(tx, id, workerSettings(meta));
       beginRun(meta, workerTimeoutMs);
     },
     finishWait: id => exclusive(async () => {
@@ -330,35 +330,24 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const thinkingLevel = requested === undefined && fallback && levels.includes(fallback) ? fallback : requested ?? null;
     return { model: { provider: model.provider, modelId: model.id }, thinkingLevel };
   }
-  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice, timezone?: string) {
+  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice) {
     const selected = enabled.filter(ext => (!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name));
     let instructions = agent.instructions;
-    if (timezone) {
-      instructions += '\n\nThe user’s browser timezone is ' + timezone + '. Use this as the default for dates and times without an explicit timezone, including routine schedules such as “every morning at 9 AM”. A timezone explicitly specified by the user takes precedence. Do not ask for a timezone when this default resolves the request. Request timestamps are UTC instants; interpret local dates and times in the chosen timezone.';
-    }
-    instructions += '\n\nA requested routine belongs in Pipal Routines. Do not substitute a Docker job, cron entry, timer, or background process unless the user explicitly requests an external scheduler.';
     if (isChild) {
-      instructions += ' Leave scheduling to the parent chat.';
-    } else if (!routinesEnabled) {
-      instructions += ' Routine tools are disabled in this chat. For scheduling requests, explain that you cannot create a routine here. Provide a self-contained prompt and schedule for the user to enter in the chat’s options → Routines → New routine.';
+      instructions += '\n\nReturn your result, evidence and any blockers to the parent. Leave scheduling to the parent chat.';
     } else {
-      selected.push(routines.extension);
-      instructions += '\n\nUse create_routine when asked to schedule recurring or future work in this chat. When resuming, check list_routines before retrying creation to avoid duplicates. Routines run on the Pipal server even while the browser is closed, using the current model and the workspace in which the routine was scheduled. Switching workspaces leaves existing routines in their original workspace with manual approvals. Write a self-contained prompt describing the work to perform on each run. Use the requested timezone as an IANA name (India Standard Time is Asia/Kolkata); ask if the timezone is unclear. Confirm creation only after the tool succeeds, including the schedule, timezone and next run. Use list_routines to inspect existing routines before changing them; update_routine requires the current revision. Routine tools are available independently of the selected workspace.';
-      if (options.routineServiceCheck) instructions += '\nFor requests to monitor a service on the Pipal host, use a recurring cron routine with a service condition. Confirm the service, check interval, and next check. Pipal runs the prompt only when it observes a change from the last known state.';
-    }
-    if (!isChild && delegationEnabled) {
-      selected.push(workers.extension);
-      instructions += '\n\nDelegate independent, bounded tasks when parallel work helps. Give each child a self-contained assignment, relevant context, and a clear expected result. Continue your own work while children run; use wait_delegate to collect and verify their results. Children share the selected workspace: assign separate files for edits and integrate their work before reporting completion. Cancel tasks you no longer need. Stopping your response does not cancel independent tasks.';
-    }
-    if (backend && location && location !== 'none' && workspaceAvailable()) {
-      instructions += '\n\nThis chat uses ' + workspaceLocationLabels[location] + '. '
-        + (location === 'docker' ? 'Bash runs offline in /workspace, backed by a Docker volume.'
-          : 'Run commands in the selected persistent project. The account can download dependencies and run detached services.');
-    }
-    if (locations) {
-      instructions += backend
-        ? ' Previous messages may refer to another workspace. Files do not transfer between workspaces. Check the current files before acting.'
-        : '\n\nNo project workspace is available for this reply. Earlier workspace files and tools are unavailable.';
+      instructions += '\n\nUse Pipal Routines for scheduling. Do not substitute a cron job, timer or service unless explicitly requested.';
+      if (routinesEnabled) {
+        selected.push(routines.extension);
+        instructions += ' Use create_routine for future work. Check list_routines before retrying or changing a schedule. Confirm the saved schedule, timezone and next run.';
+        if (options.routineServiceCheck) instructions += ' For Pipal host service changes, use a cron routine with a service condition.';
+      } else {
+        instructions += ' Scheduling tools are off. Offer a prompt and schedule for the user to enter in Routines → New routine.';
+      }
+      if (delegationEnabled) {
+        selected.push(workers.extension);
+        instructions += '\n\nDelegate only when independent work benefits from parallelism. Continue your own work, then collect and verify results. Stopping your reply leaves tasks running. Cancel unneeded tasks.';
+      }
     }
     const names = backend?.toolNames;
     const unsupported = names && selected.filter(ext => workspace?.extensions.includes(ext.name))
@@ -702,7 +691,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       meta.switchedSinceRun = true;
       delete meta.yoloScope;
       delete meta.routineWorkspace;
-      await configure(tx, conv.id, grants(false, backend, location, meta.timezone));
+      await configure(tx, conv.id, grants(false, backend, location));
       await tx.appendEntry(WorkspaceChange, conv.id, { data: { text: 'Workspace changed from ' + from + ' to ' + workspaceName(location, meta.project) + '.' } });
     }, context);
     // Do not hold a store transaction or block unrelated chats during a remote directory check.
@@ -988,7 +977,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       else delete meta.routineWorkspace;
       delete meta.switchedSinceRun;
       const execution = executionWorkspace(meta);
-      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location, meta.timezone));
+      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location));
       delete meta.delegationWait;
       beginRun(meta, runTimeoutMs);
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);

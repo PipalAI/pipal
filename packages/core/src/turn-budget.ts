@@ -1,12 +1,40 @@
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
-import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type Harness } from '@earendil-works/pi-durable';
+import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
+import { workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTimes } from './request-time.ts';
 
-export function createTurnContext(harness: () => Harness) {
+export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
     name: 'pipal.turn-budget',
+    // Pi replays changed sections independently. Keep a switch or trip from repeating the agent instructions.
+    sections: [
+      section('pipal_timezone', async ({ read, conversationId }, ctx) => {
+        const zone = (await read.snapshot(Chat, conversationId, ctx))?.timezone;
+        if (zone) return `The user’s browser timezone is ${zone}. Use it for local dates and schedules. A timezone explicitly specified by the user takes precedence. Do not ask for a timezone when this default resolves the request.`;
+      }),
+      section('pipal_workspace', async ({ read, conversationId, agent }, ctx) => {
+        const chat = await read.snapshot(Chat, conversationId, ctx);
+        if (!chat) return;
+        const { location, project } = chat.routineWorkspace ?? chat;
+        if (!agent.extensions.some(ext => workspace.includes(ext.name))) {
+          return location && location !== 'none'
+            ? `The selected ${workspaceName(location, project)} workspace is unavailable.`
+            : 'No development workspace is selected.';
+        }
+        const tools = agent.tools.map(tool => tool.name);
+        let description = location ? `Workspace: ${workspaceName(location, project)}.` : 'Use the configured project.';
+        if (chat.workspaceRevision) description += ' Earlier messages may describe another workspace. Check the current files.';
+        if (tools.includes('bash')) {
+          description += location === 'docker' ? ' Bash runs offline in /workspace.'
+            : ' Check the working directory. Bind development services to loopback and verify they respond.';
+          description += ' Give each command a short description.';
+        }
+        if (tools.includes('publish_file')) description += ' Attach requested project files with publish_file. Include new files in Git patches.';
+        return description;
+      })
+    ],
     hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;

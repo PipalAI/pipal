@@ -2,7 +2,7 @@
 import { isIP } from 'node:net';
 import { text } from 'node:stream/consumers';
 import { SseDecoder } from '@earendil-works/pi-ai/utils/sse';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
 import { arr, bool, compile, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { publicWebSearchTool } from '@pipal/core/contracts';
 import { publicWebExtensionName } from './extension-names.ts';
@@ -139,6 +139,7 @@ function exaSearchResults(reply: ReturnType<typeof parseExaReply>) {
 
 export const publicWebExtension = defineExtension({
   name: publicWebExtensionName,
+  sections: [section('public_web', () => 'Prefer built-in web search and opening pages directly. Use read_url only as a last resort for missing page content. A supplied link alone does not require a fetch.')],
   tools: [
     defineTool({
       name: publicWebSearchTool,

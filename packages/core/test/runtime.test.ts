@@ -2283,6 +2283,29 @@ it('refuses to move an unfinished standalone creation to a new default location'
   await expect(runtime.create({}, key)).rejects.toMatchObject({ status: 409 });
 });
 
+it('updates only the active workspace and timezone sections across turns', async () => {
+  const { options, local } = switchingFixture();
+  Object.assign(local, { toolNames: ['read'] });
+  const instructions = 'Write in plain English.';
+  const prompts: string[] = [];
+  const runtime = await open({ ...options, agent: { instructions }, mockResponse: ctx => {
+    const { messages } = ctx;
+    prompts.push(getCurrentSystemPrompt(messages));
+    expect(messages.filter(m => m.role === 'system' && m.sections?.instructions?.includes(instructions))).toHaveLength(1);
+    return fauxAssistantMessage('OK');
+  } });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Explain the tools.', 'one', undefined, [], 'Asia/Kolkata');
+  await settled(runtime, id);
+  await runtime.configure(id, { location: 'local', project: 'Garden', workspaceRevision: 0 });
+  await runtime.submit(id, 'What changed?', 'two', undefined, [], 'Europe/London');
+  await settled(runtime, id);
+  expect(prompts[0]).toContain('Bash runs offline in /workspace');
+  expect(prompts[1]).toContain('This machine · Garden');
+  expect(prompts[1]).toContain('Europe/London');
+  expect(prompts[1]).not.toMatch(/Docker|Bash|each command|Asia\/Kolkata/);
+});
+
 it('switches an idle conversation without transferring YOLO, project access or stale settings', async () => {
   const { options, calls } = switchingFixture();
   let runtime = await open(options);

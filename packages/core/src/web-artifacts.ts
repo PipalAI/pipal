@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineDoc, defineEntry, defineExtension, defineTool, type ConversationId, type EntryId, type EntryRecord, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
+import { defineDoc, defineEntry, defineExtension, defineTool, section, type ConversationId, type EntryId, type EntryRecord, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { WebArtifactRef } from './contracts.ts';
 import { Chat } from './chat.ts';
@@ -87,6 +87,8 @@ export async function publishProjectFile(api: ToolExecutionApi, ctx: Context, ti
 
 export const webArtifactsExtension = defineExtension({
   name: 'pipal.web-artifacts',
+  sections: [section('web_artifacts', () =>
+    'Publish interactive demos with publish_web_artifact. Refer to the preview card in chat. For a requested framework, provide its source and label any HTML demo separately.')],
   tools: [
     defineTool({
       name: publishArtifactTool,

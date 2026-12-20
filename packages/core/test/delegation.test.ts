@@ -256,6 +256,9 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   expect(child).toBe(original);
   expect(result.messages.findLast(m => m.name === 'wait_delegate')?.text).toContain('second child turn');
   expect(offered).toEqual([['old_tool'], ['new_tool']]);
+  expect(childPrompts[0]).toContain('First instructions.');
+  expect(childPrompts[1]).toContain('New instructions.');
+  for (const prompt of childPrompts) expect(prompt).not.toMatch(/create_routine|wait_delegate|Delegate only/);
   expect(childPrompts[0]).toContain('browser timezone is Asia/Kolkata');
   expect(childPrompts[1]).toContain('browser timezone is Europe/London');
   expect(childPrompts[1]).not.toContain('browser timezone is Asia/Kolkata');
