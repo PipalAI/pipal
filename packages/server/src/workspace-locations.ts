@@ -9,7 +9,7 @@ import { sameWorkspaceSelection, workspaceLocations, type WorkspaceLocation, typ
 import { createDevelopmentTools, createLocalTools, localWorkspaceAccount, type DevelopmentConfig } from './development-workspace.ts';
 import { projectCodingName, projectReadExtensionName, projectShellName } from './extension-names.ts';
 import { projectFileTools } from './project-coding.ts';
-import { createProjectTools, type ProjectShellConfig } from './project-shell.ts';
+import type { ProjectShellConfig } from './project-shell.ts';
 import { backgroundJobsDefinition, bashBackgroundDefinition, bashDefinition, cloneDefinition, stopBackgroundJobDefinition } from './project-tool-definitions.ts';
 
 type Config = { dataDir: string; enabledExtensions: readonly string[]; developmentWorkspace?: DevelopmentConfig; projectShell?: ProjectShellConfig };
@@ -90,7 +90,8 @@ export async function loadWorkspaceLocations(config: Config) {
     };
     try {
       const backend = id === 'local' ? await createLocalTools(directory, join(data, 'workspace-jobs'), lifecycle)
-        : id === 'ssh' ? await createDevelopmentTools(ssh!, lifecycle) : await createProjectTools(docker!, lifecycle);
+        : id === 'ssh' ? await createDevelopmentTools(ssh!, lifecycle)
+        : await (await import('./project-shell.ts')).createProjectTools(docker!, lifecycle);
       const { coding, shell, ...binding } = backend;
       const tools = new Map<string, ToolRegistration>();
       for (const ext of [shell, coding]) {

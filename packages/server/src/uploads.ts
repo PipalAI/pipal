@@ -4,7 +4,6 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RuntimeError, type PreparedAttachment } from '@pipal/core';
 import { attachmentBatchLimit, uploadLimit, type AttachmentInfo } from '@pipal/core/contracts';
-import { imageSize } from 'image-size';
 import { HTTPException } from 'hono/http-exception';
 import { images } from './images.ts';
 import { processPdf } from './pdf.ts';
@@ -42,6 +41,7 @@ export function createUploads(dataDir: string) {
       throw new HTTPException(415, { message: 'Choose a PNG, JPEG, WebP, GIF, or PDF matching its content type.' });
     }
     if (mimeType.startsWith('image/')) {
+      const { imageSize } = await import('image-size');
       let dimensions;
       try { dimensions = imageSize(bytes); } catch { throw new RuntimeError(400, 'The image header is unreadable.'); }
       if (!dimensions.width || !dimensions.height || dimensions.width * dimensions.height > 32_000_000) {
