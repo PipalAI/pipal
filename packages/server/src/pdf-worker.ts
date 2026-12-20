@@ -1,6 +1,7 @@
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { crc32, deflateSync } from 'node:zlib';
 import { createCanvas, type Canvas } from '@napi-rs/canvas';
 import { getDocument, PasswordException, VerbosityLevel, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api.js';
@@ -77,6 +78,46 @@ function matchingNeighbours(canvas: Canvas) {
   return matches / ((width - 1) * Math.ceil(height / 8));
 }
 
+function pngChunk(type: string, data: Buffer = Buffer.alloc(0)) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+}
+
+// The canvas encoder always writes four channels. For a gray document we
+// can store the same pixels as plain 8-bit PNG scanlines with no row filter.
+function grayscalePng(canvas: Canvas) {
+  const { width, height } = canvas;
+  const ctx = canvas.getContext('2d');
+  const rows = Buffer.alloc((width + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const { data } = ctx.getImageData(0, y, width, 1);
+    let p = y * (width + 1) + 1; // Filter byte stays zero.
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i];
+      if (gray !== data[i + 1] || gray !== data[i + 2] || data[i + 3] !== 255) return;
+      rows[p++] = gray;
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header), pngChunk('sRGB', Buffer.of(0)),
+    pngChunk('IDAT', deflateSync(rows, { level: 4 })), pngChunk('IEND')]);
+}
+
+function encodePng(canvas: Canvas) {
+  const gray = grayscalePng(canvas);
+  // Some repeating patterns compress better with the native encoder's adaptive filters.
+  if (gray && 4 * Math.ceil(gray.length / 3) <= maxEncodedDocumentBytes / maxPages) return gray;
+  const color = canvas.toBuffer('image/png');
+  return gray && gray.length < color.length ? gray : color;
+}
+
 async function renderPage(page: PDFPageProxy): Promise<Extract<PdfPart, { type: 'image' }>> {
   const { width, height } = page.getViewport({ scale: 1 });
   if (![width, height].every(dimension => Number.isFinite(dimension) && dimension > 0)) {
@@ -86,7 +127,7 @@ async function renderPage(page: PDFPageProxy): Promise<Extract<PdfPart, { type: 
   const canvas = createCanvas(Math.max(1, Math.round(viewport.width)), Math.max(1, Math.round(viewport.height)));
   // PDF.js types describe the browser canvas. The Node build uses this same native canvas implementation.
   await page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport }).promise;
-  const png = matchingNeighbours(canvas) >= minMatchingNeighbours ? canvas.toBuffer('image/png') : undefined;
+  const png = matchingNeighbours(canvas) >= minMatchingNeighbours ? encodePng(canvas) : undefined;
   const keepPng = png !== undefined && png.length <= maxPngBytes;
   const mimeType = keepPng ? 'image/png' : 'image/jpeg';
   const bytes = keepPng ? png : canvas.encodeSync('jpeg', 85);

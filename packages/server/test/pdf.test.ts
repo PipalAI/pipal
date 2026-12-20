@@ -85,9 +85,20 @@ it('renders the actual page contents and accepts graphics-only PDFs for vision',
   expect([...context.getImageData(0, 0, 1, 1).data]).toEqual([255, 255, 255, 255]);
 });
 
-it('keeps a rendered text page as PNG', async () => {
-  const [, image] = await convertPdf(pdf(textPage), true);
-  expect(image).toMatchObject({ type: 'image', mimeType: 'image/png' });
+it('encodes gray text pages losslessly and keeps even faint color near the bottom', async () => {
+  const page = textPage + ' 0.5 g 10 0 80 25 re f';
+  const parts = await convertPdf(pdf(page, page + ' 0.5 0.5 0.51 rg 49 0 2 2 re f'), true);
+  for (const [index, expected] of [[1, [128, 128, 128, 255]], [3, [128, 128, 130, 255]]] as const) {
+    const image = parts[index];
+    if (image.type !== 'image') throw new Error('Expected a rendered page.');
+    expect(image.mimeType).toBe('image/png');
+    const bytes = Buffer.from(image.data, 'base64');
+    expect(bytes[25]).toBe(index === 1 ? 0 : 6); // PNG color type in IHDR.
+    const decoded = await loadImage(bytes);
+    const ctx = createCanvas(decoded.width, decoded.height).getContext('2d');
+    ctx.drawImage(decoded, 0, 0);
+    expect([...ctx.getImageData(decoded.width / 2, decoded.height - 10, 1, 1).data]).toEqual(expected);
+  }
 });
 
 it('uses JPEG directly for a scan with few matching neighbours even when its PNG would fit', async () => {
