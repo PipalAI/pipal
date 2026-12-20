@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { nextOccurrence, type PipalRuntime } from '@pipal/core';
+import { nextOccurrence, RuntimeError, type PipalRuntime } from '@pipal/core';
 import { messageLimit, serviceNamePattern, type RoutineSchedule } from '@pipal/core/contracts';
 import { bool, int, lit, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { body, boundedText, compileRequest, uuid, workspaceRevision } from './request.ts';
@@ -15,9 +15,9 @@ const routine = {
   condition: opt(obj({ kind: lit('service'), name: str({ pattern: serviceNamePattern.source }), scope: opt(oneOf(['system', 'user'])) }))
 };
 const createRoutine = compileRequest(obj({ ...routine, id: opt(uuid), workspaceRevision }));
-// The revision the editor loaded. Core refuses the change with 409 when the routine has changed since.
-const replaceRoutine = compileRequest(obj({ ...routine, revision: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })) }));
-const pause = compileRequest(obj({ paused: bool() }));
+const revision = opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+const replaceRoutine = compileRequest(obj({ ...routine, revision }));
+const pause = compileRequest(obj({ paused: bool(), revision }));
 
 function trimSchedule(input: RoutineSchedule): RoutineSchedule {
   const timezone = input.timezone.trim();
@@ -39,11 +39,15 @@ export function mountRoutines(api: Hono, runtime: PipalRuntime) {
     return c.json(await runtime.routines.edit(c.req.param('id'), c.req.param('routine'), { ...input, schedule: trimSchedule(schedule) }, revision));
   });
   routines.patch('/:routine', async c => {
-    const { paused } = await body(c, pause);
-    return c.json(await runtime.routines.setPaused(c.req.param('id'), c.req.param('routine'), paused));
+    const { paused, revision } = await body(c, pause);
+    return c.json(await runtime.routines.setPaused(c.req.param('id'), c.req.param('routine'), paused, revision));
   });
   routines.delete('/:routine', async c => {
-    await runtime.routines.remove(c.req.param('id'), c.req.param('routine'));
+    const value = c.req.query('revision');
+    if (value !== undefined && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+      throw new RuntimeError(400, 'Invalid routine revision.');
+    }
+    await runtime.routines.remove(c.req.param('id'), c.req.param('routine'), value === undefined ? undefined : Number(value));
     return c.json({ ok: true });
   });
 }

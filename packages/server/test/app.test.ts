@@ -738,9 +738,13 @@ it('replaces a routine only from the revision its editor loaded', async () => {
   const second = await request('PUT', route, { ...report, prompt: 'Second editor.', revision: created.revision });
   expect([second.status, await second.json()]).toEqual([409, { code: 'routine_revision_conflict', error: 'This routine changed since you opened it. Reload it and try again.' }]);
   // Pausing changes the revision too.
-  const paused = await (await request('PATCH', route, { paused: true })).json();
+  expect((await request('PATCH', route, { paused: true, revision: created.revision })).status).toBe(409);
+  const paused = await (await request('PATCH', route, { paused: true, revision: first.revision })).json();
   expect(paused.revision).toBeGreaterThan(first.revision);
   expect((await request('PUT', route, { ...report, revision: first.revision })).status).toBe(409);
+  expect((await request('PATCH', route, { paused: false, revision: first.revision })).status).toBe(409);
+  expect((await request('DELETE', route + '?revision=' + first.revision)).status).toBe(409);
+  for (const value of ['', '1.5', '0', 'bad']) expect((await request('DELETE', route + '?revision=' + value)).status).toBe(400);
   expect(await (await request('GET', routes)).json()).toEqual([paused]);
   expect(await (await request('PUT', route, { ...report, prompt: 'Reloaded.', revision: paused.revision })).json())
     .toMatchObject({ prompt: 'Reloaded.', state: 'paused' });

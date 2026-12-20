@@ -25,7 +25,7 @@
   }
   let editor = $state.raw<Editor | undefined>(untrack(() => once ? newRoutine(true) : undefined));
   let groups = $state.raw<RoutineGroup[]>();
-  let deleting = $state('');
+  let deleting = $state.raw<Routine>();
   let busy = $state(false);
   let dirty = $state(false);
   let error = $state.raw<Error>();
@@ -76,7 +76,7 @@
   }
   function edit(initial?: Routine) {
     editor = initial ? { id: initial.id, initial } : newRoutine();
-    error = undefined; deleting = '';
+    error = undefined; deleting = undefined;
   }
   async function cancelEdit() {
     const routine = editor?.initial?.id;
@@ -85,10 +85,10 @@
     focusRoutine(routine);
   }
   // The confirmation replaces Delete. Focus moves to its Cancel, and back to Delete when it closes.
-  async function setDeleteConfirmation(routine: string, visible: boolean) {
-    deleting = visible ? routine : '';
+  async function setDeleteConfirmation(item: Routine, visible: boolean) {
+    deleting = visible ? item : undefined;
     await tick();
-    dialog.querySelector<HTMLElement>(`[data-routine="${routine}"] .${visible ? 'keep' : 'delete'}`)?.focus();
+    dialog.querySelector<HTMLElement>(`[data-routine="${item.id}"] .${visible ? 'keep' : 'delete'}`)?.focus();
   }
   // The server's copy shows at once. The refetch that follows drops any older poll still in flight.
   async function mutate(routine: string, action: () => Promise<Routine | undefined>) {
@@ -101,10 +101,11 @@
       const routines = !result ? current.filter(item => item.id !== routine)
         : current.some(item => item.id === result.id) ? current.map(item => item.id === result.id ? result : item) : [...current, result];
       groups = routines.length ? [{ conversationId: id, title, archived, routines }] : [];
-      deleting = ''; editor = undefined; fetches++;
+      deleting = undefined; editor = undefined; fetches++;
       return true;
     } catch (e) {
       report(e);
+      if (!editor && conflict === 'routine_revision_conflict') { deleting = undefined; fetches++; }
       return false;
     } finally {
       busy = false;
@@ -220,20 +221,20 @@
                 {/if}
                 {#if id}
                   <div class="actions">
-                    {#if deleting === item.id}
+                    {#if deleting?.id === item.id && deleting.revision === item.revision}
                       <span id={labelId + '-confirm'}>Delete this routine?</span>
-                      <button class="keep" disabled={busy} aria-describedby={labelId + '-confirm'} onclick={() => setDeleteConfirmation(item.id, false)}>Cancel</button>
+                      <button class="keep" disabled={busy} aria-describedby={labelId + '-confirm'} onclick={() => setDeleteConfirmation(item, false)}>Cancel</button>
                       <button disabled={busy} aria-describedby={labelId + '-confirm'}
-                        onclick={() => mutate(item.id, () => api(path + '/' + item.id, 'DELETE').then(() => undefined))}>Confirm delete</button>
+                        onclick={() => mutate(item.id, () => api(path + '/' + item.id + '?revision=' + item.revision, 'DELETE').then(() => undefined))}>Confirm delete</button>
                     {:else}
                       <button class="edit" disabled={busy} aria-describedby={labelId} onclick={() => edit(item)}>Edit</button>
                       {#if item.state !== 'finished'}
                         <button disabled={busy || (archived && item.state === 'paused')} aria-describedby={labelId}
-                          onclick={() => mutate(item.id, () => api<Routine>(path + '/' + item.id, 'PATCH', { paused: item.state === 'active' }))}>
+                          onclick={() => mutate(item.id, () => api<Routine>(path + '/' + item.id, 'PATCH', { paused: item.state === 'active', revision: item.revision }))}>
                           {item.state === 'active' ? 'Pause' : 'Resume'}
                         </button>
                       {/if}
-                      <button class="delete" disabled={busy} aria-describedby={labelId} onclick={() => setDeleteConfirmation(item.id, true)}>Delete</button>
+                      <button class="delete" disabled={busy} aria-describedby={labelId} onclick={() => setDeleteConfirmation(item, true)}>Delete</button>
                     {/if}
                   </div>
                 {/if}

@@ -2449,6 +2449,18 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   const keep = dialog.getByRole('button', { name: 'Cancel' });
   await expect(keep).toBeFocused();
   await expect(keep).toHaveAccessibleDescription('Delete this routine?');
+  // Another tab can change the definition after this confirmation opens.
+  await page.route('**/routines/' + routine.id + '?revision=*', async route => {
+    await expect(await page.request.put(api + '/routines/' + routine.id, {
+      headers: { Origin: harness.origin }, data: { name: 'Updated report', prompt: routine.prompt, schedule: routine.schedule }
+    })).toBeOK();
+    await route.continue();
+  }, { times: 1 });
+  await dialog.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('This routine changed');
+  await expect(dialog.getByRole('heading', { name: 'Updated report' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Confirm delete' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
   await dialog.getByRole('button', { name: 'Confirm delete' }).click();
   await expect(dialog.getByText('No routines in this chat.')).toBeVisible();
   await expect(newRoutine).toBeFocused();

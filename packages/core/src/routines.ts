@@ -5,7 +5,7 @@ import {
   LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
   type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
-import { bool, int, lit, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
+import { bool, lit, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import {
   workspaceName, messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, timeLimitError,
   type Routine, type RoutineCheck, type RoutineCondition, type RoutineGroup, type RoutineInput, type RoutineRun
@@ -55,7 +55,7 @@ const definitionFields = {
     scope: opt(oneOf(['system', 'user']))
   }, { description: 'Cron only. Poll a systemd service or launchd label on the Pipal host. First stable check sets the baseline. Run on active/inactive changes.' }))
 };
-const handle = str({ format: 'uuid' });
+const reference = { id: str({ format: 'uuid' }), revision: num({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 }) };
 type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
@@ -75,10 +75,14 @@ function earliest(state: RoutineState) {
 function matchesCheck(item: StoredRoutine, check?: ObservedCheck): check is ObservedCheck {
   return check?.routineId === item.id && check.revision === item.revision && check.dueAt === item.nextRunAt;
 }
-function find(state: RoutineState, id: string) {
+function find(state: RoutineState, id: string, revision?: number) {
   // UUIDs compare without regard to case.
-  const item = state.items.find(item => item.id === id.toLowerCase());
+  const key = id.toLowerCase();
+  const item = state.items.find(item => item.id === key);
   if (!item) throw new RuntimeError(404, 'Routine not found in this chat.');
+  if (revision !== undefined && revision !== item.revision) {
+    throw new RuntimeError(409, 'This routine changed since you opened it. Reload it and try again.', 'routine_revision_conflict');
+  }
   return item;
 }
 /** A change of a routine's definition or state, which an editor that loaded an earlier revision must not overwrite. */
@@ -342,10 +346,7 @@ export function createRoutines(options: {
   function editChange(id: string, input: RoutineInput, revision?: number): Change {
     const definition = validate(input);
     return (state, archived) => {
-      const item = find(state, id);
-      if (revision !== undefined && revision !== item.revision) {
-        throw new RuntimeError(409, 'This routine changed since you opened it. Reload it and try again.', 'routine_revision_conflict');
-      }
+      const item = find(state, id, revision);
       if (!sameSchedule(item.schedule, definition.schedule)) {
         const at = nextOccurrence(definition.schedule, Date.now());
         if (item.state !== 'paused') { checkActive(archived); item.state = 'active'; item.nextRunAt = at; }
@@ -361,9 +362,9 @@ export function createRoutines(options: {
       return item;
     };
   }
-  function pauseChange(id: string, paused: boolean): Change {
+  function pauseChange(id: string, paused: boolean, revision?: number): Change {
     return (state, archived) => {
-      const item = find(state, id);
+      const item = find(state, id, revision);
       if (paused) pause(item);
       else if (item.state === 'paused') {
         checkActive(archived);
@@ -376,9 +377,9 @@ export function createRoutines(options: {
       return item;
     };
   }
-  function removeChange(id: string): Change {
+  function removeChange(id: string, revision?: number): Change {
     return state => {
-      const { id: removed } = find(state, id);
+      const { id: removed } = find(state, id, revision);
       state.items = state.items.filter(item => item.id !== removed);
       return undefined;
     };
@@ -416,14 +417,15 @@ export function createRoutines(options: {
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
       description: 'Replace the full routine using id and current revision from list_routines. Repeat condition to keep it. Paused stays paused. Confirm the saved result.',
-      parameters: obj({ id: handle, revision: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), ...definitionFields }),
+      parameters: obj({ ...reference, ...definitionFields }),
       execute: ({ id, revision, ...input }, api, ctx) => mutate(api, ctx, editChange(id, input, revision)) }),
     defineTool({ name: 'pause_routine', replay: 'safe', callers: ['model'],
       description: 'Set true to pause or false to resume at the next occurrence. Reschedule expired one-offs with update_routine.',
-      parameters: obj({ id: handle, paused: bool() }), execute: ({ id, paused }, api, ctx) => mutate(api, ctx, pauseChange(id, paused)) }),
+      parameters: obj({ ...reference, paused: bool() }),
+      execute: ({ id, revision, paused }, api, ctx) => mutate(api, ctx, pauseChange(id, paused, revision)) }),
     defineTool({ name: 'delete_routine', replay: 'safe', callers: ['model'],
       description: 'Delete on user request. Stops future runs only.',
-      parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => mutate(api, ctx, removeChange(id), id) })
+      parameters: obj(reference), execute: ({ id, revision }, api, ctx) => mutate(api, ctx, removeChange(id, revision), id) })
   ] });
   return {
     extension,
@@ -449,11 +451,11 @@ export function createRoutines(options: {
     async edit(chat: string, id: string, input: RoutineInput, revision?: number) {
       return (await change(chat, editChange(id, input, revision)))!;
     },
-    async setPaused(chat: string, id: string, paused: boolean) {
-      return (await change(chat, pauseChange(id, paused)))!;
+    async setPaused(chat: string, id: string, paused: boolean, revision?: number) {
+      return (await change(chat, pauseChange(id, paused, revision)))!;
     },
-    async remove(chat: string, id: string) {
-      await change(chat, removeChange(id));
+    async remove(chat: string, id: string, revision?: number) {
+      await change(chat, removeChange(id, revision));
     }
   };
 }

@@ -62,7 +62,7 @@ export type RoutineRun = {
 export type Routine = RoutineInput & {
   workspaceName?: string;
   id: string;
-  /** Increases with every change. Send it back when replacing the routine so a concurrent edit is refused. */
+  /** Send this with any change or deletion so a concurrent edit is refused. */
   revision: number;
   state: 'active' | 'paused' | 'finished';
   /** For a conditional routine this is the next check. */

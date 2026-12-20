@@ -100,10 +100,10 @@ it('reports the scheduled local time and offset across the spring clock change',
     nextRunAt: Date.parse('2027-03-14T07:30Z'), nextRunLocal: '2027-03-14T03:30:00-04:00[America/New_York]'
   });
   expect(await test.call('list_routines', {}, await test.invocation())).toEqual([updated]);
-  expect(await test.call('pause_routine', { id, paused: true }, await test.invocation()))
+  expect(await test.call('pause_routine', { id, paused: true, revision: updated.revision }, await test.invocation()))
     .toMatchObject({ nextRunAt: null, nextRunLocal: null });
   clock.mockReturnValue(Date.parse('2027-03-14T08:00Z'));
-  expect(await test.call('pause_routine', { id, paused: false }, await test.invocation()))
+  expect(await test.call('pause_routine', { id, paused: false, revision: updated.revision + 1 }, await test.invocation()))
     .toMatchObject({ nextRunAt: Date.parse('2027-03-15T06:30Z'), nextRunLocal: '2027-03-15T02:30:00-04:00[America/New_York]' });
 });
 
@@ -143,7 +143,7 @@ it('replays pause and delete without applying those changes a second time', asyn
   const test = await open();
   const created = await test.routines.create(String(test.chat.id), definition);
   const pauseApi = await test.invocation();
-  const args = { id: created.id, paused: true };
+  const args = { id: created.id, revision: created.revision, paused: true };
   const paused = await test.call('pause_routine', args, pauseApi);
   expect(paused).toMatchObject({ state: 'paused', revision: 2 });
   const resumed = await test.routines.setPaused(String(test.chat.id), created.id, false);
@@ -151,10 +151,10 @@ it('replays pause and delete without applying those changes a second time', asyn
   expect(await test.call('pause_routine', args, pauseApi)).toEqual(paused);
   expect(await test.list()).toEqual([resumed]);
   const deleteApi = await test.invocation();
-  const deleted = await test.call('delete_routine', { id: created.id }, deleteApi);
+  const deleted = await test.call('delete_routine', { id: created.id, revision: resumed.revision }, deleteApi);
   expect(deleted).toMatchObject({ ok: true });
   await test.reopen();
-  expect(await test.call('delete_routine', { id: created.id }, deleteApi)).toEqual(deleted);
+  expect(await test.call('delete_routine', { id: created.id, revision: resumed.revision }, deleteApi)).toEqual(deleted);
   expect(await test.list()).toEqual([]);
 });
 
@@ -171,7 +171,7 @@ it('rejects every routine tool when directly invoked by a delegated child', asyn
   for (const [name, args] of [
     ['create_routine', definition], ['list_routines', {}],
     ['update_routine', { ...definition, id: created.id, revision: 1 }],
-    ['pause_routine', { id: created.id, paused: true }], ['delete_routine', { id: created.id }]
+    ['pause_routine', { id: created.id, revision: created.revision, paused: true }], ['delete_routine', { id: created.id, revision: created.revision }]
   ] as const) {
     await expect(test.call(name, args, await test.invocation(child.id))).rejects.toThrow(/parent|delegat|top.level/i);
   }

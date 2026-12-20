@@ -1712,16 +1712,20 @@ it('creates and manages routines from chat without a workspace or enabled extens
   expect(await runtime.routines.list(id)).toEqual([saved]);
   expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual([{ ...saved, nextRunLocal }]);
 
-  const paused = await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: true });
+  const paused = await routineCall(runtime, id, 'pause_routine', { id: saved.id, revision: saved.revision, paused: true });
   expect(JSON.parse(paused.text)).toMatchObject({ state: 'paused', revision: 2, nextRunAt: null });
   const changed = { ...morningRoutine, name: 'Updated report', schedule: { kind: 'cron', expression: '0 8 * * *', timezone: 'Asia/Kolkata' } };
   expect(await routineCall(runtime, id, 'update_routine', { ...changed, id: saved.id, revision: 1 })).toMatchObject({ failed: true });
   const updated = await routineCall(runtime, id, 'update_routine', { ...changed, id: saved.id, revision: 2 });
   expect(JSON.parse(updated.text)).toMatchObject({ ...changed, state: 'paused', revision: 3 });
-  const resumed = await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: false });
+  for (const revision of [undefined, 2, 3.5]) {
+    expect(await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: false, revision })).toMatchObject({ failed: true });
+    expect(await routineCall(runtime, id, 'delete_routine', { id: saved.id, revision })).toMatchObject({ failed: true });
+  }
+  const resumed = await routineCall(runtime, id, 'pause_routine', { id: saved.id, revision: 3, paused: false });
   expect(JSON.parse(resumed.text)).toMatchObject({ state: 'active', revision: 4, nextRunAt: expect.any(Number) });
   expect(new Date(JSON.parse(resumed.text).nextRunAt).toISOString()).toMatch(/T02:30:00.000Z$/);
-  expect(await routineCall(runtime, id, 'delete_routine', { id: saved.id })).toMatchObject({ failed: false });
+  expect(await routineCall(runtime, id, 'delete_routine', { id: saved.id, revision: 4 })).toMatchObject({ failed: false });
   expect(await runtime.routines.list(id)).toEqual([]);
 });
 
@@ -1746,8 +1750,8 @@ it('rejects invalid schedules and keeps routine tools scoped to the calling chat
   expect(JSON.parse((await routineCall(runtime, stranger.id, 'list_routines')).text)).toEqual([]);
   for (const [name, args] of [
     ['update_routine', { ...morningRoutine, id: saved.id, revision: saved.revision }],
-    ['pause_routine', { id: saved.id, paused: true }],
-    ['delete_routine', { id: saved.id }]
+    ['pause_routine', { id: saved.id, revision: saved.revision, paused: true }],
+    ['delete_routine', { id: saved.id, revision: saved.revision }]
   ] as const) {
     expect(await routineCall(runtime, stranger.id, name, args)).toMatchObject({ failed: true, text: expect.stringContaining('not found') });
   }
