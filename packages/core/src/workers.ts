@@ -9,7 +9,7 @@ import { Chat, type Metadata } from './chat.ts';
 import { RuntimeError } from './errors.ts';
 import { citationNote } from './search-metadata.ts';
 import { messageLimit, timeLimitError, type Delegation, type WebArtifactRef } from './contracts.ts';
-import { approvalDetails } from './workspace-approval.ts';
+import { awaitingApproval } from './workspace-approval.ts';
 
 export type Worker = {
   child: ConversationId; owner: TaskId; generation: TaskId; title: string;
@@ -112,7 +112,7 @@ export function createWorkers(options: {
     let status: Delegation['status'] = w.stopping ? 'stopping' : w.status;
     if (status === 'running') {
       const live = await tx.doc(LiveDoc, w.child);
-      if (live.tools?.some(t => t.status === 'sleeping' && approvalDetails(t.details))) status = 'waiting';
+      if (awaitingApproval(live.tools)) status = 'waiting';
       detail = (live.tools ?? []).filter(t => t.status !== 'done').map(t =>
         t.name + ' (' + t.status + ')' + (t.output ? '\n' + t.output.slice(-1024) : '')).join('\n');
     } else if (w.status === 'completed' && w.submission) {

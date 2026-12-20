@@ -1,7 +1,6 @@
 import { LiveDoc, defineSignal, type ConversationId, type ToolSlot, type Tx } from '@earendil-works/pi-durable';
 import { bool, obj } from '@earendil-works/pi-schema';
 import { Chat } from './chat.ts';
-import { delegatedConversation } from './view.ts';
 
 export const WorkspaceDecision = defineSignal({
   name: 'pipal.workspace-decision', version: 1, schema: obj({ allow: bool() })
@@ -36,23 +35,17 @@ export function approvalPark(checkpoint: unknown, key: string): ApprovalPark | u
   return { workspaceScope: checkpoint.workspaceScope, parks: checkpoint.parks };
 }
 
-async function awaitingApproval(tx: Tx, tools: readonly ToolSlot[] = []): Promise<boolean> {
-  for (const slot of tools) {
-    if (slot.status !== 'sleeping') continue;
-    if (approvalDetails(slot.details)) return true;
-    const child = delegatedConversation(slot.name, slot.details);
-    if (child !== undefined && await awaitingApproval(tx, (await tx.doc(LiveDoc, child)).tools)) return true;
-  }
-  return false;
+export function awaitingApproval(tools: readonly ToolSlot[] = []) {
+  return tools.some(slot => slot.status === 'sleeping' && approvalDetails(slot.details));
 }
 
 /** A child's approval blocks the parent only while the parent is waiting for it. */
 export async function waitingForUser(tx: Tx, id: ConversationId, tools: readonly ToolSlot[] = []) {
   if (!tools.length) return false;
-  if (await awaitingApproval(tx, tools)) return true;
+  if (awaitingApproval(tools)) return true;
   for (const child of (await tx.doc(Chat, id)).delegations ?? []) {
     if (child.waiters?.some(waiter => tools.some(tool => tool.taskId === waiter && tool.status === 'sleeping'))
-        && await awaitingApproval(tx, (await tx.doc(LiveDoc, child.child)).tools)) return true;
+        && awaitingApproval((await tx.doc(LiveDoc, child.child)).tools)) return true;
   }
   return false;
 }

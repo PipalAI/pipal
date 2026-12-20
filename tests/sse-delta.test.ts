@@ -453,9 +453,9 @@ it.each([
   ['messages', [{ ...first.messages[1], searches: [{ id: 'search', status: 'unknown' }] }]],
   ['messages', [{ ...first.messages[1], artifact: { id: 'a', title: 'Page' } }]],
   ['liveTools', [{ name: 'tool', status: 'running', output: '', approval: { taskId: 'task', park: 1, arguments: {} } }]],
-  ['liveTools', [{ name: 'delegate', status: 'running', output: '', delegation: {
-    conversationId: '2', title: 'Review', status: 'waiting', approvals: [{ name: 'tool', approval: { taskId: 'task', park: '1', arguments: '{}' } }]
-  } }]]
+  ['delegations', [{
+    conversationId: '2', assignmentId: '4', title: 'Review', status: 'waiting', approvals: [{ name: 'tool', approval: { taskId: 'task', park: '1', arguments: '{}' } }]
+  }]]
 ] as const)('rejects malformed %s on full and delta frames (%j)', (field, value) => {
   const replica = conversationReplica(first.id);
   const initial: ConversationSnapshot = field === 'failureReason' ? { ...first, status: 'failed', error: 'model error' } : { ...first, status: 'running' };

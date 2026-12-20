@@ -250,7 +250,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   partial: string;
   liveSearches?: WebSearchActivity[];
   liveTools: {
-    callId?: string; name: string; status: string; output: string; delegation?: Delegation;
+    callId?: string; name: string; status: string; output: string;
     approval?: WorkspaceApprovalRequest;
   }[];
   error?: string;

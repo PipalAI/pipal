@@ -70,11 +70,7 @@
     {/each}
   {/if}
   {#each snapshot.liveTools as tool, index (transcript.liveToolKey(index))}
-    {#if delegateActivity && tool.delegation}
-      {#if !delegateIds?.has(tool.delegation.conversationId)}
-        {@render delegateActivity(tool.delegation, true)}
-      {/if}
-    {:else if tool.approval}
+    {#if tool.approval}
       {#key tool.approval.taskId}
         <WorkspaceApproval id={snapshot.id} name={tool.name} approval={tool.approval}/>
       {/key}

@@ -81,7 +81,7 @@ const messages = list(shape({
   artifact: optional(artifact), delegation: optional(delegation)
 }));
 const liveTools = list(shape({
-  name: string, callId: optional(string), status: string, output: string, approval: optional(approval), delegation: optional(delegation)
+  name: string, callId: optional(string), status: string, output: string, approval: optional(approval)
 }));
 const liveSearches = optional(list(search));
 const snapshotHeader = shape({

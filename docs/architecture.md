@@ -411,7 +411,7 @@ Pi draws conversation, entry, task, submission, and document IDs from one counte
 | `delegations` | Child task identities, titles, states, approvals, and published artifacts | Durable task records and child snapshots |
 | `partial` | Text of the in-flight response, `''` when none | `pi.live.generation.message` |
 | `liveSearches` | Hosted searches of the in-flight response, present only when nonempty | `pipal` metadata on that partial |
-| `liveTools` | The current tool round as `{name, status, output, delegation?, approval?}`, with `status` one of `pending`, `running`, `sleeping`, `waiting`, or `done`. `approval` is a `WorkspaceApprovalRequest`, `{taskId, park, arguments, hiddenCharacters?, stale?}`, on a workspace call of this conversation that waits for a decision. A sleeping `delegate` slot lists the requests that its specialist waits on in `delegation.approvals`, each as `{name, approval}` with the specialist’s tool name and the same `park`. A `read_web_artifact` slot has empty `output`. | `pi.live.tools` |
+| `liveTools` | The current tool round as `{name, status, output, approval?}`, with `status` one of `pending`, `running`, `sleeping`, `waiting`, or `done`. `approval` is a `WorkspaceApprovalRequest`, `{taskId, park, arguments, hiddenCharacters?, stale?}`, on a workspace call of this conversation that waits for a decision. A `read_web_artifact` slot has empty `output`. | `pi.live.tools` |
 | `contextWindow` | `{used, limit, source}`, as [Context and usage](#context-and-usage) describes | `readSnapshot()` in `index.ts` |
 
 | `ChatMessage` field | Present on | Meaning and source |

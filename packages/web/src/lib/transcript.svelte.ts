@@ -79,7 +79,6 @@ export class Transcript {
 
     const tool = snapshot.liveTools[index];
     if (tool.approval) return `${snapshot.id}:approval:${tool.approval.taskId}`;
-    if (tool.delegation) return `${snapshot.id}:delegate:${tool.delegation.conversationId}`;
     return tool;
   }
 

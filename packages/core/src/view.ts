@@ -20,14 +20,6 @@ export const WorkspaceChange = defineEntry<{ text: string }>('pipal.workspace-ch
 export const ResumeMessage = defineEntry('pipal.resume');
 export const resumeLabel = 'Resume response';
 
-/** The specialist conversation a delegate call's details name. */
-export function delegatedConversation(name: string, details: unknown) {
-  if (!['delegate', 'continue_delegate', 'delegation_status', 'wait_delegate'].includes(name) || !details || typeof details !== 'object'
-      || !('conversationId' in details) || typeof details.conversationId !== 'number'
-      || !Number.isSafeInteger(details.conversationId) || details.conversationId < 1) return;
-  return details.conversationId as ConversationId;
-}
-
 function artifactRef(value: unknown): WebArtifactRef[] {
   if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('conversationId' in value)
       || typeof value.conversationId !== 'string' || !('title' in value) || typeof value.title !== 'string') return [];
@@ -38,14 +30,15 @@ function artifactRef(value: unknown): WebArtifactRef[] {
 /** Pending workspace requests by delegated conversation. */
 export type SpecialistRequests = ReadonlyMap<ConversationId, NonNullable<Delegation['approvals']>>;
 
-function delegateDetails(name: string, details: unknown, requests?: SpecialistRequests) {
-  const conversationId = delegatedConversation(name, details);
-  if (conversationId === undefined || !details || typeof details !== 'object' || !('title' in details) || typeof details.title !== 'string'
+function delegateDetails(name: string, details: unknown) {
+  if (!['delegate', 'continue_delegate', 'delegation_status', 'wait_delegate'].includes(name) || !details || typeof details !== 'object'
+      || !('conversationId' in details) || typeof details.conversationId !== 'number'
+      || !Number.isSafeInteger(details.conversationId) || details.conversationId < 1
+      || !('title' in details) || typeof details.title !== 'string'
       || !('status' in details) || !['running', 'waiting', 'stopping', 'completed', 'failed', 'stopped'].includes(String(details.status))) return {};
   const artifacts = 'artifacts' in details && Array.isArray(details.artifacts) ? details.artifacts.flatMap(artifactRef) : [];
-  const approvals = requests?.get(conversationId);
   return { delegation: {
-    conversationId: String(conversationId), title: details.title, status: details.status as Delegation['status'], ...(artifacts.length && { artifacts }), ...(approvals?.length && { approvals })
+    conversationId: String(details.conversationId), title: details.title, status: details.status as Delegation['status'], ...(artifacts.length && { artifacts })
   } };
 }
 
@@ -207,7 +200,7 @@ export function snapshot(
       const request = approvals.get(tool);
       return {
         callId: tool.callId, name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
-        ...delegateDetails(tool.name, tool.details, requests), ...(request && { approval: request })
+        ...(request && { approval: request })
       };
     }),
     ...(error && { error }),
