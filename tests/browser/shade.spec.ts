@@ -270,6 +270,31 @@ test('Notes preview wraps long code by default and remembers the choice without 
   await expect(editor).toHaveValue(body);
 });
 
+test('quotes selected Markdown above the draft without sending or dropping attachments', async ({ page, harness, message }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await openWorkspace(page, harness);
+  await send(page, 'Use *this section*\n\nRun `pnpm build`.');
+  const reply = page.locator('.transcript .markdown');
+  await expect(reply.locator('code')).toHaveText('pnpm build');
+  await message.fill('Which files change?');
+  await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
+    name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Build notes')
+  });
+  const attachment = page.getByRole('button', { name: 'Remove notes.txt' });
+  await expect(attachment).toBeVisible();
+  await reply.scrollIntoViewIfNeeded();
+  await reply.evaluate(node => document.getSelection()!.selectAllChildren(node));
+  const quote = page.getByRole('button', { name: 'Quote', exact: true });
+  await expect(quote).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Save note', exact: true })).toBeInViewport({ ratio: 1 });
+  await quote.click();
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue('> Local echo: Use _this section_\n>\n> Run `pnpm build`.\n\nWhich files change?');
+  await expect(attachment).toBeVisible();
+  await expect(quote).toHaveCount(0);
+  await expect(page.locator('.transcript article.user')).toHaveCount(1);
+});
+
 test('saving a selection preserves tables, code and the link to the source message', async ({ page, harness }) => {
   await openWorkspace(page, harness);
   const text = 'Remember this\n\n| Step | Command |\n| --- | --- |\n| Test | `pnpm test` |\n\n```bash\npnpm build  # Build the UI\n```';

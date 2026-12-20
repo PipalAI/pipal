@@ -160,7 +160,7 @@ Pipal enables [Prompt Starters](packages/web/src/extensions/prompt-starters/inde
 
 Shade shows a terminal-style summary in new chats. To hide just the summary, open **Appearance → Shade preferences** and uncheck **Show Shade home panel**.
 
-Open **Notes** beside **Appearance**, type `/new-note`, or select text in a chat and choose **Save note**. The quick switcher finds notes by title. Signed-in browsers share one Markdown notebook per Pipal instance. Operators can [disable Notes on the server](docs/server.md#configuration) while keeping Shade’s appearance options. [Migrate a standalone Shade installation](packages/web/src/extensions/shade/README.md#migrate-a-standalone-installation)
+Select a passage in a chat and choose **Quote** to put it above your draft, or **Save note** to keep it in Notes. Open **Notes** beside **Appearance** or type `/new-note`. The quick switcher finds notes by title. Signed-in browsers share one Markdown notebook per Pipal instance. Operators can [disable Notes on the server](docs/server.md#configuration) while keeping Shade’s appearance options. [Migrate a standalone Shade installation](packages/web/src/extensions/shade/README.md#migrate-a-standalone-installation)
 
 Clone a UI extension beside your Pipal checkout and review the Git commit you want to run. From the Pipal root, use `pnpm ui-extension enable <id> <checkout> <full-commit>`, then rebuild and reload the workspace. The build uses the approved revision even if the checkout changes. A repository can also supply model-callable tools, which the operator enables separately. [Package, install and update an extension](docs/customization.md#install-from-git)
 

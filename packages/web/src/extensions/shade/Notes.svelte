@@ -278,8 +278,15 @@
     }
     clipTimer = setTimeout(async () => {
       const capture = await loadCapture();
-      if (capture && !disposed && !clipBusy) clip = capture.captureSelection();
+      if (capture && !disposed && !clipBusy) clip = capture.captureSelection(context.conversationId);
     }, 120);
+  }
+
+  function quoteSelection() {
+    if (!clip || clipBusy || !context.canEditDraft || clip.conversationId !== context.conversationId) return;
+    context.setDraft(clip.quote() + '\n\n' + context.draft);
+    document.getSelection()?.removeAllRanges();
+    clip = null;
   }
 
   async function clipSelection() {
@@ -469,8 +476,11 @@
     onpointerdown={gripStart} onpointermove={gripMove} onpointerup={() => remember('width', String(width))}></div>
 {/snippet}
 
-{#if clip}
-  <div {@attach portal} class="save-clip" style:left={clip.left + 'px'} style:top={clip.top + 'px'}>
+{#if clip && clip.conversationId === context.conversationId}
+  <div {@attach portal} class="save-clip" style:--x={clip.left + 'px'} style:top={clip.top + 'px'}>
+    {#if context.canEditDraft}
+      <button type="button" disabled={clipBusy} title="Quote in reply" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote</button>
+    {/if}
     <button type="button" disabled={clipBusy} onmousedown={e => e.preventDefault()} onclick={clipSelection}>{clipBusy ? 'Saving…' : 'Save note'}</button>
     {#if clip.error}<span role="alert">{clip.error}</span>{/if}
   </div>
@@ -549,8 +559,11 @@
   .toast { margin-top:auto; font-size:var(--shade-meta,.75rem); line-height:1.5; overflow-wrap:anywhere; }
   .grip { position:absolute; inset:0 auto 0 -4px; width:8px; touch-action:none; cursor:col-resize; }
   .grip:hover::after,.grip:focus-visible::after { content:""; position:absolute; inset:0 3px; background:var(--note-accent-ink); }
-  .save-clip { position:fixed; z-index:8; background:var(--surface); color:var(--pipal-foreground); }
+  .save-clip { position:fixed; z-index:8; left:0; translate:clamp(8px,var(--x) - 50%,100vw - 100% - 8px);
+    background:var(--surface); border-radius:var(--radius-sm); color:var(--pipal-foreground); }
   .save-clip button { min-height:var(--shade-control,30px); font-size:var(--shade-ui,.8125rem); border-color:var(--control-border); }
+  .save-clip button:has(+ button) { border-end-end-radius:0; border-start-end-radius:0; }
+  .save-clip button + button { margin-inline-start:-1px; border-start-start-radius:0; border-end-start-radius:0; }
   .save-clip span { display:block; max-width:13rem; font-size:var(--shade-meta,.75rem); }
   @media (pointer:coarse), (max-width:760px) {
     .notes-opener { width:44px; height:44px; }

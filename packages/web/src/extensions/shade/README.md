@@ -27,7 +27,9 @@ Open **Notes** next to **Appearance**, or type `/new-note`. The first nonempty l
 
 Code blocks wrap by default in **Preview**. Use **Wrap code lines** to switch to horizontal scrolling. The browser remembers this choice. Your note keeps its original line breaks.
 
-Select text in a chat and choose **Save note**. A selection containing messages links back to the first selected message. Tool output alone links to the chat. The quick switcher searches note titles, and the search field inside Notes also matches body text.
+Select text in a chat and choose **Quote** to put it above your draft as a Markdown blockquote. You can edit the reply before sending. Attachments in the selection appear as filenames. Files already in your draft stay attached.
+
+Choose **Save note** to keep the selection in your notebook. A selection containing messages links back to the first selected message. Tool output alone links to the chat. The quick switcher searches note titles, and the search field inside Notes also matches body text.
 
 All signed-in browsers and workspaces on the same Pipal instance share one notebook. Shade exposes no model tools. Pipal sends note text to the model only if you include it in a message or otherwise supply it as context.
 

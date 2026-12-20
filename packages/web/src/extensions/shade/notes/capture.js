@@ -1,7 +1,7 @@
-import { toMarkdown } from './markdown.js';
+import { blockquote, toMarkdown } from './markdown.js';
 
 const region = '[data-pipal-region="transcript"]';
-const skip = '.speaker,.actions,.code-bar,.visually-hidden,[aria-hidden="true"],.delegate-transcript';
+const skip = '.speaker,.actions,.code-bar,.visually-hidden,[aria-hidden="true"],.delegate-transcript,.sent-files img,.sent-files small';
 const rows = 'article[data-message-id], details.tool-activity, details.tool-group';
 const mainFlow = transcript => transcript?.querySelector(':scope > .transcript-flow');
 
@@ -19,7 +19,7 @@ function speaker(row) {
 
 // Keep the original ancestors so a partial selection in a code block, table
 // or nested list retains its Markdown structure and fence language.
-export function captureSelection() {
+export function captureSelection(conversationId) {
   const selection = document.getSelection();
   if (!selection?.rangeCount || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
@@ -50,7 +50,9 @@ export function captureSelection() {
         if (selected.trim()) hasContent = true;
         return selected;
       },
-      url: href => {
+      url: (href, node) => {
+        // Internal upload links do not attach a file to a reply. Keep the filename.
+        if (node.closest('.sent-files')) return null;
         try {
           const url = new URL(href, location.href);
           return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
@@ -70,9 +72,11 @@ export function captureSelection() {
   const last = rects.at(-1);
   if (!last || last.bottom < 0 || last.top > innerHeight) return null;
   return {
+    conversationId,
     body: parts.map(p => parts.length > 1 && p.name ? '**' + p.name + ':**\n' + p.text : p.text).join('\n\n'),
+    quote() { return blockquote(this.body); },
     source: { url: source.href, title },
-    left: Math.max(8, Math.min(innerWidth - 110, last.right - 48)),
-    top: Math.max(8, Math.min(innerHeight - 46, last.top > 42 ? last.top - 38 : last.bottom + 4))
+    left: last.right,
+    top: Math.max(8, Math.min(innerHeight - 52, last.top > 56 ? last.top - 52 : last.bottom + 4))
   };
 }

@@ -92,3 +92,13 @@ test('captures a workspace switch and a routine in its original workspace', asyn
     source: { title: 'Fixture chat', url: chat + '#message-42.0' }
   });
 });
+
+test('captures attachment names without embedding private upload URLs or PDF controls', async ({ page }) => {
+  await fixture(page, `
+    <article data-message-id="7.0"><div class="plain" id="intro">Compare</div>
+      <ul class="sent-files"><li><a href="/api/v1/uploads/a"><img alt=""><span>map.png</span></a></li>
+        <li><a href="/api/v1/uploads/b"><span>report.pdf</span></a><small>text</small></li></ul>
+      <p id="end">Please</p>
+    </article>`, '');
+  expect((await clip(page, 'intro', 0, 'end', 6)).body).toBe('Compare\n\n- map.png\n- report.pdf\n\nPlease');
+});

@@ -320,13 +320,17 @@ export function renderMarkdown(src) {
 
 /* ---------------------------------------------------------- page to note */
 
+export function blockquote(text) {
+  return text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
+}
+
 // Part of a chat as Markdown, for a note made from a selection (capture.js):
 // paragraphs, headings, lists and tasks, quotes, code blocks with their
 // language, tables, links and emphasis. It runs on the page, or in tests on
 // plain objects that carry the same properties. Options:
 //   skip(el)     true leaves an element, and everything in it, out
 //   text(node, end?)   selected text up to an optional end offset
-//   url(value)   where a link or image points, or null to keep only its text
+//   url(value, el)   where a link or image points, or null to keep only its text
 //   inline       the root's text alone, without its own block's markers
 
 const DROP = new Set([
@@ -395,7 +399,7 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       case "A": {
         const label = inner();
         const href = attr(n, "href");
-        const to = href ? url(href) : null;
+        const to = href ? url(href, n) : null;
         if (!to || !label.trim()) return label;
         const [, lead, words, trail] = label.match(/^(\s*)([\s\S]*?)(\s*)$/);
         return `${lead}${words === to ? to : `[${words.replace(/\n/g, " ")}](${to})`}${trail}`;
@@ -403,7 +407,7 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       case "IMG": {
         const alt = oneLine((attr(n, "alt") ?? "").replace(/[[\]]/g, ""));
         const src = attr(n, "src");
-        const to = src ? url(src) : null;
+        const to = src ? url(src, n) : null;
         return to ? `![${alt}](${to})` : alt;
       }
       default: return inner();
@@ -447,7 +451,7 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
     }
     if (name === "BLOCKQUOTE") {
       const inner = blocks(n).join("\n\n");
-      return inner ? [inner.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")] : [];
+      return inner ? [blockquote(inner)] : [];
     }
     if (name === "HR") return ["---"];
     if (name === "TABLE") return table(n);
