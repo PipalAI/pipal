@@ -1,10 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { launchServer, serverAddress } from './server.ts';
 
 async function virtualAuthenticator(page: Page) {
   const cdp = await page.context().newCDPSession(page);
@@ -19,14 +17,8 @@ async function virtualAuthenticator(page: Page) {
 }
 
 test('sets up, signs in, manages keys and recovers with host-issued codes', async ({ page, browser, isMobile }) => {
-  const basePath = (await readFile('packages/web/build/pipal-base-path.txt', 'utf8')).trim().slice(0, -1);
+  const { port, origin, url } = await serverAddress('localhost');
   const dir = await mkdtemp(join(tmpdir(), 'pipal-passkey-browser-'));
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>(resolve => probe.close(() => resolve()));
-  const origin = 'http://localhost:' + port;
-  const url = origin + basePath;
   const api = url + '/api/v1';
   const config = join(dir, 'config.toml');
   const data = join(dir, 'data');
@@ -35,26 +27,9 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
   await writeFile(join(data, 'access-token'), token, { mode: 0o600 });
   await writeFile(config, '[server]\nauth = "passkey"\nport = ' + port + '\norigin = "' + origin
     + '"\n[agent]\ninstructions = ' + JSON.stringify(resolve('agents/chat.md')) + '\n[extensions]\nenabled = []');
-  let child: ChildProcess | undefined;
-  let closed: Promise<unknown[]> | undefined;
-  async function start(recovery = false) {
-    child = spawn(process.execPath, ['packages/server/dist/server.mjs'], {
-      env: { ...process.env, PIPAL_CONFIG: config, PIPAL_PASSKEY_RECOVERY: recovery ? '1' : '' },
-      stdio: ['ignore', 'ignore', 'pipe']
-    });
-    let diagnostics = '';
-    child.stderr!.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-4096); });
-    closed = once(child, 'exit');
-    await Promise.race([
-      expect.poll(async () => (await fetch(url + '/healthz').catch(() => undefined))?.status).toBe(200),
-      closed.then(([code, signal]) => { throw new Error(`Pipal exited during startup (${code ?? signal}). ${diagnostics}`); })
-    ]);
-  }
-  async function stop() {
-    child?.kill('SIGTERM');
-    await closed;
-    child = undefined;
-  }
+  const start = (recovery = false) => launchServer(url, {
+    PIPAL_CONFIG: config, PIPAL_PASSKEY_RECOVERY: recovery ? '1' : ''
+  });
   const code = async (kind: 'setup' | 'recovery') => (await readFile(join(data, 'passkeys', kind + '-code'), 'utf8')).trim();
   async function createPasskey(page: Page, codeLabel: string, secret: string, name: string) {
     await page.getByLabel(codeLabel, { exact: true }).fill(secret);
@@ -72,21 +47,23 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
     return page.getByRole('dialog', { name: 'Settings' });
   }
 
+  let server = start();
   try {
-    await start();
+    await server.ready;
     const original = await virtualAuthenticator(page);
     const setupCode = await code('setup');
     await page.goto(url);
     await expect(page.getByLabel('Access token')).toHaveCount(0);
     expect((await page.request.post(api + '/session', { headers: { Origin: origin }, data: { token } })).status()).toBe(401);
     await createPasskey(page, 'Setup code', setupCode, 'Original key');
-    await expect(readFile(join(data, 'passkeys/setup-code'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(join(data, 'passkeys/setup-code'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect((await settings()).getByRole('button', { name: 'Remove Original key' })).toBeDisabled();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await signIn();
 
-    await stop();
-    await start();
+    await server.stop();
+    server = start();
+    await server.ready;
     await page.goto(url);
     await signIn();
     const dialog = await settings();
@@ -102,8 +79,9 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
     expect((await page.request.get(api + '/models')).status()).toBe(401);
     await signIn();
 
-    await stop();
-    await start(true);
+    await server.stop();
+    server = start(true);
+    await server.ready;
     await page.goto(url);
     await signIn();
     const recoveryPage = await browser.newPage();
@@ -115,10 +93,10 @@ test('sets up, signs in, manages keys and recovers with host-issued codes', asyn
       expect((await page.request.get(api + '/models')).status()).toBe(401);
       const keys = await (await recoveryPage.request.get(api + '/passkeys')).json();
       expect(keys.map((key: { name: string }) => key.name)).toEqual(['Backup key', 'Recovery key']);
-      await expect(readFile(join(data, 'passkeys/recovery-code'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(data, 'passkeys/recovery-code'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await recoveryPage.close(); }
   } finally {
-    await stop();
+    await server.stop();
     await rm(dir, { recursive: true, force: true });
   }
 });
