@@ -2564,15 +2564,15 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   }
   await page.goto(harness.url + '/chats/new');
   // The chat opens from All routines, and View in chat waits for its first snapshot.
-  await page.route('**/conversations/' + chat.id + '/events?delta=1', async route => {
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    await route.fallback();
-  });
+  const opening = Promise.withResolvers<Route>();
+  await page.route('**/conversations/' + chat.id + '/events?delta=1', route => opening.resolve(route), { times: 1 });
   if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
   await page.getByRole('button', { name: 'All routines', exact: true }).click();
   await page.getByRole('dialog', { name: 'All routines' }).getByRole('button', { name: 'Manage routines in Routine test' }).click();
+  const stream = await opening.promise;
   await dialog.getByRole('button', { name: 'View in chat' }).click();
   await expect(dialog).toBeHidden();
+  await stream.fallback();
   const reply = page.locator('article').filter({ hasText: 'Local echo: Run while closed.' });
   await expect(reply).toBeInViewport();
   await expect(reply).toBeFocused();
