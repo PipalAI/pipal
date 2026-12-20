@@ -1,4 +1,4 @@
-import { openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
+import { captureClipboard, openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
 import { expect, type APIRequestContext, type Locator, type Page, type Route } from '@playwright/test';
 import { formatMessageText, messageLimit, type ConversationSnapshot } from '@pipal/core/contracts';
 import pipal from '../../package.json' with { type: 'json' };
@@ -32,15 +32,6 @@ async function seedChats(request: APIRequestContext, harness: Harness, titles: s
 async function openSnapshot(page: Page, harness: Harness, snapshot: ConversationSnapshot) {
   await streamSnapshot(page, snapshot);
   await page.goto(harness.url + '/chats/' + snapshot.id);
-}
-
-async function captureClipboard(page: Page) {
-  let copied: string | undefined;
-  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'writeText', { value: Reflect.get(window, 'captureCopy') });
-  });
-  return () => copied;
 }
 
 function conversationPosts(page: Page) {

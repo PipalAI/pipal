@@ -21,13 +21,14 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
 
-  let { text, timestamp, messageId, assistant = false }: {
+  let { text, timestamp, messageId, queuedId, assistant = false }: {
     text: string;
     timestamp?: number;
     messageId?: string;
+    queuedId?: string;
     assistant?: boolean;
   } = $props();
-  let copyLabel = $derived(assistant ? 'Copy Markdown' : 'Copy message');
+  let copyLabel = $derived(assistant ? 'Copy Markdown' : queuedId ? 'Copy queued message' : 'Copy message');
   const timeId = $props.id();
   let date = $derived(timestamp === undefined ? undefined : new Date(timestamp));
   let feedback = $state('');
@@ -70,7 +71,8 @@
 
 <div class={['actions', { assistant }]}>
   {#if !assistant}{@render timestampControl()}{/if}
-  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel} aria-label={copyLabel} class={{ copied: feedback === 'Copied' }}>
+  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel}
+    aria-label={copyLabel} aria-describedby={queuedId} class={{ copied: feedback === 'Copied' }}>
     <Icon name={feedback === 'Copied' ? 'check' : 'copy'} />
   </button>{/if}
   {#if assistant}

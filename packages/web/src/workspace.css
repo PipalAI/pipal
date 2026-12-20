@@ -250,8 +250,8 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .stop:hover:not(:disabled) { background:color-mix(in srgb,var(--danger) 18%,var(--pipal-background)); }
 .connection-status { margin:0 0 .5rem; color:var(--muted); font-size:.76rem; }
 .steering-queue { max-height:15dvh; overflow:auto; }
-.steering-queue p { display:flex; align-items:center; gap:.5rem; margin:0; }
-.steering-queue span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.steering-queue > div { display:flex; align-items:center; gap:.25rem; margin:0; }
+.steering-queue > div > span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .steering-queue button { display:grid; place-items:center; width:var(--composer-control); height:var(--composer-control); padding:0; border:0; background:transparent; outline-offset:-2px; }
 .resume-status { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem 1rem; margin-bottom:.5rem; }
 .resume-status p { margin:0; }

@@ -22,3 +22,12 @@ export function streamSnapshot(page: Page, snapshot: ConversationSnapshot) {
     body: 'retry: 100\nevent: snapshot\ndata: ' + JSON.stringify({ version: 1, snapshot }) + '\n\n'
   }));
 }
+
+export async function captureClipboard(page: Page) {
+  let copied: string | undefined;
+  await page.exposeFunction('captureCopy', (value: string) => { copied = value; });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: Reflect.get(window, 'captureCopy') });
+  });
+  return () => copied;
+}

@@ -1,4 +1,4 @@
-import { openWorkspace, send } from './actions.ts';
+import { captureClipboard, openWorkspace, send } from './actions.ts';
 import { expect, test } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -56,6 +56,13 @@ test('keeps steers across reload and removes one without interrupting the respon
       await page.reload();
       await expect(extra).toBeVisible();
       await message.fill('Next draft');
+      const copied = await captureClipboard(page);
+      const copy = page.getByRole('button', { name: 'Copy queued message' }).last();
+      await expect(copy).toHaveAccessibleDescription('Queued · Use bullets.');
+      await copy.click();
+      await expect.poll(copied).toBe('Use bullets.');
+      await expect(message).toHaveValue('Next draft');
+      await expect(page.getByRole('button', { name: 'Stop response' })).toHaveAccessibleDescription('Stopping discards queued messages.');
       await page.getByRole('button', { name: 'Remove queued message' }).last().click();
       await expect(extra).toHaveCount(0);
       await expect(message).toHaveValue('Next draft');

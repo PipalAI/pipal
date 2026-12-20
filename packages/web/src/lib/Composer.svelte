@@ -11,6 +11,7 @@
   import ComposerInput from './ComposerInput.svelte';
   import ContextMeter from './ContextMeter.svelte';
   import Icon from './Icon.svelte';
+  import MessageActions from './MessageActions.svelte';
   import RuntimePicker from './RuntimePicker.svelte';
 
   let { workspace, actions, scrollToLatest, openPanel, openProvider, workspacePicker, children }: {
@@ -169,13 +170,16 @@
   {#if steering?.queued.length}
     <div class="steering-queue" role="status">
       {#each steering.queued as { id, text } (id)}
-        <p class="connection-status">
-          <span id={'queued-' + id} title={text}>Queued · {text}</span>
-          <button type="button" aria-label="Remove queued message" title="Remove queued message" aria-describedby={'queued-' + id}
+        {const queuedId = $derived('queued-' + id)}
+        <div class="connection-status">
+          <span id={queuedId} title={text}>Queued · {text}</span>
+          <MessageActions {text} {queuedId}/>
+          <button type="button" aria-label="Remove queued message" title="Remove queued message" aria-describedby={queuedId}
             disabled={removingSteers.has(id)} onclick={() => removeSteer(id)}><Icon name="close" /></button>
-        </p>
+        </div>
       {/each}
     </div>
+    <p class="connection-status" id="stop-queue">Stopping discards queued messages.</p>
   {/if}
   {#if steering && attachments.length}<p role="status" class="connection-status">Files can be sent once this response finishes.</p>{/if}
   <form data-pipal-region="composer" class="composer" onsubmit={send}
@@ -197,7 +201,9 @@
       <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
         {#if running}
           {#key current?.runId}
-            <button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
+            <button class="send stop" type="button" aria-describedby={steering?.queued.length ? 'stop-queue' : undefined} onclick={stop}>
+              <Icon name="stop" /> Stop response
+            </button>
           {/key}
         {/if}
         {#if current?.contextWindow}
