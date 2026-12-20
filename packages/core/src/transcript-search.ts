@@ -8,8 +8,10 @@ import { Chat } from './chat.ts';
 import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, readPages, topLevelPages } from './view.ts';
 
 const resultLimit = 50;
+const rankBatch = 1024;
 const hitMarker = '\u0001';
 type Titles = Map<ConversationId, string>;
+type Generation = { chats?: Titles; detach(): void };
 
 function excerpt(fragment: string) {
   const text = fragment.replaceAll(hitMarker, '');
@@ -27,33 +29,52 @@ function hit(row: Record<string, unknown>) {
 // This derived index is rebuilt on the first search after a restart. Keeping it
 // in memory avoids a second on-disk transcript and dependencies on Pi's SQL schema.
 export function createTranscriptIndex(harness: Harness) {
+  // FTS5 derives BM25 statistics from the entire table, even for filtered queries.
+  const scopes = new Map<boolean, ReturnType<typeof createScope>>();
+  return {
+    search(query: string, archived = false, signal?: AbortSignal) {
+      let scope = scopes.get(archived);
+      if (!scope) {
+        scope = createScope(harness, archived);
+        scopes.set(archived, scope);
+      }
+      return scope.search(query, signal);
+    },
+    close() { for (const scope of scopes.values()) scope.close(); }
+  };
+}
+
+function createScope(harness: Harness, archived: boolean) {
   const db = new DatabaseSync(':memory:');
-  db.exec("CREATE VIRTUAL TABLE transcript USING fts5(chat UNINDEXED, body, message UNINDEXED, tokenize='porter unicode61')");
-  const insert = db.prepare('INSERT INTO transcript (chat, body, message) VALUES (?, ?, ?)');
-  const matches = `
-    SELECT chat, rowid
-    FROM transcript
-    WHERE transcript MATCH ? AND chat IN (SELECT value FROM json_each(?))
-  `;
-  const rank = 'rank, chat DESC, rowid DESC';
-  const byRank = db.prepare(`${matches} ORDER BY ${rank}`);
-  const titlesFirst = db.prepare(`${matches} ORDER BY chat IN (SELECT value FROM json_each(?)) DESC, ${rank}`);
-  // node:sqlite binds JS numbers as REAL. FTS5 needs an integer rowid alongside MATCH.
-  const singleSnippet = db.prepare(`
-    SELECT message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
-    FROM transcript WHERE rowid = CAST(? AS INTEGER) AND transcript MATCH ?
-  `);
-  // Ranking may sort thousands of matching messages. Format just the excerpt that wins for each chat.
-  // Keep the rowid filter out of FTS5's constraints so it scans MATCH once for all winners.
+  const schema = "CREATE VIRTUAL TABLE transcript USING fts5(body, message UNINDEXED, tokenize='porter unicode61')";
+  db.exec(schema);
+  const insert = db.prepare('INSERT INTO transcript (body, message) VALUES (?, ?)');
+  const remove = db.prepare('DELETE FROM transcript WHERE rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?))');
+
+  // Mapping rowid to chat in memory lets FTS rank without loading each matching message.
+  const owners = new Map<number, ConversationId>();
+  const best = new Map<ConversationId, { chat: ConversationId; rowid: number; rank: number }>();
+  let count = 0;
+  // Searches are serialized. Pass only a checkpoint per batch through node:sqlite's iterator.
+  db.function('collect', (key, score) => {
+    const rowid = Number(key);
+    const chat = owners.get(rowid)!;
+    const rank = Number(score);
+    const prior = best.get(chat);
+    if (!prior || rank < prior.rank || (rank === prior.rank && rowid > prior.rowid)) best.set(chat, { chat, rowid, rank });
+    return ++count % rankBatch;
+  });
+  const matches = db.prepare('SELECT 1 FROM transcript WHERE transcript MATCH ? AND collect(rowid, rank) = 0');
+  // Keep the rowid filter out of FTS5's constraints so it scans MATCH just once for all winners.
   const snippets = db.prepare(`
-    SELECT chat, message, snippet(transcript, 1, char(1), '', ' … ', 16) AS body
-    FROM transcript WHERE transcript MATCH ?1
-      AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?2)) THEN 1 ELSE 0 END
+    SELECT rowid, message, snippet(transcript, 0, char(1), '', ' … ', 16) AS body
+    FROM transcript WHERE transcript MATCH ?
+      AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) THEN 1 ELSE 0 END
   `);
   const coverage = new Map<ConversationId, EntryId>();
   const indexedThrough = (chat: ConversationId) => coverage.get(chat) ?? 0;
 
-  function indexEntry(chat: ConversationId, entry: EntryRecord) {
+  function indexEntry(rows: number[], entry: EntryRecord) {
     if (!entry.model || CompactionEntry.is(entry) || ResetEntry.is(entry)) return;
     // Attachments and resumes expose one user message. Never index extracted PDFs or the resume prompt.
     const userText = AttachmentMessage.is(entry) ? formatMessageText(entry.data.text, entry.data.textFiles)
@@ -62,7 +83,7 @@ export function createTranscriptIndex(harness: Harness) {
       const message = entry.model[index];
       if (message.role !== 'user' && (message.role !== 'assistant' || userText !== undefined)) continue;
       const body = userText ?? contentText(message.content);
-      if (body.trim()) insert.run(chat, body.replaceAll(hitMarker, ' '), messageId(entry, index));
+      if (body.trim()) rows.push(Number(insert.run(body.replaceAll(hitMarker, ' '), messageId(entry, index)).lastInsertRowid));
       if (userText !== undefined) break;
     }
   }
@@ -88,12 +109,13 @@ export function createTranscriptIndex(harness: Harness) {
     const minEntryId = (indexedThrough(chat) + 1) as EntryId;
     // A page can contain full attachments. Let serialized searches build one FTS segment per batch.
     const pages = readPages(cursor => conversation.entries({ order: 'ascending', minEntryId }, 4, cursor, context), signal);
+    const rows: number[] = [];
     let last: EntryId | undefined;
     db.exec('BEGIN');
     try {
       for await (const entries of pages) {
         for (const entry of entries) {
-          indexEntry(chat, entry);
+          indexEntry(rows, entry);
           last = entry.id;
         }
       }
@@ -102,13 +124,15 @@ export function createTranscriptIndex(harness: Harness) {
       db.exec('ROLLBACK');
       throw error;
     }
+    // Publish the row mapping only after the whole chat commits.
+    for (const rowid of rows) owners.set(rowid, chat);
     if (last !== undefined) coverage.set(chat, last);
   }
 
   // A write during a scan invalidates its destination too. Watch only while a
   // scan can be reused, and never retain whole chat documents in the index.
-  let current: Map<boolean, Titles> | undefined;
-  function generation() {
+  let current: Generation | undefined;
+  function generation(): Generation {
     if (current) return current;
     const observation = harness.observeCommits({
       advance({ changes }) {
@@ -120,15 +144,15 @@ export function createTranscriptIndex(harness: Harness) {
       },
       end() { current = undefined; }
     });
-    return current = new Map<boolean, Titles>();
+    return current = { detach: () => observation.detach() };
   }
 
-  async function search(query: string, archived = false, signal?: AbortSignal) {
+  async function search(query: string, signal?: AbortSignal) {
     // Cold scans already yield between pages. Give queued cancellations a turn on warm searches too.
-    if (current?.has(archived)) await setImmediate();
+    if (current?.chats) await setImmediate();
     signal?.throwIfAborted();
     const cache = generation();
-    let chats = cache.get(archived);
+    let chats = cache.chats;
     if (!chats) {
       chats = new Map();
       for await (const page of topLevelPages(harness, signal)) {
@@ -142,7 +166,22 @@ export function createTranscriptIndex(harness: Harness) {
         if (ids.length) await update(ids, signal);
       }
       signal?.throwIfAborted();
-      cache.set(archived, chats);
+      // A chat that left this scope must also leave its BM25 corpus.
+      const moved = new Set<ConversationId>();
+      for (const id of coverage.keys()) if (!chats.has(id)) moved.add(id);
+      if (moved.size && moved.size === coverage.size) {
+        // Reset a fully vacated index without retokenizing every deleted message or retaining its pages.
+        db.exec('DROP TABLE transcript; VACUUM; ' + schema);
+        owners.clear();
+        coverage.clear();
+      } else if (moved.size) {
+        const rows: number[] = [];
+        for (const [rowid, id] of owners) if (moved.has(id)) rows.push(rowid);
+        remove.run(JSON.stringify(rows));
+        for (const rowid of rows) owners.delete(rowid);
+        for (const id of moved) coverage.delete(id);
+      }
+      cache.chats = chats;
     }
     const needle = query.toLowerCase();
     const results = new Map<ConversationId, ReturnType<typeof hit> | null>();
@@ -155,32 +194,44 @@ export function createTranscriptIndex(harness: Harness) {
       // Untrusted query text becomes literal prefixes. FTS operators and punctuation
       // never reach the parser. Rank partial matches to handle remembered questions.
       const expression = words.map(word => `"${word}"*`).join(' OR ');
-      // Visit title hits before the body cutoff. If titles fill the page, only look for their snippets.
-      const titlesFillPage = results.size === resultLimit;
-      const scope = JSON.stringify([...(titlesFillPage ? results : chats).keys()]);
-      const rows = results.size && !titlesFillPage
-        ? titlesFirst.iterate(expression, scope, JSON.stringify([...results.keys()]))
-        : byRank.iterate(expression, scope);
-      const winners = new Map<ConversationId, number>();
-      for (const match of rows) {
-        const id = Number(match.chat) as ConversationId;
-        if (winners.has(id)) continue;
-        results.set(id, null);
-        winners.set(id, Number(match.rowid));
-        if ((titlesFillPage ? winners : results).size === resultLimit) break;
-      }
-      if (winners.size === 1) {
-        const [id, rowid] = winners.entries().next().value!;
-        const row = singleSnippet.get(rowid, expression);
-        if (row) results.set(id, hit(row));
-      } else if (winners.size > 1) {
-        for (const row of snippets.iterate({ 1: expression, 2: JSON.stringify([...winners.values()]) })) {
-          results.set(Number(row.chat) as ConversationId, hit(row));
+      count = 0;
+      try {
+        for (const _row of matches.iterate(expression)) {
+          await setImmediate();
+          signal?.throwIfAborted();
         }
+        if (results.size < resultLimit) {
+          for (const { chat } of [...best.values()].sort((a, b) => a.rank - b.rank || b.chat - a.chat)) {
+            results.set(chat, null);
+            if (results.size === resultLimit) break;
+          }
+        }
+        const winners: number[] = [];
+        for (const id of results.keys()) {
+          const match = best.get(id);
+          if (match) winners.push(match.rowid);
+        }
+        if (winners.length) {
+          if (count >= rankBatch) {
+            await setImmediate();
+            signal?.throwIfAborted();
+          }
+          let yieldAt = performance.now() + 5;
+          for (const row of snippets.iterate(expression, JSON.stringify(winners))) {
+            results.set(owners.get(Number(row.rowid))!, hit(row));
+            if (performance.now() >= yieldAt) {
+              await setImmediate();
+              signal?.throwIfAborted();
+              yieldAt = performance.now() + 5;
+            }
+          }
+        }
+      } finally {
+        best.clear();
       }
     }
     return results;
   }
 
-  return { search, close: () => db.close() };
+  return { search, close() { current?.detach(); db.close(); } };
 }

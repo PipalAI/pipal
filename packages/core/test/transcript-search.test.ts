@@ -48,3 +48,62 @@ it.each([3, 50])('links low-ranked messages when %i results match by title', asy
     await harness.close(context);
   }
 });
+
+it('keeps BM25 independent of searches in the other tab and removes chats that move', async () => {
+  const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
+  const index = createTranscriptIndex(harness);
+  try {
+    const ids: ConversationId[] = [];
+    await harness.commit(async tx => {
+      for (const content of ['beta beta', 'alpha alpha', ...Array<string>(9).fill('alpha filler')]) {
+        const { id } = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+        (await tx.doc(Chat, id)).archived = ids.length >= 2;
+        ids.push(id);
+        await tx.appendEntry(id, { kind: 'test.note', model: [{ role: 'user', content, timestamp: 1 }] });
+      }
+    }, context);
+    const recent = async () => [...await index.search('alpha beta')];
+    const before = await recent();
+    expect(before.map(([id]) => id)).toEqual([ids[1], ids[0]]);
+    expect((await index.search('alpha beta', true)).size).toBe(9);
+    expect(await recent()).toEqual(before);
+
+    const move = (archived: boolean) => harness.commit(async tx => {
+      for (const id of ids.slice(2)) (await tx.doc(Chat, id)).archived = archived;
+    }, context);
+    await move(false);
+    expect((await recent())[0][0]).toBe(ids[0]);
+    expect((await index.search('alpha beta', true)).size).toBe(0);
+    await move(true);
+    expect(await recent()).toEqual(before);
+    expect((await index.search('alpha beta', true)).size).toBe(9);
+  } finally {
+    index.close();
+    await harness.close(context);
+  }
+});
+
+it('cancels a warm ranking pass without leaking its partial matches into the next query', async () => {
+  const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
+  const index = createTranscriptIndex(harness);
+  try {
+    const id = await harness.commit(async tx => {
+      const { id } = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+      await tx.doc(Chat, id);
+      const model = Array.from({ length: 2048 }, () => ({ role: 'user' as const, content: 'reconnect', timestamp: 1 }));
+      await tx.appendEntry(id, { kind: 'test.group', model });
+      return id;
+    }, context);
+    const expected = await index.search('reconnect');
+    expect(expected.has(id)).toBe(true);
+    const cancel = new AbortController();
+    const ranking = index.search('reconnect', false, cancel.signal);
+    setImmediate(() => cancel.abort());
+    await expect(ranking).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await index.search('unrelated')).size).toBe(0);
+    expect(await index.search('reconnect')).toEqual(expected);
+  } finally {
+    index.close();
+    await harness.close(context);
+  }
+});
