@@ -1,3 +1,4 @@
+/// <reference lib="es2025.iterator" />
 /// <reference lib="esnext.temporal" />
 import { isIP } from 'node:net';
 import { text } from 'node:stream/consumers';
@@ -138,7 +139,8 @@ function exaSearchResults(reply: ReturnType<typeof parseExaReply>) {
   const output = content.map(part => part.text).join('\n').replace(/\r\n/g, '\n')
     .replace(/^(?:Note: [^\n]*\n)+\n/, '').trim();
   if (output === 'No search results found. Please try a different query.') return [];
-  const hits = [...output.matchAll(exaHitHeader)];
+  // One extra header marks the end of the last excerpt.
+  const hits = output.matchAll(exaHitHeader).take(maxResults + 1).toArray();
   if (!hits.length) throw new Error('Exa returned an invalid search result.');
   return hits.slice(0, maxResults).flatMap((header, index) => {
     const [prefix, title, source, published = ''] = header;

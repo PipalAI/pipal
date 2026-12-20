@@ -47,7 +47,8 @@ it('makes one keyless Exa call and bounds results, URLs, titles and excerpts', a
   const title = 'Guide'.repeat(80);
   const item = exaHit(title, url + '#examples', 'Highlights:\n' + 'a'.repeat(10_000));
   request.mockResolvedValue(Response.json(exaReply([
-    exaHit('Internal', 'https://db.internal', 'Text: ignored'), ...Array(6).fill(item)
+    exaHit('Internal', 'https://db.internal', 'Text: ignored'), ...Array(3).fill(item),
+    exaHit('Fifth', url, 'Text: Last excerpt.'), item, item
   ].join('\n\n---\n\n'))));
 
   const { results } = await invoke('search_public_web', { query: ' API docs ' });
@@ -61,7 +62,10 @@ it('makes one keyless Exa call and bounds results, URLs, titles and excerpts', a
     jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'web_search_exa', arguments: { query: 'API docs', numResults: 5 } }
   });
-  expect(results).toEqual(Array(4).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500), truncated: true }));
+  expect(results).toEqual([
+    ...Array(3).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500), truncated: true }),
+    { title: 'Fifth', url, excerpt: 'Last excerpt.' }
+  ]);
 });
 
 it('keeps Exa hits separate when publication and author lines are missing', async () => {
