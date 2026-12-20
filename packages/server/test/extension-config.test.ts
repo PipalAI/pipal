@@ -116,7 +116,7 @@ it.each([
   { enabled: ['pipal.system-diagnostics'], hostedSearchEnabled: false },
   { enabled: ['pipal.public-web'], hostedSearchEnabled: false },
   { enabled: ['pipal.web-search'], hostedSearchEnabled: true }
-])('preserves the exact legacy allowlist $enabled and explains migration', async ({ enabled, hostedSearchEnabled }) => {
+])('preserves the strict allowlist $enabled and warns that it replaces defaults', async ({ enabled, hostedSearchEnabled }) => {
   const config = await load('[extensions]\nenabled=' + JSON.stringify(enabled));
   expect(config).toMatchObject({
     enabledExtensions: enabled, extensionModules: [], hostedSearchEnabled, delegationEnabled: false, routinesEnabled: false
@@ -136,26 +136,21 @@ it.each([
   'add=["codemode"," codemode "]',
   'disabled=["pipal.clock"," pipal.clock "]',
   'add=["pipal.clock"]\ndisabled=["pipal.clock"]',
-  'add=["pipal.project-shell"]\ndisabled=["pipal.bash"]',
-  'add=["pipal.bash"]\ndisabled=["pipal.project-shell"]',
   'add=["unknown"]',
   'disabled=["pipal.web-seach"]'
 ])('rejects ambiguous or invalid extension selection: %s', async selection => {
   await expect(load('[extensions]\n' + selection)).rejects.toThrow();
 });
 
-it('requires a root for host reads and ignores the obsolete PowerShell tool', async () => {
+it('requires a root for host reads', async () => {
   await expect(load('[extensions]\nenabled=["pipal.project-read"]')).rejects.toThrow('extensions.coding_root');
-  const config = await load('[extensions]\ncoding_root="./project"\nenabled=["pipal.coding","pipal.bash","pipal.powershell","pipal.project-read"]');
-  expect(config.enabledExtensions).toEqual(['pipal.coding', 'pipal.bash', 'pipal.project-read']);
-  expect(console.warn).toHaveBeenCalledWith('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
 });
 
-it('canonicalizes the old shell alias in allowlists and exclusions', async () => {
-  expect((await load('[extensions]\nenabled=["pipal.project-shell"]')).enabledExtensions).toEqual(['pipal.bash']);
-  const config = await load('[extensions]\ndisabled=["pipal.project-shell"]');
-  expect(config.enabledExtensions).not.toContain('pipal.bash');
-  expect(config.enabledExtensions).toContain('pipal.coding');
+it.each(['pipal.project-shell', 'pipal.powershell'])('rejects the retired extension %s', async name => {
+  for (const key of ['enabled', 'add', 'disabled']) {
+    await expect(load(`[extensions]\n${key}=[" ${name} "]`)).rejects.toThrow(name);
+  }
+  await expect(load(`[extensions.modules]\n"${name}"="./module.mjs"`)).rejects.toThrow(name);
 });
 
 it('configures Docker with defaults or an explicit project tool allowlist', async () => {

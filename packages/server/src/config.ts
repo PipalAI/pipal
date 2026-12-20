@@ -21,10 +21,7 @@ const defaultExtensions = [
 const defaultModules = new Map([
   ['shade', resolve(import.meta.dirname, 'extensions/shade/notes.mjs')]
 ]);
-const builtins = new Set([
-  ...defaultExtensions, 'pipal.workspace', codemodeExtensionName, projectReadExtensionName, 'pipal.powershell', 'pipal.project-shell'
-]);
-const extensionName = (name: string) => name === 'pipal.project-shell' ? projectShellName : name;
+const builtins = new Set([...defaultExtensions, 'pipal.workspace', codemodeExtensionName, projectReadExtensionName]);
 const settings = compile(obj({
   server: opt(obj({
     host: opt(oneOf(['127.0.0.1', '::1'])),
@@ -121,21 +118,26 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
   if (selection?.enabled !== undefined && (selection.add !== undefined || selection.disabled !== undefined)) {
     throw invalid('Use extensions.add and extensions.disabled to customize defaults, or extensions.enabled as a strict allowlist; do not combine them.');
   }
+  function extensionName(value: string) {
+    const name = value.trim();
+    if (name === 'pipal.powershell' || name === 'pipal.project-shell') throw invalid(`Retired extension ${name}.`);
+    return name;
+  }
   function names(key: 'enabled' | 'add' | 'disabled') {
-    const list = selection?.[key]?.map(name => name.trim());
-    if (list && new Set(list.map(name => key === 'enabled' ? name : extensionName(name))).size !== list.length) {
-      throw invalid(`extensions.${key} Duplicate extension name`);
-    }
-    return list;
+    const list = selection?.[key];
+    if (!list) return;
+    const unique = new Set(list.map(extensionName));
+    if (unique.size !== list.length) throw invalid(`extensions.${key} Duplicate extension name`);
+    return unique;
   }
   const allowlist = names('enabled');
   const additions = names('add') ?? [];
-  const disabled = new Set((names('disabled') ?? []).map(extensionName));
+  const disabled = names('disabled') ?? new Set<string>();
   for (const name of additions) {
-    if (disabled.has(extensionName(name))) throw invalid(`Extension ${name} appears in both extensions.add and extensions.disabled.`);
+    if (disabled.has(name)) throw invalid(`Extension ${name} appears in both extensions.add and extensions.disabled.`);
   }
   const entries = Object.entries(selection?.modules ?? {});
-  const modules = new Map(entries.map(([name, file]) => [name.trim(), file.trim()]));
+  const modules = new Map(entries.map(([name, file]) => [extensionName(name), file.trim()]));
   if (modules.size !== entries.length) throw invalid('extensions.modules Duplicate extension name');
   // Configured modules keep their pinned paths and still require explicit enablement.
   const defaults = [...defaultExtensions];
@@ -144,7 +146,7 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     modules.set(name, file);
     defaults.push(name);
   }
-  const enabled = new Set((allowlist ?? [...defaults, ...additions]).map(extensionName));
+  const enabled = allowlist ?? new Set([...defaults, ...additions]);
   for (const name of disabled) {
     if (!builtins.has(name) && !modules.has(name) && !(parsed.mcp && /^mcp\.[A-Za-z0-9_-]+$/.test(name))) {
       throw invalid(`Unknown extension ${name} in extensions.disabled.`);
@@ -164,9 +166,6 @@ export async function loadConfig(filename = process.env.PIPAL_CONFIG) {
     : [];
   const enabledMcp = new Set(mcpServers.map(server => mcpExtensionPrefix + server.name));
   for (const name of mcpNames) if (!enabledMcp.has(name)) enabled.delete(name);
-  if (enabled.delete('pipal.powershell')) {
-    console.warn('Ignored pipal.powershell: use pipal.coding and pipal.bash with a location enabled in Project workspace settings.');
-  }
   const projectToolsEnabled = workspaceExtensions.some(name => enabled.has(name));
   // The configured backend is available to Settings; opening a location still requires an explicit save.
   if (projectShell && !projectToolsEnabled) {
