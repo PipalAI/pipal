@@ -6,6 +6,7 @@
   import { createScrollFollower } from './scroll-follow';
   import type { ChatWorkspace, MessageJump } from './chat-workspace.svelte';
   import DelegateTranscript from './DelegateTranscript.svelte';
+  import { loadMarkdown, markdownReady } from './MessageText.svelte';
   import Icon from './Icon.svelte';
   import SentMessage from './SentMessage.svelte';
   import TranscriptView from './TranscriptView.svelte';
@@ -23,9 +24,17 @@
   let transcript: HTMLDivElement;
   let ready = $derived(!!chat.snapshot);
 
+  $effect(() => {
+    if (markdownReady()) return;
+    // Preload the formatter on the first draft or alongside an existing chat's snapshot.
+    const { text, attachments } = workspace.runtime.draft;
+    if (selected || preview || attachments.length || (text && !text.startsWith('/'))) void loadMarkdown();
+  });
+
   // Follow new snapshots after message rendering. Scrolling near the end alone should not move the reader.
   $effect(() => {
     if (!chat.snapshot || !untrack(() => owner.follow)) return;
+    markdownReady(); // Formatting the same snapshot may change its height.
     void tick().then(() => {
       if (!lifetime.signal.aborted && owner.follow) scrollToLatest();
     });
@@ -92,6 +101,11 @@
       if (!before || entry > before || performance.now() >= deadline) break;
       await loadOlder();
       if (chat.before && chat.before >= before) break;
+    }
+    // Page while the formatter loads. Position the link once the layout settles.
+    if (!signal.aborted && !markdownReady()) {
+      await loadMarkdown();
+      await tick();
     }
     if (signal.aborted) return;
     owner.messageJump = undefined;

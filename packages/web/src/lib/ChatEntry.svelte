@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ChatMessage } from '@pipal/core/contracts';
   import ToolActivity from './ToolActivity.svelte';
-  import Markdown from './Markdown.svelte';
+  import MessageText from './MessageText.svelte';
   import Mark from './Mark.svelte';
   import MessageActions from './MessageActions.svelte';
   import SearchActivity from './SearchActivity.svelte';
@@ -31,7 +31,7 @@
     {:else}
       <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
-      {#if msg.text}<Markdown text={msg.text} />{/if}
+      {#if msg.text}<MessageText text={msg.text} />{/if}
       {const sources = $derived(msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url)))}
       {#if sources?.length}
         <div class="sources">

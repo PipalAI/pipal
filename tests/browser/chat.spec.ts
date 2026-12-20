@@ -357,6 +357,37 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   expect(errors).toEqual([]);
 });
 
+test('keeps the first turn visible while Markdown loads', async ({page,harness,message}) => {
+  const release = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route(/\/assets\/Markdown-[\w-]+\.js$/, async route => {
+    requests++;
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(harness.url);
+    await expect(page.getByLabel('Access token')).toBeVisible();
+    expect(requests).toBe(0);
+    await signIn(page, harness.token);
+    await expect(message).toBeEditable();
+    await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+    expect(requests).toBe(0);
+
+    await message.fill('First **question**');
+    // A stale build or a renamed chunk must fail this test, even if the final markup looks right.
+    await expect.poll(() => requests).toBe(1);
+    await page.getByRole('button', {name:'Send', exact:true}).click();
+    await expect(page.locator('article:not(.user) .plain')).toHaveText('Local echo: First **question**');
+    await expect(page.locator('article.user[data-message-id]')).toContainText('First **question**');
+    await expect(message).toBeFocused();
+  } finally { release.resolve(); }
+  await expect(page.locator('.markdown strong')).toHaveText('question');
+  await expect(page.locator('article.user')).toHaveCount(1);
+  await expect(message).toBeFocused();
+  expect(requests).toBe(1);
+});
+
 test('shows a pending first send immediately and restores the draft on rejection', async ({page,harness,message}) => {
   await openWorkspace(page, harness);
   const create = Promise.withResolvers<void>();
@@ -1421,7 +1452,16 @@ test('opens message links across history pages and follows same-chat navigation'
     if (before === 10) await release.promise;
     return route.fulfill({json:{messages:[message(before)], before:before - 1}});
   });
-  await page.goto(url + '?view=recent#message-11.0');
+  // Earlier pages can load while the Markdown chunk is still in flight.
+  const formatting = Promise.withResolvers<void>();
+  await page.route(/\/assets\/Markdown-[\w-]+\.js$/, async route => {
+    await formatting.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(url + '?view=recent#message-11.0');
+    await expect.poll(() => requests).toEqual([12, 11]);
+  } finally { formatting.resolve(); }
   const earlier = page.locator('article[data-message-id="11.0"]');
   const latest = page.locator('article[data-message-id="32.0"]');
   await expect(earlier).toBeFocused();

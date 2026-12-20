@@ -4,7 +4,7 @@
   import type { Transcript } from './transcript.svelte';
   import { describeCompaction, describeRetry } from './status-text';
   import ChatEntry from './ChatEntry.svelte';
-  import Markdown from './Markdown.svelte';
+  import MessageText from './MessageText.svelte';
   import Mark from './Mark.svelte';
   import SearchActivity from './SearchActivity.svelte';
   import ToolActivity from './ToolActivity.svelte';
@@ -53,7 +53,7 @@
   {/if}
   {#if snapshot.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
   {#if snapshot.partial}
-    <article><div class="speaker"><Mark size={20} />{assistantName} · generating</div><Markdown text={snapshot.partial}/></article>
+    <article><div class="speaker"><Mark size={20} />{assistantName} · generating</div><MessageText text={snapshot.partial}/></article>
   {:else if waitingFor && snapshot.status === 'running' && !snapshot.retry && !waitingOnCompaction && !snapshot.liveTools.length && !snapshot.liveSearches?.length}
     <div class="waiting-response" role="status"><Mark size={20} /> Waiting for {waitingFor}…</div>
   {/if}
