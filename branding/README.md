@@ -26,7 +26,7 @@ Keep the artwork's proportions and use a quiet, contrasting background. The favi
 | Trunk and center leaf | `#5F7F64` | `#A6C5A5` |
 | Side leaves | `#87A989` | `#789B7D` |
 
-These are artwork colors. Shade supplies the default [Catppuccin Latte](../packages/web/src/extensions/shade/themes/light/shade-catppuccin-latte.css) and [Everforest](../packages/web/src/extensions/shade/themes/dark/shade-everforest.css) palettes. The [web manifest](../packages/web/public/manifest.webmanifest) uses the Everforest background for the installed app’s launch screen. Once the workspace opens, Shade matches the browser toolbar to the selected background or accent.
+These are artwork colors. Shade supplies the default [Catppuccin Latte](../packages/web/src/extensions/shade/themes/light/shade-catppuccin-latte.css) and [Starship Dawn](https://www.arpitjalan.com/posts/starship-dawn-a-dark-theme-for-omarchy/) ([palette CSS](../packages/web/src/extensions/shade/themes/dark/shade-starship-dawn.css)) palettes. The [web manifest](../packages/web/public/manifest.webmanifest) uses the dark palette’s background for the installed app’s launch screen. Once the workspace opens, Shade matches the browser toolbar to the selected background or accent.
 
 The [appearance defaults](../packages/web/src/lib/appearance.css) use [Instrument Sans](../packages/web/src/lib/fonts/instrument-sans/LICENSE) for interface and chat text and [JetBrains Mono](../packages/web/src/lib/fonts/jetbrains/LICENSE) for code. They also select the logo for each color scheme. The Pipal name beside the tree is live text and follows [Shade’s UI font setting](../packages/web/src/extensions/shade/README.md#personalize-the-workspace).
 

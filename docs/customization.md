@@ -163,7 +163,7 @@ For compile errors, check the build output. For import or registration failures,
 
 ## Add a theme
 
-An enabled UI extension can supply `themes/light/*.css` and `themes/dark/*.css` in its repository. Give each palette a unique ID within its scheme. A separate `/* Preferred theme */` comment selects the initial palette for that scheme in browsers without a saved choice. Pipal checks installed Git extensions before bundled ones. Shade supplies Everforest for dark mode and Catppuccin Latte for light mode. When no enabled extension supplies a preferred palette, the workspace uses its base colors.
+An enabled UI extension can supply `themes/light/*.css` and `themes/dark/*.css` in its repository. Give each palette a unique ID within its scheme. A separate `/* Preferred theme */` comment selects the initial palette for that scheme in browsers without a saved choice. Pipal checks installed Git extensions before bundled ones. Shade supplies [Starship Dawn](https://www.arpitjalan.com/posts/starship-dawn-a-dark-theme-for-omarchy/) for dark mode and Catppuccin Latte for light mode. When no enabled extension supplies a preferred palette, the workspace uses its base colors.
 
 For a theme-only extension, create a Git repository with a root `index.js` containing `export default { id: "ocean" };`. Add `themes/light/ocean.css` with the following contents, commit both files, and enable that revision with `pnpm ui-extension enable ocean ../ocean <full-commit>`. After rebuilding and reloading, select **Ocean** under **Appearance → Light theme**.
 

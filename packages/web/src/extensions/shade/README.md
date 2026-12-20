@@ -2,11 +2,11 @@
 
 Shade is Pipal’s bundled example of an extension with a browser interface and a server module. New chats show a terminal-style summary of the model, appearance and enabled features. Open **Enabled features** to refresh the list of server extensions.
 
-![Shade’s welcome screen with the Everforest dark palette, a peepal tree and the Local echo model.](screenshots/welcome.png)
+![Shade’s welcome screen with the Starship Dawn dark palette, a peepal tree and the Local echo model.](screenshots/welcome.png)
 
 ## Personalize the workspace
 
-Shade follows your device by default, using Everforest in dark mode and Catppuccin Latte in light mode. Open **Appearance** to choose a palette for each mode. Expand **Shade preferences** to change fonts, text size or browser toolbar color, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
+Shade follows your device by default, using [Starship Dawn](https://www.arpitjalan.com/posts/starship-dawn-a-dark-theme-for-omarchy/) in dark mode and Catppuccin Latte in light mode. Open **Appearance** to choose a palette for each mode. Expand **Shade preferences** to change fonts, text size or browser toolbar color, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
 
 **UI font** applies to navigation, titles and controls. **Chat font** applies to the composer, sent messages, replies and note previews. Both default to **Instrument Sans**, with 16px chat text at the standard browser size. Code, tool names and the note editor use **JetBrains Mono**. If you previously saved a single font, both settings start with that choice.
 
@@ -17,7 +17,7 @@ Use **Ctrl+K** or **⌘K** and type a palette name to switch quickly.
 <details>
 <summary>View the Appearance picker</summary>
 
-![Appearance with separate UI and chat font selectors set to Instrument Sans, Everforest in dark mode and Catppuccin Latte in light mode.](screenshots/appearance.png)
+![Appearance with separate UI and chat font selectors set to Instrument Sans, Starship Dawn in dark mode and Catppuccin Latte in light mode.](screenshots/appearance.png)
 
 </details>
 
