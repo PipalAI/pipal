@@ -3,6 +3,19 @@ import { api, ApiError } from './api';
 import { draftTextFiles, uploadAttachment, type Draft, type DraftSettings } from './attachments';
 import { messageDigest, type Drafts } from './drafts';
 
+const sendTimeout = 30_000;
+const setupTimeoutMessage = 'Chat setup timed out. Try sending again.';
+
+async function sendRequest<T>(ms: number, timeoutMessage: string, request: (signal: AbortSignal) => Promise<T>) {
+  const signal = AbortSignal.timeout(ms);
+  try { return await request(signal); }
+  catch (cause) {
+    // An error status is definitive even if its response body timed out.
+    if (!signal.aborted || cause instanceof ApiError) throw cause;
+    throw new Error(timeoutMessage, { cause });
+  }
+}
+
 // A lost create reply must be retried with the original payload. A different
 // workspace needs a new request because its binding must be set at creation.
 export async function createConversation(drafts: Drafts, draft: Draft, settings: DraftSettings & { yolo: boolean },
@@ -16,7 +29,8 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   drafts.set('', pending);
   let snapshot: ConversationSnapshot | undefined;
   try {
-    snapshot = await api<ConversationSnapshot>('conversations', 'POST', creation);
+    snapshot = await sendRequest(sendTimeout, setupTimeoutMessage, signal =>
+      api<ConversationSnapshot>('conversations', 'POST', creation, signal));
     if (drafts.get('') !== pending) return;
     // Apply any model or approval changes made before retrying to the recovered chat.
     const changed = creation.model !== settings.model || creation.thinkingLevel !== settings.thinkingLevel
@@ -24,7 +38,9 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     if (!snapshot.workspaceRevision && !drafts.has(snapshot.id) && (changed || (snapshot.yolo && !settings.yolo))) {
       const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
         : { yolo: false };
-      snapshot = await api<ConversationSnapshot>('conversations/' + snapshot.id, 'PATCH', { ...patch, workspaceRevision });
+      const path = 'conversations/' + snapshot.id;
+      snapshot = await sendRequest(sendTimeout, setupTimeoutMessage, signal =>
+        api<ConversationSnapshot>(path, 'PATCH', { ...patch, workspaceRevision }, signal));
       if (drafts.get('') !== pending) return;
     }
   } catch (error) {
@@ -59,7 +75,10 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     for (const item of draft.attachments) {
       if (item.kind !== 'upload') continue;
       if (!item.uploadId) {
-        const uploadId = await uploadAttachment(item);
+        // Allow a slow mobile uplink (40 KiB/s) without making small files wait minutes.
+        const transferMs = Math.ceil(item.size / (40 * 1024)) * 1000;
+        const uploadId = await sendRequest(sendTimeout + transferMs, `Uploading ${item.name} timed out. Try sending again.`,
+          signal => uploadAttachment(item, signal));
         if (drafts.get(id) !== draft) return;
         item.uploadId = uploadId;
         drafts.set(id, draft);
@@ -79,8 +98,10 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     drafts.set(id, pending);
     // Without a known revision, admit a fresh managed send only before the first switch.
     const revision = attempt.workspaceRevision ?? (workspaceRevision === undefined ? undefined : 0);
-    const receipt = await api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST',
-      { ...message, workspaceRevision: revision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
+    const body = { ...message, workspaceRevision: revision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
+    // Admission can process four PDFs sequentially, up to 20 seconds each.
+    const receipt = await sendRequest(sendTimeout + ids.length * 20_000, 'Send timed out. Check this chat before retrying.',
+      signal => api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST', body, signal));
     if (drafts.get(id) !== pending) return;
     drafts.delete(id);
     return receipt;

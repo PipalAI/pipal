@@ -57,11 +57,11 @@ export function addAttachment(attachments: DraftAttachment[], added: DraftAttach
   if (formatMessageText(text.trim(), draftTextFiles(attachments)).length > messageLimit) throw new Error('The message and text files must fit within 32,768 characters.');
 }
 
-export async function uploadAttachment(item: Extract<DraftAttachment, { kind: 'upload' }>) {
+export async function uploadAttachment(item: Extract<DraftAttachment, { kind: 'upload' }>, signal: AbortSignal) {
   if (!item.file) throw new Error('Reattach ' + item.name + ' before sending.');
   const metadata = await request<AttachmentInfo>('uploads', {
     method: 'POST', headers: { 'Content-Type': item.mimeType, 'X-Filename': encodeURIComponent(item.name) },
-    body: item.file,
+    body: item.file, signal,
   }, `Could not upload ${item.name}.`);
   return metadata.id;
 }

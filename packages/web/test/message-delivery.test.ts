@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { uploadLimit } from '@pipal/core/contracts';
+import { ApiError } from '../src/lib/api';
 import { readAttachment } from '../src/lib/attachments';
 import { Drafts } from '../src/lib/drafts';
 import { createConversation, postMessage } from '../src/lib/message-delivery';
@@ -10,7 +12,51 @@ const draft = { text: 'Edited', attachments: [], creation };
 
 afterEach(() => {
   drafts.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function mockDelivery() {
+  let deadline: AbortController;
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    deadline = new AbortController();
+    return deadline.signal;
+  });
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', request);
+  // Without a status, stall before headers. Body reads can reject with AbortError instead of the timeout reason.
+  const stall = (status?: number): typeof fetch => async (_, init) => {
+    const signal = init!.signal!;
+    expect(signal).toBe(deadline.signal);
+    const wait = () => new Promise<never>((_, reject) => {
+      signal.onabort = () => reject(status ? new DOMException('', 'AbortError') : signal.reason);
+      deadline.abort(new DOMException('', 'TimeoutError'));
+    });
+    if (!status) return wait();
+    const response = new Response(null, { status });
+    response.json = wait;
+    return response;
+  };
+  return { request, stall, timeout };
+}
+
+it('retains the original chat and workspace after a stalled create and follow-up PATCH', async () => {
+  drafts.set('', { text: 'Original', attachments: [] });
+  const { request, stall, timeout } = mockDelivery();
+  request.mockImplementationOnce(stall())
+    .mockResolvedValueOnce(Response.json({ id: 'chat' }))
+    .mockImplementationOnce(stall(200));
+  const target = { ...settings, location: 'ssh' as const, project: 'app' };
+  await expect(createConversation(drafts, drafts.get('')!, target, 0)).rejects.toThrow('Chat setup timed out');
+  expect(request).toHaveBeenCalledOnce();
+  const original = drafts.get('')!.creation;
+  expect(original).toMatchObject({ ...target, requestId: expect.any(String) });
+  await expect(createConversation(drafts, drafts.get('')!, { ...target, model: 'second' }, 0)).rejects.toThrow('Chat setup timed out');
+  expect(request.mock.calls[1][1]?.body).toBe(request.mock.calls[0][1]?.body);
+  expect(request.mock.calls[2][1]?.method).toBe('PATCH');
+  expect(timeout.mock.calls).toEqual([[30_000], [30_000], [30_000]]);
+  expect(drafts.get('')?.creation).toEqual(original);
+  expect(drafts.has('chat')).toBe(false);
 });
 
 it('keeps both drafts if retrying a lost creation reply finds a chat with its own draft', async () => {
@@ -77,8 +123,50 @@ it('recovers an accepted receipt with the original workspace even after reloadin
   expect(restored.get('chat')?.attempt?.workspaceRevision).toBe(3);
   await expect(send(restored, 4)).resolves.toEqual({ messageId: '2.0' });
   expect(request).toHaveBeenCalledTimes(2);
-  expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+  const [url, init] = request.mock.calls[0];
+  expect(request.mock.calls[1]).toEqual([url, { ...init, signal: expect.any(AbortSignal) }]);
+  expect(request.mock.calls[1][1]?.signal).not.toBe(init?.signal);
   expect(restored.has('chat')).toBe(false);
+});
+
+it('reuses acknowledged uploads and the original admission after their replies stall', async () => {
+  const ids = ['one', 'two', 'three', 'four'];
+  const files = ids.map(id => new File(['pdf'], id + '.pdf'));
+  vi.spyOn(files[1], 'size', 'get').mockReturnValue(uploadLimit);
+  const attachments = await Promise.all(files.map(readAttachment));
+  drafts.set('chat', { text: 'Read these', attachments });
+  const { request, stall, timeout } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockImplementationOnce(stall(201));
+  await expect(send(drafts, 3)).rejects.toThrow('Uploading two.pdf timed out');
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(timeout.mock.calls[1][0]).toBeGreaterThan(180_000);
+  expect(attachments[0]).toMatchObject({ uploadId: 'one' });
+  expect(attachments[1]).not.toHaveProperty('uploadId');
+
+  for (const id of ids.slice(1)) request.mockResolvedValueOnce(Response.json({ id }));
+  request.mockImplementationOnce(stall(202));
+  await expect(send(drafts, 3)).rejects.toThrow('Check this chat before retrying');
+  expect(request).toHaveBeenCalledTimes(6);
+  expect(request.mock.calls[2][1]?.body).toBe(files[1]);
+  expect(timeout.mock.lastCall![0]).toBeGreaterThan(80_000);
+  const body = request.mock.lastCall![1]?.body;
+  expect(JSON.parse(String(body))).toMatchObject({ attachmentIds: ids, workspaceRevision: 3 });
+
+  request.mockResolvedValueOnce(Response.json({ messageId: '1.0' }));
+  await expect(send(drafts, 4)).resolves.toEqual({ messageId: '1.0' });
+  expect(request.mock.lastCall![1]?.body).toBe(body);
+  expect(drafts.has('chat')).toBe(false);
+});
+
+it.each([401, 409])('preserves HTTP %i when the error body stalls', async status => {
+  drafts.set('chat', { text: 'Hello', attachments: [] });
+  const { request, stall, timeout } = mockDelivery();
+  request.mockImplementationOnce(stall(status));
+  const result = send(drafts, 3);
+  await expect(result).rejects.toBeInstanceOf(ApiError);
+  await expect(result).rejects.toMatchObject({ status });
+  expect(timeout.mock.calls).toEqual([[30_000]]);
+  expect(!!drafts.get('chat')?.attempt).toBe(status !== 409);
 });
 
 it('stops uploading without changing files shared with a replacement draft', async () => {
