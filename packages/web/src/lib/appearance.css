@@ -1,3 +1,24 @@
+@font-face {
+  font-family:"Instrument Sans";
+  src:url("./fonts/instrument-sans/variable.woff2") format("woff2");
+  font-weight:400 700;
+  font-display:swap;
+}
+@font-face {
+  font-family:"Instrument Sans";
+  src:url("./fonts/instrument-sans/italic.woff2") format("woff2");
+  font-weight:400 700;
+  font-style:italic;
+  font-display:swap;
+}
+@font-face {
+  font-family:"JetBrains Mono";
+  src:url("./fonts/jetbrains/variable.woff2") format("woff2");
+  font-weight:100 800;
+  font-feature-settings:"liga" 0,"calt" 0;
+  font-display:swap;
+}
+
 /* Low-specificity defaults leave every token open to theme stylesheets. */
 :where(:root, [data-palette]) {
   --palette-bg:#fff;
@@ -18,8 +39,9 @@
   --pipal-background:var(--palette-bg);
   --pipal-foreground:var(--palette-fg);
   --pipal-accent:var(--palette-accent);
-  --pipal-font:system-ui, sans-serif;
-  --pipal-font-mono:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --pipal-font:"Instrument Sans", system-ui, sans-serif;
+  --pipal-font-chat:"Instrument Sans", system-ui, sans-serif;
+  --pipal-font-mono:"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --line:color-mix(in srgb, var(--palette-fg) 18%, var(--palette-bg));
   --surface:color-mix(in srgb, var(--palette-fg) 2%, var(--palette-bg));
   --sidebar:color-mix(in srgb, var(--palette-fg) 3%, var(--palette-bg));

@@ -94,7 +94,7 @@
   .paint :global(.shade-md-link) { color:var(--syntax-blue); text-decoration:underline; }
   .paint :global(.shade-md-strike),.paint :global(.shade-md-done) { color:var(--muted); text-decoration:line-through; }
   .paint :global(.shade-md-italic),.paint :global(.shade-md-quote) { font-style:italic; }
-  .preview { padding:1rem 1.1rem 2rem; font-size:var(--shade-text,.875rem); line-height:var(--shade-leading,1.75); overflow-wrap:anywhere; }
+  .preview { padding:1rem 1.1rem 2rem; font-family:var(--pipal-font-chat); font-size:var(--shade-text,.875rem); line-height:var(--shade-leading,1.75); overflow-wrap:anywhere; }
   .preview :global(p) { margin:0 0 .8em; }
   .preview :global(:is(h1,h2,h3,h4,h5,h6)) { margin:1.4em 0 .55em; line-height:1.35; font-size:1em; font-weight:600; }
   .preview :global(h1) { font-size:1.43em; }

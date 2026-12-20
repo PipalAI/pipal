@@ -57,7 +57,9 @@ Drag the sidebar’s right edge to resize it on desktop. You can also focus the 
 
 Click the model name in the composer to open **Runtime**, where you can change the conversation’s model. With ChatGPT connected, the list includes your account’s visible chat models supported by Pi. Reasoning models also have a **Thinking** control. **Auto** turns thinking off when the model offers **Off**, and otherwise uses the provider’s default effort. Changing these settings applies to the next message and preserves the transcript. The assistant sees the configured provider, model ID and thinking setting. The provider may resolve that ID to a different model.
 
-Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Shade defaults to Everforest in dark mode and Catppuccin Latte in light mode. Choose from 17 palettes and use the system font or one of two bundled fonts. The selected corner style applies across the workspace. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
+Open **Appearance** in the workspace header to choose a mode or follow your device with **System**. Shade offers 17 palettes and defaults to Everforest in dark mode and Catppuccin Latte in light mode. The selected corner style applies across the workspace.
+
+Pipal uses Instrument Sans for the interface and 16px chat text, with JetBrains Mono for code. Expand **Shade preferences** to choose **UI font** and **Chat font** independently or change the text size. Pipal saves these preferences in this browser. [Add a theme](docs/customization.md#add-a-theme)
 
 Successful commands collapse to a single line with a check mark. Expand the row to read the full output and inspect **Arguments**. In a code block, **Wrap long lines** changes how the code fits on screen. **Copy** keeps the original line breaks.
 

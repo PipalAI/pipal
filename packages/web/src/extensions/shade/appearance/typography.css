@@ -1,0 +1,77 @@
+@font-face {
+  font-family:"DM Sans";
+  src:url("./fonts/dm-sans/variable.woff2") format("woff2");
+  font-weight:100 1000;
+  font-display:swap;
+}
+@font-face {
+  font-family:"DM Sans";
+  src:url("./fonts/dm-sans/italic.woff2") format("woff2");
+  font-weight:100 1000;
+  font-style:italic;
+  font-display:swap;
+}
+@font-face {
+  font-family:"Literata";
+  src:url("./fonts/literata/variable.woff2") format("woff2");
+  font-weight:200 900;
+  font-display:swap;
+}
+@font-face {
+  font-family:"Literata";
+  src:url("./fonts/literata/italic.woff2") format("woff2");
+  font-weight:200 900;
+  font-style:italic;
+  font-display:swap;
+}
+@font-face {
+  font-family:"Fira Code";
+  src:url("./fonts/fira/variable.woff2") format("woff2");
+  font-weight:300 700;
+  font-feature-settings:"liga" 0,"calt" 0;
+  font-display:swap;
+}
+
+/* Instrument Sans is the workspace default for both roles. Code keeps its own face. */
+:root[data-shade-ui-font="system"] { --pipal-font:system-ui, sans-serif; }
+:root[data-shade-ui-font="dm-sans"] { --pipal-font:"DM Sans", system-ui, sans-serif; }
+:root[data-shade-ui-font="literata"] { --pipal-font:"Literata", Georgia, serif; }
+:root[data-shade-ui-font="jetbrains"] { --pipal-font:var(--pipal-font-mono); }
+:root[data-shade-ui-font="fira"] { --pipal-font:"Fira Code", monospace; }
+
+:root[data-shade-chat-font="system"] { --pipal-font-chat:system-ui, sans-serif; }
+:root[data-shade-chat-font="dm-sans"] { --pipal-font-chat:"DM Sans", system-ui, sans-serif; }
+:root[data-shade-chat-font="literata"] { --pipal-font-chat:"Literata", Georgia, serif; }
+:root[data-shade-chat-font="jetbrains"] { --pipal-font-chat:var(--pipal-font-mono); }
+:root[data-shade-chat-font="fira"] { --pipal-font-chat:"Fira Code", monospace; }
+
+:root[data-shade-ui-font] {
+  .brand strong { font-size:1.3125em; font-weight:650; letter-spacing:-.04em; }
+  [data-pipal-region="header"] h1 { font-size:clamp(1rem,3cqi,1.1875rem); letter-spacing:-.025em; }
+  .activity-heading :is(.tool,.names) { font-family:var(--pipal-font-mono); font-size:var(--shade-meta); }
+  time { font-variant-numeric:tabular-nums; }
+
+  .markdown, #shade-notes .preview {
+    :is(h1,h2,h3) { font-weight:600; letter-spacing:-.02em; }
+    strong { font-weight:650; }
+    :not(pre) > code { font-size:max(.85em,var(--shade-code)); }
+    table { font-variant-numeric:tabular-nums; }
+  }
+
+  /* Let Comfortable and Compact set their own reading and navigation sizes. */
+  &:not([data-shade-size]) {
+    #workspace-navigation > nav a { font-size:.875rem; font-weight:450; }
+    #workspace-navigation > nav a[aria-current="page"] { font-weight:650; }
+    .speaker { font-size:.8125rem; }
+    #shade-notes .preview { font-size:1rem; line-height:1.7; }
+    .markdown {
+      h1 { font-size:1.45em; }
+      h2 { font-size:1.25em; }
+      h3 { font-size:1.1em; }
+      ul { padding-inline-start:1.45em; }
+      :is(ul,ol):not(:first-child) { margin-top:.6em; }
+      :is(ul,ol):not(:last-child) { margin-bottom:.75em; }
+      li + li { margin-top:.3em; }
+    }
+  }
+}

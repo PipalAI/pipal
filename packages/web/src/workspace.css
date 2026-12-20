@@ -16,7 +16,7 @@ button:disabled:not(.primary) { opacity:.65; }
 .primary { background: var(--pipal-accent); color: var(--palette-on); border:0; font-weight:600; }
 .primary:disabled { color:var(--muted); background:var(--inactive); }
 .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--pipal-accent) 90%, var(--pipal-foreground)); }
-code, pre { font-family: var(--pipal-font-mono); }
+code, pre { font-family:var(--pipal-font-mono); font-variant-ligatures:none; }
 h1,h2,p { margin:0; }
 .brand-mark { display:block; width:44px; height:44px; flex:none; background:var(--brand-mark) center / contain no-repeat; }
 :where(main).waiting { min-height:100dvh; display:grid; align-content:center; justify-items:center; gap:1rem; }
@@ -143,6 +143,7 @@ h1,h2,p { margin:0; }
 .transcript-flow { --entry-gap:1.5rem; --activity-gap:.5rem; display:grid; grid-template-columns:minmax(0,1fr); align-content:start; }
 .transcript-flow > button { justify-self:start; }
 .transcript article { font-size:1rem; line-height:1.65; overflow-wrap:anywhere; }
+.transcript :is(.plain,.markdown) { font-family:var(--pipal-font-chat); }
 .speaker { display:flex; align-items:center; gap:6px; margin-bottom:.45rem; color:var(--pipal-accent); font-size:.78rem; font-weight:650; }
 .plain { white-space:pre-wrap; }
 .waiting-response { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:.78rem; }
@@ -213,7 +214,7 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .composer-body { padding:.55rem .7rem; }
 .new-conversation .composer-body { padding:1rem 1rem .7rem; }
 .composer:has(textarea:focus) { border-color:var(--pipal-accent); box-shadow:0 0 0 1px var(--pipal-accent); }
-.composer textarea { display:block; flex:0 1 auto; resize:none; field-sizing:content; min-height:44px; max-height:28dvh; width:100%; padding:.25rem .25rem .5rem; border:0; font:1rem/1.6 var(--pipal-font); caret-color:var(--pipal-accent); outline:none; background:transparent; }
+.composer textarea { display:block; flex:0 1 auto; resize:none; field-sizing:content; min-height:44px; max-height:28dvh; width:100%; padding:.25rem .25rem .5rem; border:0; font:1rem/1.6 var(--pipal-font-chat); caret-color:var(--pipal-accent); outline:none; background:transparent; }
 .new-conversation .composer textarea { min-height:clamp(3.75rem,12dvh,6rem); }
 .composer textarea::placeholder { color:var(--muted); opacity:.9; }
 .controls,.extension-actions,.send-controls { display:flex; align-items:center; gap:6px; }

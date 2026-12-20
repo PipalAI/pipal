@@ -28,7 +28,7 @@ Keep the artwork's proportions and use a quiet, contrasting background. The favi
 
 These are artwork colors. Shade supplies the default [Catppuccin Latte](../packages/web/src/extensions/shade/themes/light/shade-catppuccin-latte.css) and [Everforest](../packages/web/src/extensions/shade/themes/dark/shade-everforest.css) palettes. The [web manifest](../packages/web/public/manifest.webmanifest) uses the Everforest background for the installed app’s launch screen. Once the workspace opens, Shade matches the browser toolbar to the selected background or accent.
 
-Typography follows the device: `system-ui, sans-serif` for the interface and `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for code. The [appearance defaults](../packages/web/src/lib/appearance.css) own these font choices and select the logo for each color scheme. There is no separate outlined wordmark or bundled brand font.
+The [appearance defaults](../packages/web/src/lib/appearance.css) use [Instrument Sans](../packages/web/src/lib/fonts/instrument-sans/LICENSE) for interface and chat text and [JetBrains Mono](../packages/web/src/lib/fonts/jetbrains/LICENSE) for code. They also select the logo for each color scheme. The Pipal name beside the tree is live text and follows [Shade’s UI font setting](../packages/web/src/extensions/shade/README.md#personalize-the-workspace).
 
 ## Edit and export
 

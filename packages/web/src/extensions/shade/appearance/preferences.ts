@@ -2,7 +2,10 @@ import { derived, writable } from 'svelte/store';
 import { appearance, currentPalette, type AppearanceState } from '../../../lib/appearance';
 
 export const fonts = {
+  'instrument-sans': 'Instrument Sans',
   system: 'System',
+  'dm-sans': 'DM Sans',
+  literata: 'Literata',
   jetbrains: 'JetBrains Mono',
   fira: 'Fira Code'
 };
@@ -11,20 +14,32 @@ export const sizes = { pipal: 'Default', comfortable: 'Comfortable', compact: 'C
 export const toolbarColors = ['background', 'accent'] as const;
 
 export interface Preferences {
-  font: keyof typeof fonts;
+  uiFont: keyof typeof fonts;
+  chatFont: keyof typeof fonts;
   accent: typeof accents[number];
   size: keyof typeof sizes;
   toolbar: typeof toolbarColors[number];
   home: 'on' | 'off';
 }
 const key = 'pipal.shade.appearance';
-const defaults: Preferences = { font: 'system', accent: 'theme', size: 'pipal', toolbar: 'background', home: 'on' };
-const choices = { font: Object.keys(fonts), accent: accents, size: Object.keys(sizes), toolbar: toolbarColors, home: ['on', 'off'] };
+const defaults: Preferences = {
+  uiFont: 'instrument-sans', chatFont: 'instrument-sans',
+  accent: 'theme', size: 'pipal', toolbar: 'background', home: 'on'
+};
+const choices = {
+  uiFont: Object.keys(fonts), chatFont: Object.keys(fonts),
+  accent: accents, size: Object.keys(sizes), toolbar: toolbarColors, home: ['on', 'off']
+};
 
 function read(): Preferences {
   const valid = { ...defaults };
   try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
+    // Older versions stored one font for the entire workspace.
+    if (saved?.font) {
+      saved.uiFont ??= saved.font;
+      saved.chatFont ??= saved.font;
+    }
     for (const field of Object.keys(defaults) as (keyof Preferences)[]) {
       if ((choices[field] as readonly string[]).includes(saved?.[field])) {
         Object.assign(valid, { [field]: saved[field] });
@@ -36,9 +51,9 @@ function read(): Preferences {
 
 export const preferences = writable<Preferences>(read());
 
-export function setPreference<K extends keyof Preferences>(field: K, value: Preferences[K]) {
+export function setPreferences(changes: Partial<Preferences>) {
   preferences.update(current => {
-    const next = { ...current, [field]: value };
+    const next = { ...current, ...changes };
     try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* This tab keeps the choice. */ }
     return next;
   });
@@ -57,7 +72,8 @@ export function mountPreferences() {
     if (event.key === key || event.key === null) preferences.set(read());
   };
   const unsubscribe = derived([preferences, appearance], state => state).subscribe(([value, look]) => {
-    root.dataset.shadeFont = value.font;
+    root.dataset.shadeUiFont = value.uiFont;
+    root.dataset.shadeChatFont = value.chatFont;
     if (value.size === 'pipal') delete root.dataset.shadeSize;
     else root.dataset.shadeSize = value.size;
     if (usesShadePalette(look)) root.dataset.shadeAccent = value.accent;
@@ -70,7 +86,7 @@ export function mountPreferences() {
   return () => {
     unsubscribe();
     window.removeEventListener('storage', restore);
-    for (const field of ['shadeFont', 'shadeAccent', 'shadeSize']) delete root.dataset[field];
+    for (const field of ['shadeUiFont', 'shadeChatFont', 'shadeAccent', 'shadeSize']) delete root.dataset[field];
     meta.remove();
   };
 }

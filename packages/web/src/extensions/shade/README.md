@@ -6,14 +6,18 @@ Shade is Pipal’s bundled example of an extension with a browser interface and 
 
 ## Personalize the workspace
 
-Shade follows your device by default, using Everforest in dark mode and Catppuccin Latte in light mode. It keeps the system font and standard text size. Open **Appearance** to choose a palette for each mode. Expand **Shade preferences** to change the font, text size or browser toolbar, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
+Shade follows your device by default, using Everforest in dark mode and Catppuccin Latte in light mode. Open **Appearance** to choose a palette for each mode. Expand **Shade preferences** to change fonts, text size or browser toolbar color, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
+
+**UI font** applies to navigation, titles and controls. **Chat font** applies to the composer, sent messages, replies and note previews. Both default to **Instrument Sans**, with 16px chat text at the standard browser size. Code, tool names and the note editor use **JetBrains Mono**. If you previously saved a single font, both settings start with that choice.
+
+For example, try `/shade-chat-font-literata` for serif messages and `/shade-ui-font-dm-sans` for the interface. Use `/shade-font-instrument-sans` to return both to the default.
 
 Use **Ctrl+K** or **⌘K** and type a palette name to switch quickly.
 
 <details>
 <summary>View the Appearance picker</summary>
 
-![Appearance with Everforest selected for dark mode and Catppuccin Latte for light mode.](screenshots/appearance.png)
+![Appearance with separate UI and chat font selectors set to Instrument Sans, Everforest in dark mode and Catppuccin Latte in light mode.](screenshots/appearance.png)
 
 </details>
 
@@ -58,4 +62,6 @@ The [extension guide](../../../../../docs/customization.md) explains how to publ
 
 Run `pnpm check` and `pnpm exec vitest run shade` from the Pipal root. After `pnpm build`, run `pnpm exec playwright test tests/browser/shade*.spec.ts` to exercise the extension on desktop and mobile.
 
-Shade’s palettes draw on [Omarchy](https://github.com/basecamp/omarchy). Its welcome screen and notebook grew out of [term-llm-hacker](https://github.com/arpitjalan/term-llm-hacker). See the [Shade and palette license](LICENSE) and the font licenses for [JetBrains Mono](appearance/fonts/jetbrains/LICENSE) and [Fira Code](appearance/fonts/fira/LICENSE).
+Shade’s palettes draw on [Omarchy](https://github.com/basecamp/omarchy). Its welcome screen and notebook grew out of [term-llm-hacker](https://github.com/arpitjalan/term-llm-hacker). See the [Shade and palette license](LICENSE) and the font licenses for [Instrument Sans](../../lib/fonts/instrument-sans/LICENSE), [JetBrains Mono](../../lib/fonts/jetbrains/LICENSE), [Literata](appearance/fonts/literata/LICENSE), [DM Sans](appearance/fonts/dm-sans/LICENSE) and [Fira Code](appearance/fonts/fira/LICENSE).
+
+The Latin variable WOFF2 files for [Instrument Sans](https://fontsource.org/fonts/instrument-sans), [Literata](https://fontsource.org/fonts/literata) and [DM Sans](https://fontsource.org/fonts/dm-sans) come from the corresponding `@fontsource-variable` packages at version 5.3.1. Pipal bundles the upright and italic `wght` files and serves them locally.

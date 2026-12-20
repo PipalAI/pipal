@@ -1,22 +1,7 @@
-@font-face {
-  font-family:"JetBrains Mono";
-  src:url("./fonts/jetbrains/variable.woff2") format("woff2");
-  font-weight:100 800;
-  font-display:swap;
-}
+@import "./typography.css";
 
-@font-face {
-  font-family:"Fira Code";
-  src:url("./fonts/fira/variable.woff2") format("woff2");
-  font-weight:300 700;
-  font-display:swap;
-}
-
-:root[data-shade-font="jetbrains"] { --pipal-font:"JetBrains Mono", monospace; }
-:root[data-shade-font="fira"] { --pipal-font:"Fira Code", monospace; }
-:root:is([data-shade-font="jetbrains"], [data-shade-font="fira"]) { --pipal-font-mono:var(--pipal-font); }
 /* Scale type by role; changing density must not shrink every rem-sized control. */
-:root[data-shade-font] {
+:root[data-shade-ui-font] {
   --shade-text:.875rem;
   --shade-code:.8125rem;
   --shade-ui:.8125rem;
@@ -37,13 +22,6 @@
   --shade-ui:.75rem;
   --shade-meta:.6875rem;
   --shade-leading:1.7;
-}
-:root:is([data-shade-font="jetbrains"], [data-shade-font="fira"]) {
-  font-variant-ligatures:none;
-  font-feature-settings:"liga" 0,"calt" 0;
-  -webkit-font-smoothing:antialiased;
-  -moz-osx-font-smoothing:grayscale;
-  text-rendering:optimizeLegibility;
 }
 
 /* Shade palettes supply hues; shared surfaces supply the same depth in every palette.
@@ -158,7 +136,7 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   }
 }
 @media (pointer:coarse), (max-width:760px) {
-  :root[data-shade-font] { --shade-control:44px; }
+  :root[data-shade-ui-font] { --shade-control:44px; }
   :root[data-shade-size] :is(.sidebar-new,.sidebar-routines,.chat-search input,.sidebar-foot button,#workspace-navigation > nav a) { min-height:44px; }
   :root[data-shade-size] [data-pipal-region="transcript"] :is(.actions button,.code-bar button) { min-height:44px; min-width:44px; }
   :root[data-shade-size] .workspace-chip + .workspace-dialog :is(button,.project-field input,.project-field select) { min-height:44px; }

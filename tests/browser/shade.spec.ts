@@ -30,7 +30,8 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(root).toHaveAttribute('data-light-theme', 'shade-catppuccin-latte');
   await expect(root).toHaveAttribute('data-palette', isMobile ? 'shade-everforest' : 'shade-catppuccin-latte');
   await expect(root).toHaveCSS('background-color', isMobile ? 'rgb(45, 53, 59)' : 'rgb(239, 241, 245)');
-  await expect(root).toHaveAttribute('data-shade-font', 'system');
+  await expect(root).toHaveAttribute('data-shade-ui-font', 'instrument-sans');
+  await expect(root).toHaveAttribute('data-shade-chat-font', 'instrument-sans');
   await expect(root).not.toHaveAttribute('data-shade-size');
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   const appearance = page.getByRole('dialog', { name: 'Appearance' });
@@ -42,7 +43,8 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(palette('Flexoki Light')).toBeVisible();
   await palette('Kanagawa').check();
   await appearance.getByText('Shade preferences').click();
-  await appearance.getByRole('combobox', { name: 'Font', exact: true }).selectOption('jetbrains');
+  await appearance.getByRole('combobox', { name: 'UI font' }).selectOption('jetbrains');
+  await appearance.getByRole('combobox', { name: 'Chat font' }).selectOption('system');
   const showHome = appearance.getByRole('checkbox', { name: 'Show Shade home panel' });
   await showHome.uncheck();
   await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
@@ -51,7 +53,8 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(home).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(root).toHaveAttribute('data-palette', 'shade-kanagawa');
-  await expect(root).toHaveAttribute('data-shade-font', 'jetbrains');
+  await expect(root).toHaveAttribute('data-shade-ui-font', 'jetbrains');
+  await expect(root).toHaveAttribute('data-shade-chat-font', 'system');
 
   requests.length = 0;
   await toggle(false);
@@ -59,7 +62,9 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(home).toHaveCount(0);
   await expect(notes).toHaveCount(0);
   await expect(root).not.toHaveAttribute('data-palette');
-  await expect(root).not.toHaveAttribute('data-shade-font');
+  await expect(root).not.toHaveAttribute('data-shade-ui-font');
+  await expect(root).not.toHaveAttribute('data-shade-chat-font');
+  await expect(message).toHaveCSS('font-family', /Instrument Sans/);
   await expect(palettes).toHaveCount(0);
   await message.fill('/shade');
   await expect(page.getByRole('listbox', { name: 'Slash commands' })).toHaveCount(0);
@@ -69,7 +74,68 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(home).toBeVisible();
   await expect(notes).toBeVisible();
   await expect(root).toHaveAttribute('data-palette', 'shade-kanagawa');
-  await expect(root).toHaveAttribute('data-shade-font', 'jetbrains');
+  await expect(root).toHaveCSS('font-family', /JetBrains Mono/);
+  await expect(message).toHaveCSS('font-family', /^system-ui/);
+});
+
+test('UI and chat fonts change independently while code stays in JetBrains Mono', async ({ page, harness, message }) => {
+  await openWorkspace(page, harness);
+  await send(page, 'Try *reading* `example`.');
+  const reply = page.locator('.transcript .markdown');
+  const prompt = page.locator('article.user .plain');
+  const speaker = page.locator('article.user .speaker');
+  await expect(reply.locator('code')).toHaveText('example');
+  for (const text of [message, prompt, reply]) {
+    await expect(text).toHaveCSS('font-family', /Instrument Sans/);
+    await expect(text).toHaveCSS('font-size', '16px');
+  }
+  await expect(speaker).toHaveCSS('font-family', /Instrument Sans/);
+  await expect(reply.locator('code')).toHaveCSS('font-family', /JetBrains Mono/);
+  const appearance = page.getByRole('dialog', { name: 'Appearance' });
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await appearance.getByText('Shade preferences').click();
+  await appearance.getByRole('combobox', { name: 'UI font' }).selectOption({ label: 'DM Sans' });
+  await expect(speaker).toHaveCSS('font-family', /DM Sans/);
+  await expect(reply).toHaveCSS('font-family', /Instrument Sans/);
+  await appearance.getByRole('combobox', { name: 'Chat font' }).selectOption({ label: 'Literata' });
+  await expect(reply).toHaveCSS('font-family', /Literata/);
+  await expect(prompt).toHaveCSS('font-family', /Literata/);
+  await expect(message).toHaveCSS('font-family', /Literata/);
+  await expect(speaker).toHaveCSS('font-family', /DM Sans/);
+  await expect(reply.locator('code')).toHaveCSS('font-family', /JetBrains Mono/);
+  // A computed font stack alone also passes when the browser falls back to a local font.
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return Array.from(document.fonts).filter(face => face.status === 'loaded').map(face => face.family);
+  });
+  expect(loaded).toEqual(expect.arrayContaining(['Instrument Sans', 'Literata', 'DM Sans', 'JetBrains Mono']));
+  await page.reload();
+  await expect(speaker).toHaveCSS('font-family', /DM Sans/);
+  await expect(reply).toHaveCSS('font-family', /Literata/);
+  await expect(reply.locator('code')).toHaveCSS('font-family', /JetBrains Mono/);
+});
+
+test('Shade carries forward a saved font and accepts separate or combined font commands', async ({ page, harness, message }) => {
+  await page.goto(harness.url);
+  await page.evaluate(() => localStorage.setItem('pipal.shade.appearance', JSON.stringify({ font: 'fira', size: 'compact' })));
+  await openWorkspace(page, harness);
+  const root = page.locator('html');
+  await expect(root).toHaveCSS('font-family', /Fira Code/);
+  await expect(message).toHaveCSS('font-family', /Fira Code/);
+  async function command(name: string) {
+    await message.fill(name);
+    await page.getByRole('option', { name }).click();
+  }
+  await command('/shade-chat-font-instrument-sans');
+  await expect(root).toHaveCSS('font-family', /Fira Code/);
+  await expect(message).toHaveCSS('font-family', /Instrument Sans/);
+  await command('/shade-ui-font-system');
+  await expect(root).toHaveCSS('font-family', /^system-ui/);
+  await expect(message).toHaveCSS('font-family', /Instrument Sans/);
+  await command('/shade-font-jetbrains');
+  await expect(root).toHaveCSS('font-family', /JetBrains Mono/);
+  await expect(message).toHaveCSS('font-family', /JetBrains Mono/);
+  await expect(root).toHaveAttribute('data-shade-size', 'compact');
 });
 
 test('retired Pipal palette selections fall back per scheme without resetting preferences', async ({ page, harness }) => {
@@ -92,8 +158,10 @@ test('Shade saves, searches and inserts notes, including interactive Markdown ta
   await page.getByRole('option', { name: /\/new-note/ }).click();
   const notes = page.getByRole('dialog', { name: 'Notes', exact: true });
   const editor = notes.getByRole('textbox', { name: 'Note', exact: true });
+  await expect(editor).toHaveCSS('font-family', /JetBrains Mono/);
   await editor.fill('# Packing list\n- [ ] Check **tickets**\n- [x] Bring passport');
   await notes.getByRole('button', { name: 'Preview' }).click();
+  await expect(notes.getByText('tickets', { exact: true })).toHaveCSS('font-family', /Instrument Sans/);
   await notes.getByText('tickets', { exact: true }).click();
   await expect(notes.getByRole('checkbox', { name: 'Check tickets' })).toBeChecked();
   await notes.getByRole('checkbox', { name: 'Bring passport' }).press('Space');

@@ -1,5 +1,5 @@
 import { applyAppearance, palettes, selectPalette } from '../../../lib/appearance';
-import { accents, fonts, setPreference, sizes, toolbarColors } from './preferences';
+import { accents, fonts, setPreferences, sizes, toolbarColors } from './preferences';
 
 function action(id: string, label: string, run: () => void) {
   return { command: `/shade-${id}` as const, label, run };
@@ -11,14 +11,17 @@ const themes = [...palettes.dark, ...palettes.light]
 
 export const appearanceCommands = [
   ...themes,
-  ...Object.entries(fonts).map(([key, name]) =>
-    action('font-' + key, 'Font · ' + name, () => setPreference('font', key as keyof typeof fonts))),
-  ...accents.map(color => action('accent-' + color, 'Shade accent · ' + color, () => setPreference('accent', color))),
+  ...(Object.keys(fonts) as (keyof typeof fonts)[]).flatMap(font => [
+    action('ui-font-' + font, 'UI font · ' + fonts[font], () => setPreferences({ uiFont: font })),
+    action('chat-font-' + font, 'Chat font · ' + fonts[font], () => setPreferences({ chatFont: font })),
+    action('font-' + font, 'Both fonts · ' + fonts[font], () => setPreferences({ uiFont: font, chatFont: font }))
+  ]),
+  ...accents.map(accent => action('accent-' + accent, 'Shade accent · ' + accent, () => setPreferences({ accent }))),
   ...Object.entries(sizes).map(([key, name]) =>
-    action('size-' + key, 'Text size · ' + name, () => setPreference('size', key as keyof typeof sizes))),
-  ...toolbarColors.map(color => action('toolbar-' + color, 'Toolbar color · ' + color, () => setPreference('toolbar', color))),
+    action('size-' + key, 'Text size · ' + name, () => setPreferences({ size: key as keyof typeof sizes }))),
+  ...toolbarColors.map(toolbar => action('toolbar-' + toolbar, 'Toolbar color · ' + toolbar, () => setPreferences({ toolbar }))),
   ...(['system', 'light', 'dark'] as const).map(mode => action('mode-' + mode, 'Appearance · ' + mode, () => applyAppearance({ mode }))),
   ...(['sharp', 'rounded'] as const).map(corners => action('corners-' + corners, 'Corners · ' + corners, () => applyAppearance({ corners }))),
-  action('show-home', 'Home panel · Show', () => setPreference('home', 'on')),
-  action('hide-home', 'Home panel · Hide', () => setPreference('home', 'off'))
+  action('show-home', 'Home panel · Show', () => setPreferences({ home: 'on' })),
+  action('hide-home', 'Home panel · Hide', () => setPreferences({ home: 'off' }))
 ];

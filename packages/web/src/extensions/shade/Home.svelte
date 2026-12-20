@@ -131,7 +131,12 @@
                 {#if accentHex}<span class="muted">{accentHex}</span>{/if}
               </dd>
             </div>
-            <div class="row">{@render key('font')}<dd>{fonts[$preferences.font]}</dd></div>
+            {#if $preferences.uiFont === $preferences.chatFont}
+              <div class="row">{@render key('font')}<dd>{fonts[$preferences.uiFont]}</dd></div>
+            {:else}
+              <div class="row">{@render key('ui font')}<dd>{fonts[$preferences.uiFont]}</dd></div>
+              <div class="row">{@render key('chat font')}<dd>{fonts[$preferences.chatFont]}</dd></div>
+            {/if}
             <div class="row">{@render key('layout')}<dd>{sizes[$preferences.size]} <span class="muted">· {$appearance.corners}</span></dd></div>
             <div class="row">
               {@render key('features')}
@@ -232,7 +237,7 @@
     border-top:1px solid var(--line);
   }
   dl, dd { margin:0; }
-  .row { display:grid; grid-template-columns:12ch minmax(0,1fr); }
+  .row { display:grid; grid-template-columns:13ch minmax(0,1fr); }
   dt {
     white-space:nowrap;
     color:var(--shade-subtle,var(--muted));
@@ -294,6 +299,7 @@
   h1 {
     margin:clamp(1rem,3vh,1.8rem) 0 0;
     text-align:center;
+    font-family:var(--pipal-font);
     font-size:clamp(1rem,3cqi,1.25rem);
     font-weight:600;
     line-height:1.4;

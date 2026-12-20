@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { UiContext } from '../../lib/ui-extensions';
-  import { accents, fonts, mountPreferences, preferences, setPreference, shadePalette, sizes, toolbarColors, type Preferences } from './appearance/preferences';
+  import { accents, fonts, mountPreferences, preferences, setPreferences, shadePalette, sizes, toolbarColors, type Preferences } from './appearance/preferences';
   import './appearance/workspace.css';
 
   let {}: { context: UiContext } = $props();
@@ -17,7 +17,7 @@
     <span>{label}</span>
     <span class="select-wrap" class:accent={key === 'accent' && !locked}>
       <select disabled={locked} title={locked ? 'Select a Shade palette to change its accent' : undefined}
-        value={$preferences[key]} onchange={e => setPreference(key, e.currentTarget.value as Preferences[typeof key])}>
+        value={$preferences[key]} onchange={e => setPreferences({ [key]: e.currentTarget.value })}>
         {#each options as [value, name]}
           <option {value} style:--color={key === 'accent' && value !== 'theme' ? 'var(--palette-' + value + ')' : undefined}>{name}</option>
         {/each}
@@ -29,12 +29,13 @@
 <details class="shade-preferences">
   <summary>Shade preferences</summary>
   <div class="fields">
-    {@render field('Font', 'font', Object.entries(fonts))}
+    {@render field('UI font', 'uiFont', Object.entries(fonts))}
+    {@render field('Chat font', 'chatFont', Object.entries(fonts))}
     {@render field('Accent', 'accent', accents.map(color => [color, color === 'theme' ? 'Default' : capitalize(color)]), !$shadePalette)}
     {@render field('Text size', 'size', Object.entries(sizes))}
     {@render field('Browser toolbar', 'toolbar', toolbarColors.map(color => [color, capitalize(color)]))}
     <label class="home">
-      <input type="checkbox" checked={$preferences.home === 'on'} onchange={e => setPreference('home', e.currentTarget.checked ? 'on' : 'off')} />
+      <input type="checkbox" checked={$preferences.home === 'on'} onchange={e => setPreferences({ home: e.currentTarget.checked ? 'on' : 'off' })} />
       Show Shade home panel
     </label>
   </div>
@@ -77,7 +78,7 @@
   .fields { display:grid; gap:.4rem; padding:.65rem .75rem 0; }
   label {
     display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);
+    grid-template-columns:minmax(0,1fr) minmax(0,1.75fr);
     align-items:center;
     gap:.6rem;
     color:var(--muted);
