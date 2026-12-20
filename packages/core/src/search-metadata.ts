@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import type { HostedSearchMetadata } from './contracts.ts';
+import { isCitationUrl, type HostedSearchMetadata } from './contracts.ts';
 
 // Pi commits the whole assistant message, including interrupted attempts. Keep
 // Pipal's provider activity in that same write, separate from executable tool calls.
@@ -18,12 +18,6 @@ const empty: HostedSearchMetadata = {};
 
 export function readSearchMetadata(message?: RecordedAssistant): HostedSearchMetadata {
   return message?.pipal?.version === 1 ? message.pipal : empty;
-}
-
-export function isCitationUrl(url: string) {
-  if (!/^https?:\/\//i.test(url) || /[\s\p{Cc}\p{Cf}\p{Cs}<>"\\]/u.test(url)) return false;
-  const parsed = URL.parse(url);
-  return parsed !== null && !parsed.username && !parsed.password;
 }
 
 // A citation that's only a prefix of a longer link still needs its own URL.

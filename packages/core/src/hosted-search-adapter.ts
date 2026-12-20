@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { HostedSearchMetadata, WebSearchActivity, WebSource } from './contracts.ts';
-import { isCitationUrl } from './search-metadata.ts';
+import { isCitationUrl, type HostedSearchMetadata, type WebSearchActivity, type WebSource } from './contracts.ts';
 
 export function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};

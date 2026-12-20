@@ -1390,7 +1390,10 @@ test('shows live search actions and restores the saved steps and sources on relo
   snapshot.messages.push({
     id:'2', role:'assistant', text:'Here are the docs.', searches,
     calls: [{id:'local', name:'read_file', arguments:'{}'}],
-    sources:[{url:'https://example.org/docs', title:'Pi docs'}, {url:'javascript:void(0)', title:'Invalid source'}]
+    sources:[
+      {url:'https://example.org/docs', title:'Pi docs'}, {url:'javascript:void(0)', title:'Invalid source'},
+      {url:'https://name@example.org/', title:'Credentialed source'}, {url:'https://example.org/docs#usage'}
+    ]
   });
   await expect(page.getByText('Here are the docs.')).toBeVisible();
   await page.reload();
@@ -1406,6 +1409,30 @@ test('shows live search actions and restores the saved steps and sources on relo
   await expect(activity.getByText('pi-durable examples', {exact:true})).toBeVisible();
   await expect(page.getByRole('link', {name:'Pi docs'})).toHaveAttribute('href', 'https://example.org/docs');
   await expect(page.getByText('Invalid source')).toHaveCount(0);
+  await expect(page.getByText('Credentialed source')).toHaveCount(0);
+  const copied = await captureClipboard(page);
+  await page.getByRole('button', {name:'Copy Markdown'}).click();
+  await expect.poll(copied).toBe('Here are the docs.');
+  await page.getByRole('button', {name:'Copy source links'}).click();
+  await expect.poll(copied).toBe('https://example.org/docs\nhttps://example.org/docs#usage');
+});
+
+test('offers source links and a permalink when a saved reply has only citations', async ({page,harness}) => {
+  const [snapshot] = await seedChats(page.request, harness, ['Saved sources']);
+  snapshot.messages = [{id:'1.0', role:'assistant', timestamp:10, text:'', sources:[{url:'https://example.org/report'}]}];
+  await openSnapshot(page, harness, snapshot);
+  const saved = page.locator('[data-message-id="1.0"]');
+  await expect(saved.getByRole('button', {name:'Copy Markdown'})).toHaveCount(0);
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('Denied'); }; });
+  const links = saved.getByRole('button', {name:'Copy source links'});
+  await links.click();
+  await expect(saved.getByRole('status')).toHaveText('Copy unavailable');
+  const copied = await captureClipboard(page);
+  await links.click();
+  await expect.poll(copied).toBe('https://example.org/report');
+  await expect(saved.getByRole('status')).toHaveText('Links copied');
+  await saved.getByRole('button', {name:/^Replied /}).click();
+  await expect(saved.getByRole('button', {name:'Copy message link'})).toBeVisible();
 });
 
 test('keeps the reading position when scrolling during a history request', async ({page,harness}) => {

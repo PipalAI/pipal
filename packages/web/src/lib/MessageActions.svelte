@@ -19,13 +19,15 @@
 </script>
 
 <script lang="ts">
+  import type { WebSource } from '@pipal/core/contracts';
   import Icon from './Icon.svelte';
 
-  let { text, timestamp, messageId, queuedId, assistant = false }: {
+  let { text, timestamp, messageId, queuedId, sources, assistant = false }: {
     text: string;
     timestamp?: number;
     messageId?: string;
     queuedId?: string;
+    sources?: WebSource[];
     assistant?: boolean;
   } = $props();
   let copyLabel = $derived(assistant ? 'Copy Markdown' : queuedId ? 'Copy queued message' : 'Copy message');
@@ -71,12 +73,18 @@
 
 <div class={['actions', { assistant }]}>
   {#if !assistant}{@render timestampControl()}{/if}
-  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel}
+  {#if text.trim()}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel}
     aria-label={copyLabel} aria-describedby={queuedId} class={{ copied: feedback === 'Copied' }}>
     <Icon name={feedback === 'Copied' ? 'check' : 'copy'} />
   </button>{/if}
   {#if assistant}
     {@render timestampControl()}
+  {/if}
+  {#if sources?.length}
+    <button type="button" class={{ copied: feedback === 'Links copied' }}
+      onclick={async () => feedback = await copy(sources!.map(source => source.url).join('\n'), 'Links copied')}>
+      {feedback === 'Links copied' ? feedback : 'Copy source links'}
+    </button>
   {/if}
   <span role="status" class={{ 'visually-hidden': feedback !== 'Copy unavailable' }}>{feedback}</span>
 </div>

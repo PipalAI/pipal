@@ -154,6 +154,13 @@ export interface WebSearchActivity {
   url?: string;
   pattern?: string;
 }
+
+export function isCitationUrl(url: string) {
+  if (!/^https?:\/\//i.test(url) || /[\s\p{Cc}\p{Cf}\p{Cs}<>"\\]/u.test(url)) return false;
+  const parsed = URL.parse(url);
+  return parsed !== null && !parsed.username && !parsed.password;
+}
+
 export interface WebSource {
   url: string;
   title?: string;

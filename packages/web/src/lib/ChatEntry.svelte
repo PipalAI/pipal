@@ -16,7 +16,7 @@
 </script>
 
 <script lang="ts">
-  import type { ChatMessage } from '@pipal/core/contracts';
+  import { isCitationUrl, type ChatMessage } from '@pipal/core/contracts';
   import ToolActivity from './ToolActivity.svelte';
   import Mark from './Mark.svelte';
   import MessageActions from './MessageActions.svelte';
@@ -57,7 +57,7 @@
       {:else if msg.text}
         <div class="plain">{msg.text}</div>
       {/if}
-      {const sources = $derived(msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url)))}
+      {const sources = $derived(msg.sources?.filter(source => isCitationUrl(source.url)))}
       {#if sources?.length}
         <div class="sources">
           <strong>Sources</strong>
@@ -66,8 +66,8 @@
           {/each}</ul>
         </div>
       {/if}
-      {#if msg.id !== undefined && msg.text.trim()}
-        <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} assistant/>
+      {#if msg.id !== undefined && (msg.text || sources?.length)}
+        <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} {sources} assistant/>
       {/if}
     {/if}
   </article>
