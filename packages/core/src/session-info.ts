@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
-import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type Cursor, type EntryRecord, type UsageState } from '@earendil-works/pi-durable';
+import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type Cursor, type EntryId, type EntryRecord, type UsageState } from '@earendil-works/pi-durable';
 import { createCacheRebilledEstimate } from './cache-rebilled.ts';
 import type { SessionInfo } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
@@ -40,13 +40,10 @@ function usageTotals(usage: UsageState) {
   return totals;
 }
 
-export async function readSessionInfo(
-  conversation: Conversation, storage: string, cacheReadPrice: (provider: string, model: string) => number | undefined,
-  signal?: AbortSignal
-): Promise<SessionInfo> {
+function readLedger(conversation: Conversation) {
   // Capture usage and its ledger boundary together. Entries are immutable, so the
   // paged scan can release the commit line while a running conversation advances.
-  const { maxEntryId, usage, models, specialists } = await conversation.commit(async tx => {
+  return conversation.commit(async tx => {
     const maxEntryId = await tx.latestEntryId(conversation.id);
     const ledger = await tx.doc(UsageDoc, conversation.id);
     const models = Object.entries(ledger.models).map(([model, item]) => ({
@@ -66,23 +63,44 @@ export async function readSessionInfo(
     } while (cursor);
     return { maxEntryId, usage: usageTotals(ledger), models, specialists };
   }, context);
-  const counts = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0 };
-  const timing: SessionInfo['timing'] = { modelMs: 0, toolMs: 0 };
-  const estimate = createCacheRebilledEstimate(cacheReadPrice);
-  if (maxEntryId !== undefined) {
-    // Each row can include full-resolution model input for an attachment turn.
-    const pages = readPages(cursor => conversation.entries({ order: 'ascending', maxEntryId }, 16, cursor, context), signal);
-    for await (const entries of pages) {
-      for (const entry of entries) {
-        countActivity(counts, timing, entry);
-        estimate.add(entry);
+}
+
+export function createSessionInfoReader(storage: string, cacheReadPrice: (provider: string, model: string) => number | undefined) {
+  // Keep only the latest chat's counters. Ledgers can change without new entries (e.g. delegated work).
+  let latest = 0;
+  let last: {
+    id: Conversation['id']; through: EntryId; counts: SessionInfo['messages']; timing: SessionInfo['timing'];
+    estimate: ReturnType<typeof createCacheRebilledEstimate>;
+  } | undefined;
+  return async (conversation: Conversation, signal?: AbortSignal): Promise<SessionInfo> => {
+    signal?.throwIfAborted();
+    const request = ++latest;
+    const { maxEntryId, usage, models, specialists } = await readLedger(conversation);
+    signal?.throwIfAborted();
+    const prior = last?.id === conversation.id && last.through <= (maxEntryId ?? 0) ? last : undefined;
+    const counts = prior ? { ...prior.counts } : { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0 };
+    const timing = prior ? { ...prior.timing } : { modelMs: 0, toolMs: 0 };
+    const estimate = prior?.estimate.copy() ?? createCacheRebilledEstimate(cacheReadPrice);
+    if (maxEntryId !== undefined && maxEntryId !== prior?.through) {
+      // Each row can include full-resolution model input for an attachment turn.
+      const minEntryId = ((prior?.through ?? 0) + 1) as EntryId;
+      const pages = readPages(cursor => conversation.entries({ order: 'ascending', minEntryId, maxEntryId }, 16, cursor, context), signal);
+      for await (const entries of pages) {
+        for (const entry of entries) {
+          countActivity(counts, timing, entry);
+          estimate.add(entry);
+        }
+      }
+      // A slow scan of another chat must not evict a newer result, even a cache hit.
+      if (request === latest) {
+        last = { id: conversation.id, through: maxEntryId, counts, timing, estimate };
       }
     }
-  }
-  const uncached = usage.input + usage.cacheWrite;
-  const tokens = {
-    input: uncached + usage.cacheRead, cached: usage.cacheRead, uncached, output: usage.output, total: usage.total
+    const uncached = usage.input + usage.cacheWrite;
+    const tokens = {
+      input: uncached + usage.cacheRead, cached: usage.cacheRead, uncached, output: usage.output, total: usage.total
+    };
+    return { id: String(conversation.id), storage, messages: { ...counts }, timing: { ...timing }, tokens, cost: usage.cost, models,
+      ...(specialists.count && { specialists }), cacheRebilled: { ...estimate.totals } };
   };
-  return { id: String(conversation.id), storage, messages: counts, timing, tokens, cost: usage.cost, models,
-    ...(specialists.count && { specialists }), cacheRebilled: estimate.totals };
 }

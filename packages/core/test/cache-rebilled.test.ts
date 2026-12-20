@@ -1,3 +1,7 @@
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { createRegistry, Harness, MemoryStorage, UsageDoc } from '@earendil-works/pi-durable';
+import { createSessionInfoReader } from '../src/session-info.ts';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
 import { createCacheRebilledEstimate } from '../src/cache-rebilled.ts';
@@ -47,4 +51,51 @@ it('preserves counts when the model for a full miss has no catalog price', () =>
   tracker.add(response(3000));
   tracker.add(response(2000, 1000));
   expect(tracker.totals).toEqual({ misses: 2, tokens: 5000, cost: null });
+});
+
+it('refreshes spend independently and resumes the cache estimate at the next entry', async () => {
+  const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
+  try {
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
+    const read = createSessionInfoReader('', () => 0.5);
+    const scan = vi.spyOn(conv, 'entries');
+    const first = await conv.commit(tx => tx.appendEntry(conv.id, response(0, 4096)), context);
+    expect((await read(conv)).messages.total).toBe(1);
+    scan.mockClear();
+    // A summary attempt can change the ledger without producing a transcript entry.
+    await conv.commit(async tx => {
+      (await tx.doc(UsageDoc, conv.id)).models['openai/first'] = response(3000).model[0].usage;
+    }, context);
+    expect((await read(conv)).tokens.total).toBe(3000);
+    expect(scan).not.toHaveBeenCalled();
+    await conv.commit(tx => tx.appendEntry(conv.id, response(5000)), context);
+    expect(await read(conv)).toMatchObject({ messages: { total: 2 }, cacheRebilled: { misses: 1, tokens: 4096 } });
+    expect(scan.mock.calls[0][0].minEntryId).toBe(first.id + 1);
+  } finally { await harness.close(context); }
+});
+
+it('keeps the newest chat warm when an earlier scan finishes last', async () => {
+  const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
+  try {
+    const create = () => harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
+    const a = await create(), b = await create();
+    await a.commit(tx => tx.appendEntry(a.id, response(4000)), context);
+    await b.commit(tx => tx.appendEntry(b.id, response(8000)), context);
+    const read = createSessionInfoReader('', () => 0.5);
+    const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const entries = a.entries.bind(a);
+    vi.spyOn(a, 'entries').mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return entries(...args);
+    });
+    const slow = read(a);
+    await started.promise;
+    const current = await read(b);
+    resume.resolve();
+    expect((await slow).id).toBe(String(a.id));
+    const scan = vi.spyOn(b, 'entries');
+    expect(await read(b)).toEqual(current);
+    expect(scan).not.toHaveBeenCalled();
+  } finally { await harness.close(context); }
 });

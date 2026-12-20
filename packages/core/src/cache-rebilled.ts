@@ -3,11 +3,11 @@ import { CompactionEntry, ResetEntry, type EntryRecord } from '@earendil-works/p
 // Pi coding-agent 1.6's cache-stats.ts treats up to 1,024 tokens as cache breakpoint noise.
 const noiseFloor = 1024;
 
-export function createCacheRebilledEstimate(cacheReadPrice: (provider: string, model: string) => number | undefined) {
-  const totals: { tokens: number; misses: number; cost: number | null } = { tokens: 0, misses: 0, cost: 0 };
-  let previousPrompt = 0;
-  let reportedCache = false;
-
+export function createCacheRebilledEstimate(
+  cacheReadPrice: (provider: string, model: string) => number | undefined,
+  previousPrompt = 0, reportedCache = false,
+  totals: { tokens: number; misses: number; cost: number | null } = { tokens: 0, misses: 0, cost: 0 }
+) {
   function add(entry: Pick<EntryRecord, 'kind' | 'model'>) {
     if (entry.kind === CompactionEntry.kind || entry.kind === ResetEntry.kind) {
       previousPrompt = 0;
@@ -45,5 +45,8 @@ export function createCacheRebilledEstimate(cacheReadPrice: (provider: string, m
       totals.cost += missed * Math.max(0, paidRate - readRate);
     }
   }
-  return { add, totals };
+  function copy() {
+    return createCacheRebilledEstimate(cacheReadPrice, previousPrompt, reportedCache, { ...totals });
+  }
+  return { add, totals, copy };
 }

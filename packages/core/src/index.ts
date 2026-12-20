@@ -31,7 +31,7 @@ import {
   topLevelPages, type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
-import { readSessionInfo } from './session-info.ts';
+import { createSessionInfoReader } from './session-info.ts';
 import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
@@ -384,6 +384,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return requests;
   }
   const databasePath = resolve(options.dataDir, 'durable.sqlite');
+  const readSessionInfo = createSessionInfoReader(databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead);
   settings({ thinkingLevel: agent.thinkingLevel });
   const harness = await Harness.open(await openNodeSqliteStorage(databasePath), {
     models: providers.models, registry, setTimer: wallClockTimer,
@@ -1246,7 +1247,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       return data;
     },
     async sessionInfo(id: string, signal?: AbortSignal) {
-      return readSessionInfo(await find(id), databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead, signal);
+      return readSessionInfo(await find(id), signal);
     },
     /** Decide the request that `task` waits on, only while it sleeps on `park`, the park of the request the user saw. */
     async approveWorkspace(id: string, task: string, allow: boolean, park: number) {
