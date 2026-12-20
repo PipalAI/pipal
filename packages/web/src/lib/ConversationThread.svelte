@@ -91,13 +91,15 @@
 
   async function loadLater({ currentTarget: button }: MouseEvent & { currentTarget: HTMLButtonElement }) {
     const gap = button.parentElement!;
-    const last = gap.previousElementSibling;
-    const keyboard = button.matches(':focus-visible');
+    // A trailing tool may be replaced by a group as this page joins the previous one.
+    const flow = gap.parentElement!;
+    const index = button.matches(':focus-visible') ? Array.prototype.indexOf.call(flow.children, gap) : -1;
+    const top = transcript.scrollTop;
     await loadHistory(signal => chat.readExcerpt(selected, signal));
-    if (!keyboard || lifetime.signal.aborted) return;
+    if (index < 0 || lifetime.signal.aborted) return;
     await tick();
-    if (document.activeElement !== document.body) return;
-    const first = last?.nextElementSibling;
+    if (owner.messageJump || transcript.scrollTop !== top || document.activeElement !== document.body) return;
+    const first = flow.children[index] ?? flow.lastElementChild;
     if (first instanceof HTMLElement && first !== gap) {
       first.tabIndex = -1;
       first.focus();
