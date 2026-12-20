@@ -235,6 +235,53 @@ it('keeps the failure category of a scheduled model request after a later messag
   expect(JSON.stringify([failed, routines, log.mock.calls])).not.toContain(secret);
 });
 
+it('keeps failures and continuation offsets in the summary without shortening live tool results', async () => {
+  const middle = 'middle of output';
+  const extension = defineExtension({ name: 'test.tools', tools: [
+    defineTool({
+      name: 'bash', description: 'Test shell', parameters: obj({}), replay: 'unsafe',
+      async execute(_args, api) {
+        api.output('Build started\n' + 'ok\n'.repeat(500) + middle + '🐛'.repeat(1000) + '\nFailed check: version mismatch');
+        return { isError: true, diagnostics: [{ severity: 'error', message: 'Project command exited with code 19.' }] };
+      }
+    }),
+    defineTool({
+      name: 'read', description: 'Test read', parameters: obj({}), replay: 'safe',
+      async execute() {
+        return { output: [{ type: 'text', text: 'line\n'.repeat(2000) }],
+          diagnostics: [{ severity: 'info', message: 'Showing lines 1-2000 of 2301. Use offset=2001 to continue.' }] };
+      }
+    })
+  ] });
+  let summary = '', live = '';
+  const options: Partial<RuntimeOptions> = { extensions: [extension], mockResponse: ctx => {
+    const last = ctx.messages.at(-1)!;
+    if (getCurrentSystemPrompt(ctx.messages).includes('context summarization assistant')) summary = contentText(last.content);
+    else if (last.role === 'toolResult') live = ctx.messages.filter(m => m.role === 'toolResult').map(m => contentText(m.content)).join('\n');
+    else if (last.role === 'user' && inputText(last) === 'Check.') {
+      return fauxAssistantMessage([fauxToolCall('bash', {}), fauxToolCall('read', {})], { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('Done.');
+  } };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Check.', 'check');
+  await settled(runtime, id);
+  expect(live).toContain(middle);
+  await runtime.close();
+  await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, reserveTokens: 128000, backgroundTokens: 0 } });
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.submit(id, 'Continue.', 'compact');
+  await settled(runtime, id);
+  expect(summary).toContain('[bash failed]');
+  expect(summary).toContain('Build started');
+  expect(summary).toContain('Failed check: version mismatch');
+  expect(summary).toContain('Project command exited with code 19.');
+  expect(summary).toContain('Use offset=2001 to continue.');
+  expect(summary).not.toContain(middle);
+  expect(summary.isWellFormed()).toBe(true);
+});
+
 it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backoff and its last failure independently of the run', async mode => {
   const blocking = mode !== 'background';
   const trigger = mode === 'overflow' ? 'overflow' : 'threshold';

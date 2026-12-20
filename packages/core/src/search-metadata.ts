@@ -70,13 +70,11 @@ export function withCitations(message: AssistantMessage, budget?: ReturnType<typ
   return { ...message, content };
 }
 
-// Share one allowance across a summary. Keep the newest attribution for repeated links.
-export function withSummaryCitations(messages: readonly Message[]) {
-  const result = messages.slice();
+// Add links to the summary copy only. Keep the newest attribution for repeated links.
+export function addSummaryCitations(messages: Message[]) {
   const budget = citationBudget();
-  for (let i = result.length - 1; i >= 0 && budget.seen.size < maxCitations; i--) {
-    const message = result[i];
-    if (message.role === 'assistant') result[i] = withCitations(message, budget);
+  for (let i = messages.length - 1; i >= 0 && budget.seen.size < maxCitations; i--) {
+    const message = messages[i];
+    if (message.role === 'assistant') messages[i] = withCitations(message, budget);
   }
-  return result;
 }

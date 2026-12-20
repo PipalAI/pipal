@@ -1,10 +1,26 @@
+import type { Message } from '@earendil-works/pi-ai';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
 import { workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
-import { withCitations, withSummaryCitations } from './search-metadata.ts';
+import { addSummaryCitations, withCitations } from './search-metadata.ts';
+
+// Pi serializes only the first 2,000 characters of a tool result for compaction,
+// dropping isError and often the final diagnostics (exit status, next offset).
+function summaryToolResult(message: Message): Message {
+  if (message.role !== 'toolResult') return message;
+  const limit = 2000;
+  const side = (limit - 50) / 2; // Leave room for the omission notice.
+  const output = contentText(message.content);
+  if (!message.isError && output.length <= limit) return message;
+  const text = message.isError ? `[${message.toolName} failed]\n${output}` : output;
+  const excerpt = text.length <= limit ? text
+    : `${text.slice(0, side)}\n[... ${text.length - 2 * side} characters omitted ...]\n${text.slice(-side)}`.toWellFormed();
+  return { ...message, content: [{ type: 'text', text: excerpt }] };
+}
 
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
@@ -38,7 +54,9 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
     ],
     hooks: [hook(CompactionTask, {
       beforeSummarize({ messages }) {
-        return { messages: withSummaryCitations(messages) };
+        const summary = messages.map(summaryToolResult);
+        addSummaryCitations(summary);
+        return { messages: summary };
       }
     }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
