@@ -11,18 +11,58 @@ export function slashCommands(actions: Action[], execute: (action: Action) => vo
 
 const chatDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
-export function switcherItems(actions: Action[], rows: ConversationSummary[], selected: string,
-  choose: (row: ConversationSummary) => void): SwitcherItem[] {
-  const items: SwitcherItem[] = [];
-  for (const row of rows) {
-    items.push({ id: 'chat:' + row.id, group: 'Chats', label: row.title,
-      detail: [row.id === selected ? 'Current' : '', row.archived ? 'Archived' : '', chatDate.format(row.createdAt)].filter(Boolean).join(' · '),
-      run: () => choose(row) });
+// Exact names and prefixes lead. Initials and other subsequences still find longer titles.
+function match(query: string, value: string) {
+  const text = value.toLowerCase();
+  if (text === query) return 4;
+  if (text.startsWith(query)) return 3;
+  if (text.includes(query)) return 2;
+  let end = -1;
+  for (const letter of query) {
+    end = text.indexOf(letter, end + 1);
+    if (end < 0) return 0;
   }
+  return 1 + query.length / (end + 2);
+}
+
+export function switcherItems(actions: Action[], rows: ConversationSummary[], selected: string,
+  choose: (row: ConversationSummary) => void) {
+  const commands: SwitcherItem[] = [];
   for (const action of actions) {
     if (action.available === false) continue;
-    items.push({ id: 'action:' + (action.command ?? action.label), group: 'Actions',
+    commands.push({ id: 'action:' + (action.command ?? action.label), group: 'Actions',
       label: action.label, detail: action.command, run: action.run });
   }
-  return items;
+
+  // Adjacent chats often share a local day. Its length can change with daylight saving.
+  let start = Infinity, end = -Infinity, date = '';
+  function chat(row: ConversationSummary): SwitcherItem {
+    const time = row.createdAt;
+    if (time < start || time >= end) {
+      const day = new Date(time);
+      start = day.setHours(0, 0, 0, 0);
+      end = day.setHours(24, 0, 0, 0);
+      date = chatDate.format(time);
+    }
+    return { id: 'chat:' + row.id, group: 'Chats', label: row.title,
+      detail: (row.id === selected ? 'Current · ' : '') + (row.archived ? 'Archived · ' : '') + date,
+      run: () => choose(row) };
+  }
+
+  // Only text search needs the full history, including searchable status and date labels.
+  let all: SwitcherItem[] | undefined;
+  return (needle: string) => {
+    if (!needle) return rows.slice(0, 6).map(chat).concat(commands);
+    const candidates = needle.startsWith('/') ? commands.filter(item => item.detail?.startsWith('/'))
+      : all ??= rows.map(chat).concat(commands);
+    const matches: { item: SwitcherItem; score: number }[] = [];
+    for (const item of candidates) {
+      let score = match(needle, item.label);
+      // Even an exact detail match only scores two.
+      if (score < 2 && item.detail) score = Math.max(score, match(needle, item.detail) / 2);
+      if (score > 0) matches.push({ item, score });
+    }
+    const ranked = matches.sort((a, b) => b.score - a.score).map(result => result.item);
+    return Array.from(Map.groupBy(ranked, item => item.group).values()).flat();
+  };
 }

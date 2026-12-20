@@ -8,20 +8,6 @@
   }
 
   const icons = { Chats: 'chats', Actions: 'action', Extensions: 'action' } as const;
-
-  // Exact names and prefixes lead. Initials and other subsequences still find longer titles.
-  function match(query: string, value: string) {
-    const text = value.toLowerCase();
-    if (text === query) return 4;
-    if (text.startsWith(query)) return 3;
-    if (text.includes(query)) return 2;
-    let end = -1;
-    for (const letter of query) {
-      end = text.indexOf(letter, end + 1);
-      if (end < 0) return 0;
-    }
-    return 1 + query.length / (end + 2);
-  }
 </script>
 
 <script lang="ts">
@@ -29,7 +15,7 @@
   import Icon from './Icon.svelte';
 
   let { items, shortcut, select, close, searchExtensions }: {
-    items: SwitcherItem[]; searchExtensions: (query: string) => Promise<SwitcherItem[]>; shortcut: string; select: (item: SwitcherItem) => void; close: () => void;
+    items: (needle: string) => SwitcherItem[]; searchExtensions: (query: string) => Promise<SwitcherItem[]>; shortcut: string; select: (item: SwitcherItem) => void; close: () => void;
   } = $props();
   const id = $props.id();
   let dialog: HTMLDialogElement;
@@ -50,17 +36,9 @@
     return () => clearTimeout(timer);
   });
   let needle = $derived(query.trim().toLowerCase());
-  let ranked = $derived.by(() => {
-    if (!needle) return items;
-    const candidates = needle.startsWith('/') ? items.filter(item => item.group === 'Actions' && item.detail?.startsWith('/')) : items;
-    return candidates.map(item => ({
-      item,
-      score: Math.max(match(needle, item.label), item.detail ? match(needle, item.detail) / 2 : 0)
-    })).filter(result => result.score > 0).sort((a, b) => b.score - a.score).map(result => result.item);
-  });
+  let ranked = $derived(items(needle));
   // Keyboard navigation uses the full group order, including unmounted matches.
-  let visible = $derived(Array.from(Map.groupBy(ranked.concat(extra), item => item.group), ([group, rows]) =>
-    !needle && group === 'Chats' ? rows.slice(0, 6) : rows).flat());
+  let visible = $derived(extra.length ? ranked.concat(extra) : ranked);
   const batchSize = 48;
   let start = $state(0);
   let end = $state(batchSize);
