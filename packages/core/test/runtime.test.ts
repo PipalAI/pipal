@@ -341,7 +341,7 @@ it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backof
   } finally { release.resolve(); }
 });
 
-it('resumes the stopped reply when a background summary finished later', async () => {
+it.each(['before', 'after'])('resumes the stopped reply when a background summary finishes %s Stop', async when => {
   let runtime = await open();
   const { id } = await runtime.create();
   await runtime.submit(id, 'Review yesterday’s dispatches.', 'seed');
@@ -350,26 +350,37 @@ it('resumes the stopped reply when a background summary finished later', async (
   await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, backgroundTokens: 128000 } });
 
   const release = Promise.withResolvers<void>();
-  let prompt = '';
+  let resumed: string[][] = [];
   runtime = await open({ dataDir: roots[0], mockResponse: async ctx => {
     if (getCurrentSystemPrompt(ctx.messages).includes('context summarization assistant')) {
       await release.promise;
       return fauxAssistantMessage('Saved summary.');
     }
-    prompt = inputText(ctx.messages.findLast(m => m.role === 'user'));
+    const prompt = inputText(ctx.messages.findLast(m => m.role === 'user'));
+    resumed = ctx.messages.filter(m => m.role !== 'system').map(m => [m.role, contentText(m.content)]);
     return fauxAssistantMessage(prompt === 'Write the handoff.' ? 'Queue 7142. ' + 'Verified dispatch.\n'.repeat(500) : 'Remaining rows.');
   } });
   try {
     await runtime.submit(id, 'Write the handoff.', 'report');
     const running = await until(runtime, id, 'partial reply and summary', s => s.partial.includes('Queue 7142') && s.compactions?.length ? s : undefined);
+    if (when === 'before') {
+      release.resolve();
+      await until(runtime, id, 'queued summary', s => s.status === 'running' && !s.compactions?.length || undefined);
+    }
     await runtime.stop(id, running.runId);
   } finally { release.resolve(); }
-  const saved = await until(runtime, id, 'saved summary', s => s.messages.at(-1)?.text.includes('Saved summary.') ? s : undefined);
-  const partial = saved.messages.at(-2)!.text;
+  const saved = when === 'before' ? await settled(runtime, id)
+    : await until(runtime, id, 'saved summary', s => s.messages.at(-1)?.text.includes('Saved summary.') ? s : undefined);
+  const partial = saved.messages.findLast(m => m.role === 'assistant')!.text;
   expect(partial).toContain('Queue 7142');
   await runtime.resume(id, saved.resumableRunId!);
   expect((await settled(runtime, id)).status).toBe('idle');
-  expect(prompt).toContain(JSON.stringify(partial));
+  expect(resumed).toEqual([
+    ['user', expect.stringContaining('Saved summary.')],
+    ['user', expect.stringContaining('Write the handoff.')],
+    ['assistant', expect.stringContaining(partial)],
+    ['user', expect.stringContaining('Continue the previous request')]
+  ]);
 });
 
 it('ends an overflow after streamed text without compacting or replaying the request', async () => {
@@ -958,7 +969,7 @@ it('gives a streaming reply one finishing window and resumes from its saved text
         ...fauxAssistantMessage('Here is the patch.\n' + '+more patch text\n'.repeat(1000)),
         pipal: { version: 1, sources: [{ url: 'https://example.org/patch', title: 'External page' }] }
       };
-      resumedPrompt = contentText(users.at(-1)!.content);
+      resumedPrompt = contentText(ctx.messages.findLast(m => m.role === 'assistant')!.content);
       return fauxAssistantMessage('Remaining patch lines.');
     }
   };
@@ -988,7 +999,7 @@ it('gives a streaming reply one finishing window and resumes from its saved text
   expect(done.resumableRunId).toBeUndefined();
   expect(done.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Make a patch.', 'Resume response']);
   expect(done.messages.at(-1)?.text).toBe('Remaining patch lines.');
-  expect(resumedPrompt).toContain(JSON.stringify(partial));
+  expect(resumedPrompt).toContain(partial);
   expect(resumedPrompt).toContain('https://example.org/patch');
   expect(resumedPrompt).not.toContain('External page');
   expect(await runtime.search('resume')).toMatchObject([{ id, snippet: 'Resume response', messageId: done.messages.at(-2)!.id }]);

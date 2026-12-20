@@ -1,12 +1,45 @@
-import type { Message } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Message, TextContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
-import { workspaceName } from './contracts.ts';
+import { messageLimit, workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
-import { addSummaryCitations, withCitations } from './search-metadata.ts';
+import { addSummaryCitations, citationNote, withCitations } from './search-metadata.ts';
+
+// Keep the excerpt and the Resume input in one entry. A summary can be queued
+// ahead of that entry, so the start of the run need not be the user's input.
+type Draft = TextContent & { interrupted?: Pick<AssistantMessage, 'api' | 'provider' | 'model' | 'timestamp'> };
+export function resumeInput(partial?: AssistantMessage) {
+  const prompt = 'Continue the previous request from the saved results and the end of any interrupted reply. Do not repeat completed actions. Check the workspace before retrying an interrupted action.';
+  if (!partial) return prompt;
+  const tail = contentText(partial.content).slice(-messageLimit / 2).toWellFormed();
+  const excerpt = tail + citationNote(partial, tail);
+  if (!excerpt.trim()) return prompt;
+  const { api, provider, model, timestamp } = partial;
+  const draft: Draft = { type: 'text', text: '[Interrupted reply]\n' + excerpt, interrupted: { api, provider, model, timestamp } };
+  return [draft, { type: 'text' as const, text: prompt }];
+}
+
+// Restore only visible assistant text for both generation and summarization.
+function modelMessages(messages: readonly Message[], project: (message: Message) => Message) {
+  const result: Message[] = [];
+  for (let message of messages) {
+    if (message.role === 'user' && Array.isArray(message.content)) {
+      const first = message.content[0];
+      const draft: Draft | undefined = first?.type === 'text' ? first : undefined;
+      if (draft?.interrupted) {
+        const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        result.push({ ...draft.interrupted, role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: draft.text }],
+          usage: { ...tokens, totalTokens: 0, cost: { ...tokens, total: 0 } } });
+        message = { ...message, content: message.content.slice(1) };
+      }
+    }
+    result.push(project(message));
+  }
+  return result;
+}
 
 // Pi serializes only the first 2,000 characters of a tool result for compaction,
 // dropping isError and often the final diagnostics (exit status, next offset).
@@ -54,9 +87,15 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
     ],
     hooks: [hook(CompactionTask, {
       beforeSummarize({ messages }) {
-        const summary = messages.map(summaryToolResult);
+        const summary = modelMessages(messages, summaryToolResult);
         addSummaryCitations(summary);
         return { messages: summary };
+      }
+    }), hook(GenerationTask, {
+      // Pi can continue after a hook fails. Restore roles before the budget lookup.
+      beforeRequest({ messages }) {
+        return { messages: modelMessages(messages, message => message.role === 'user' ? withRequestTime(message)
+          : message.role === 'assistant' ? withCitations(message) : message) };
       }
     }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
@@ -71,8 +110,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
           return { available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);
-        const request = messages.map(message => message.role === 'user' ? withRequestTime(message)
-          : message.role === 'assistant' ? withCitations(message) : message);
+        const request = messages.slice();
         if (modelId) {
           // Keep Pi's leading tool declarations and a stable prefix across turns. Only the request sees this section.
           const identity = `Pipal configured ${modelId} with thinking set to ${thinkingLevel ?? 'Auto'} for this request. The provider may resolve this ID to another model.`;

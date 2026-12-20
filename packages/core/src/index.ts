@@ -6,7 +6,6 @@ import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
-import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
@@ -15,8 +14,8 @@ import {
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
-import { citationNote, readSearchMetadata } from './search-metadata.ts';
-import { createTurnContext } from './turn-budget.ts';
+import { readSearchMetadata } from './search-metadata.ts';
+import { createTurnContext, resumeInput } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, TextFile, ThinkingLevel,
@@ -1111,13 +1110,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (!attempt || attempt.taskId !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
         }
-        let content = 'Continue the previous request from the saved conversation and tool results. Check the workspace before retrying an interrupted action.';
-        // Pi omits aborted and failed assistant messages. Carry only visible text and citations forward.
-        if (attempt.partial) {
-          const tail = contentText(attempt.partial.content).slice(-messageLimit / 2).toWellFormed();
-          content += citationNote(attempt.partial, tail);
-          if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
-        }
+        const content = resumeInput(attempt.partial);
         const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } }, meta.routineWorkspace);
         return { id: receipt, fresh: true };
       }, context);

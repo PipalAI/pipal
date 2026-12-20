@@ -242,7 +242,9 @@ it('publishes the first text early, throttles later text and resumes after Stop'
   await runtime.resume(id, saved.resumableRunId!);
   await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
   expect(requests).toHaveLength(2);
-  expect(JSON.stringify(requests[1].body.input)).toContain('First words again');
+  const input = requests[1].body.input as { role: string }[];
+  expect(JSON.stringify(input.findLast(m => m.role === 'assistant'))).toContain('First words again');
+  expect(JSON.stringify(input.filter(m => m.role === 'user'))).not.toContain('First words again');
 });
 
 it('uses the two durable retries when the stream repeatedly ends after empty framing', async () => {
@@ -344,7 +346,9 @@ it('resumes a disconnected draft once after a restart and model switch, keeping 
   expect(duplicate).toEqual(first);
   await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
   expect(requests).toHaveLength(3);
-  const history = JSON.stringify(requests[2].body.messages);
+  const messages = requests[2].body.messages as { role: string }[];
+  const history = JSON.stringify(messages);
+  expect(JSON.stringify(messages.findLast(m => m.role === 'assistant'))).toContain('Next check row 843');
   expect(history.match(/Receipt Q-372/g)).toHaveLength(1);
   expect(history.match(/Next check row 843/g)).toHaveLength(1);
   expect(history).toContain(citation.url);
