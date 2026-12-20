@@ -8,7 +8,8 @@ it('resolves one-off local times and rejects missing or ambiguous daylight-savin
   const next = (localTime: string, timezone: string = zone) => nextOccurrence({ kind: 'once', localTime, timezone }, at('2027-01-01Z'));
   expect(next('2027-03-15T09:00')).toBe(at('2027-03-15T13:00:00Z'));
   expect(next('2027-03-15T09:00', 'Asia/Kolkata')).toBe(at('2027-03-15T03:30:00Z'));
-  for (const time of ['2027-03-14T02:30', '2027-11-07T01:30', '2027-02-31T12:00', '2027-05-04T12:00Z']) {
+  expect(next('2027-03-15T09:00:59.999')).toBe(at('2027-03-15T13:00:59.999Z'));
+  for (const time of ['2027-03-14T02:30', '2027-11-07T01:30', '2027-02-31T12:00', '2027-05-04T12:00Z', '2027-03-15T09:00:60']) {
     expect(() => next(time)).toThrow(/unambiguous/);
   }
   expect(() => next('2026-01-01T00:00')).toThrow(/future/);

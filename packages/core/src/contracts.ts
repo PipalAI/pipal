@@ -74,7 +74,8 @@ export type RoutineGroup = {
   conversationId: string; title: string; archived: boolean; routines: Routine[];
 };
 
-export const localTimePattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/;
+// Temporal silently maps second 60 to 59. A reminder must keep the exact time requested.
+export const localTimePattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::([0-5]\d)(?:\.(\d{1,3}))?)?$/;
 
 // Browsers omit zero seconds and trailing fractional zeros from datetime-local values.
 function localTimeKey(time: string) {
