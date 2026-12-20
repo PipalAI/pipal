@@ -60,7 +60,41 @@ it('makes one keyless Exa call and bounds results, URLs, titles and excerpts', a
     jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'web_search_exa', arguments: { query: 'API docs', numResults: 5 } }
   });
-  expect(results).toEqual(Array(4).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500) }));
+  expect(results).toEqual(Array(4).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500), truncated: true }));
+});
+
+it('keeps Exa hits separate when publication and author lines are missing', async () => {
+  const url = 'https://archive.example.org/calendar';
+  const final = 'https://bulletin.example.org/calendar';
+  const excerpt = 'Tentative opening June 1.\n\n---\n\nTitle: Page text\nURL: https://example.org/\nOrdinary text';
+  const hit = 'Title: Final\nURL: ' + final + '\nHighlights:\nOpening moved to July 15.';
+  request.mockResolvedValueOnce(Response.json(exaReply([
+    exaHit('Draft', url, 'Highlights:\n' + excerpt, '2026-01-01'), hit,
+    'Title: Update\nURL: ' + final + '/update\nPublished: 2026-07-14\nText: Doors at noon.'
+  ].join('\n\n---\n\n')))).mockResolvedValueOnce(Response.json(exaReply(hit)));
+  const second = { title: 'Final', url: final, excerpt: 'Opening moved to July 15.' };
+  await expect(invoke('search_public_web', { query: 'calendar' })).resolves.toEqual({
+    results: [
+      { title: 'Draft', url, published: '2026-01-01', excerpt }, second,
+      { title: 'Update', url: final + '/update', published: '2026-07-14', excerpt: 'Doors at noon.' }
+    ]
+  });
+  await expect(invoke('search_public_web', { query: 'calendar' })).resolves.toEqual({ results: [second] });
+});
+
+it('marks clipped Exa excerpts and avoids cutting a number into a different price', async () => {
+  const url = 'https://bulletin.example.org/prices';
+  const prefix = 'x'.repeat(1488) + ' Rate is';
+  request.mockResolvedValue(Response.json(exaReply([
+    exaHit('Clipped', url, 'Text: ' + prefix + ' $100 per visitor.'),
+    exaHit('Complete', url, 'Text: ' + prefix + ' $10')
+  ].join('\n\n---\n\n'))));
+  await expect(invoke('search_public_web', { query: 'rates' })).resolves.toEqual({
+    results: [
+      { title: 'Clipped', url, excerpt: prefix, truncated: true },
+      { title: 'Complete', url, excerpt: prefix + ' $10' }
+    ]
+  });
 });
 
 it('keeps Exa publication dates with their sources, preserving precision and offsets', async () => {

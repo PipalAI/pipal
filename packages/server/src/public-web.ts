@@ -12,6 +12,7 @@ const maxQueryLength = 400;
 const maxUrlLength = 4096;
 const maxResponseBytes = 1024 * 1024;
 const maxResults = 5;
+const maxExcerptChars = 1500;
 const maxPageChars = 24_000;
 const exaRequestId = 1;
 const exaReply = compile(obj({
@@ -100,9 +101,9 @@ async function readExaReplyEvent(body: AsyncIterable<Uint8Array>) {
   throw new Error('Exa did not return a search reply.');
 }
 
-// Exa renders one text block with a header for each hit. Only a full header
-// after its record separator starts another hit. Excerpt lines remain page text.
-const exaHitHeader = /(?:^|\n\n---\n\n)Title: ([^\n]*)\nURL: ([^\n]*)\nPublished:([^\n]*)\nAuthor: [^\n]*(?=\n|$)/g;
+// A page can itself contain Title and URL lines. Require a record boundary,
+// and when the author is missing require an explicit excerpt marker.
+const exaHitHeader = /(?:^|\n\n---\n\n)Title: ([^\n]*)\nURL: ([^\n]*)(?:\nPublished:([^\n]*))?(?:\nAuthor: [^\n]*|(?=\nHighlights:\n|\nText: ))/g;
 
 // Validate the provider's ISO date or timestamp without inventing a time or changing its offset.
 function publicationDate(raw: string) {
@@ -113,6 +114,14 @@ function publicationDate(raw: string) {
     else Temporal.PlainDateTime.from(value);
     return value;
   } catch { return; }
+}
+
+// Prefer a nearby word boundary to avoid turning "$100" into "$10".
+function searchExcerpt(text: string) {
+  if (text.length <= maxExcerptChars) return { excerpt: text };
+  const prefix = text.slice(0, maxExcerptChars);
+  const excerpt = /\s/.test(text[maxExcerptChars]) ? prefix : prefix.replace(/\s\S{1,80}$/, '');
+  return { excerpt: excerpt.trimEnd().toWellFormed(), truncated: true };
 }
 
 function exaSearchResults(reply: ReturnType<typeof parseExaReply>) {
@@ -128,12 +137,12 @@ function exaSearchResults(reply: ReturnType<typeof parseExaReply>) {
   const hits = [...output.matchAll(exaHitHeader)];
   if (!hits.length) throw new Error('Exa returned an invalid search result.');
   return hits.slice(0, maxResults).flatMap((header, index) => {
-    const [prefix, title, source, published] = header;
+    const [prefix, title, source, published = ''] = header;
     const url = publicUrl(source.trim());
     if (!url) return [];
     const excerpt = output.slice(header.index + prefix.length, hits[index + 1]?.index)
       .replace(/^\n(?:Highlights:\n|Text: )/, '').trim().replace(/\n{3,}/g, '\n\n');
-    return [{ title: title.trim().slice(0, 256), url, published: publicationDate(published), excerpt: excerpt.slice(0, 1500) }];
+    return [{ title: title.trim().slice(0, 256).toWellFormed(), url, published: publicationDate(published), ...searchExcerpt(excerpt) }];
   });
 }
 
