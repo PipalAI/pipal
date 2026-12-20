@@ -176,7 +176,7 @@
           {/if}
           <ul>
             {#each group.routines as item (item.id)}
-              {@const labelId = 'routine-' + item.id}
+              {const labelId = $derived('routine-' + item.id)}
               <li data-routine={item.id}>
                 <div class="routine-title"><h3 id={labelId}>{item.name}</h3>
                   {#if item.state !== 'active'}<span class="state">{item.state === 'paused' ? 'Paused' : 'Finished'}</span>{/if}
@@ -191,12 +191,12 @@
                   {/if}
                 {/if}
                 {#if item.nextRunAt !== null}
-                  {@const due = item.nextRunAt <= Date.now()}
+                  {const due = $derived(item.nextRunAt <= Date.now())}
                   <p class="status">{item.condition ? (due ? 'Check due' : 'Next check') : (due ? 'Due' : 'Next run')} · {formatRoutineTime(item.nextRunAt, item.schedule.timezone)}{due ? ' · waiting to start' : ''}</p>
                 {/if}
                 <!-- A waiting run's workspace request shows in its chat, on the request's tool or a delegated task. -->
                 {#if item.lastRun}
-                  {@const run = item.lastRun}
+                  {const run = $derived(item.lastRun)}
                   <p class="status">Last run · {formatRoutineTime(run.scheduledAt, item.schedule.timezone)} ·
                     {#if run.status === 'waiting'}
                       <strong class="waiting">{describeRoutineRun(run)}</strong>

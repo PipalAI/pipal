@@ -52,7 +52,7 @@
 
 {#snippet timestampControl()}
   {#if date && Number.isFinite(date.getTime())}
-    {@const title = fullDate.format(date)}
+    {const title = $derived(fullDate.format(date))}
     <button type="button" popovertarget={timeId} aria-label={(assistant ? 'Replied ' : 'Sent ') + title} {title}>
       <time datetime={date.toISOString()} {title}>{relativeTime(date.getTime(), $now)}</time>
     </button>
@@ -68,15 +68,15 @@
   {/if}
 {/snippet}
 
-<div class="actions" class:assistant>
+<div class={['actions', { assistant }]}>
   {#if !assistant}{@render timestampControl()}{/if}
-  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel} aria-label={copyLabel} class:copied={feedback === 'Copied'}>
+  {#if text}<button type="button" onclick={async () => feedback = await copy(text, 'Copied')} title={copyLabel} aria-label={copyLabel} class={{ copied: feedback === 'Copied' }}>
     <Icon name={feedback === 'Copied' ? 'check' : 'copy'} />
   </button>{/if}
   {#if assistant}
     {@render timestampControl()}
   {/if}
-  <span role="status" class:visually-hidden={feedback !== 'Copy unavailable'}>{feedback}</span>
+  <span role="status" class={{ 'visually-hidden': feedback !== 'Copy unavailable' }}>{feedback}</span>
 </div>
 
 <style>

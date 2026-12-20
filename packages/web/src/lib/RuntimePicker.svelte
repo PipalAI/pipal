@@ -95,8 +95,8 @@
   aria-haspopup="dialog" aria-label={runtimeLabel} title={runtimeLabel}>
   <span class="model">{modelName}</span>
   {#if !agent?.locations && (destination || project)}
-    <span class:secondary={hasWorkspace} aria-hidden="true">·</span>
-    <span class="detail" class:destination={!!destination} title={destination || project}>{destination || project}</span>
+    <span class={{ secondary: hasWorkspace }} aria-hidden="true">·</span>
+    <span class={['detail', { destination }]} title={destination || project}>{destination || project}</span>
   {/if}
   {#if yolo}<span class="yolo">YOLO</span>{/if}
   {#if levels.length}

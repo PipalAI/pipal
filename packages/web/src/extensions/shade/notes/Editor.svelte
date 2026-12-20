@@ -64,11 +64,11 @@
 
 <div class="scroll">
   {#if preview}
-    <div class="preview" class:wrapped={wrapCode} onchange={check}>
+    <div class={['preview', { wrapped:wrapCode }]} onchange={check}>
       {@html renderMarkdown(draft.body) || '<p>Nothing to preview yet.</p>'}
     </div>
   {:else}
-    <div class="editor" class:composing>
+    <div class={['editor', { composing }]}>
       <div aria-hidden="true" class="paint">
         {#each blocks(draft.body) as block (block)}
           <div>{@html highlight(block.text, block.fence)}</div>

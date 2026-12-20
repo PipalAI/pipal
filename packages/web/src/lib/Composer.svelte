@@ -131,9 +131,9 @@
 </script>
 
 <footer class="dock"><div class="dock-inner">
-  <div class:resume-status={current?.resumableRunId && !chatArchived}>
+  <div class={{ 'resume-status': current?.resumableRunId && !chatArchived }}>
     {#if selected}
-      <p class="connection-status" class:visually-hidden={connection === 'Connected' && !responseStatus} role="status">
+      <p class={['connection-status', { 'visually-hidden': connection === 'Connected' && !responseStatus }]} role="status">
         {connection === 'Connected' ? responseStatus || (connection + ' · ' + (current?.status ?? 'opening'))
           : connection === 'Disconnected' ? connection : connection + '…'}
       </p>

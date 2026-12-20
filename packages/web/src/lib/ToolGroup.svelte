@@ -29,7 +29,7 @@
       <span class="names">· {names.slice(0, 3).join(', ')}{names.length > 3 ? '…' : ''}</span>
       <span class="statuses">
         {#each statuses as [status, entries] (status)}
-          <span class:failed={status === 'failed'}>{entries.length} {status === 'call' ? 'awaiting result' : status}</span>
+          <span class={{ failed: status === 'failed' }}>{entries.length} {status === 'call' ? 'awaiting result' : status}</span>
         {:else}
           <span class="success" role="img" aria-label="Completed" title="Completed"><Icon name="check"/></span>
         {/each}

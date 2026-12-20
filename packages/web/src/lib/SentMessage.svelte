@@ -36,7 +36,7 @@
   {#if attachments?.length}
     <ul class="sent-files" aria-label="Message attachments">
       {#each attachments as file}
-        {@const url = apiPath('uploads/' + encodeURIComponent(file.id))}
+        {const url = $derived(apiPath('uploads/' + encodeURIComponent(file.id)))}
         <li><a href={url} target="_blank" rel="noopener noreferrer" title={'Open ' + file.name}>
           {#if file.mimeType.startsWith('image/')}<img src={url} alt="" loading="lazy"/>{/if}
           <span>{file.name}</span>

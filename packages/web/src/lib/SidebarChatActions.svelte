@@ -79,7 +79,7 @@
   title="Chat options" aria-label={'Options for ' + row.title}>
   <Icon name="more" />
 </button>
-<div bind:this={panel} {id} popover="auto" class="actions" class:editing role="group" aria-label="Chat options"
+<div bind:this={panel} {id} popover="auto" class={['actions', { editing }]} role="group" aria-label="Chat options"
   ontoggle={event => {
     open = event.newState === 'open';
     if (open) title = undefined;

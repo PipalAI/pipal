@@ -38,9 +38,9 @@
 </script>
 
 <details class="tool-activity" bind:open>
-  <summary class="activity-heading" class:compact>
+  <summary class={['activity-heading', { compact }]}>
     <span class="caret"><Icon name="chevron"/></span>
-    <span class="tool" title={name}>{name} <span class="status" class:visually-hidden={compact} class:failed={status === 'failed'}>· {status}</span></span>
+    <span class="tool" title={name}>{name} <span class={['status', { 'visually-hidden': compact, failed: status === 'failed' }]}>· {status}</span></span>
     {#if purpose || preview}
       <span class="milestone">
         {#if purpose}<strong>{purpose}</strong>{/if}

@@ -38,11 +38,11 @@
   let active = $derived(matches.find(item => item.command === highlighted) ?? matches[0]);
   const optionId = (command: string) => listId + '-' + command.slice(1);
 
-  function preview(image: HTMLImageElement, file: File) {
+  const preview = (file: File) => (image: HTMLImageElement) => {
     const url = URL.createObjectURL(file);
     image.src = url;
-    return { destroy() { URL.revokeObjectURL(url); } };
-  }
+    return () => URL.revokeObjectURL(url);
+  };
   function paste(event: ClipboardEvent) {
     const files = Array.from(event.clipboardData?.files ?? []);
     if (!files.length || filesDisabled) return;
@@ -98,7 +98,7 @@
       {#each attachments as file, index (file)}
         <li>
           {#if file.kind === 'upload' && file.mimeType.startsWith('image/')}
-            {#if file.file}<img class="preview" alt="" use:preview={file.file}/>
+            {#if file.file}<img class="preview" alt="" {@attach preview(file.file)}/>
             {:else}<img class="preview" alt="" src={apiPath('uploads/' + file.uploadId)}/>{/if}
           {:else}<Icon name="page"/>{/if}
           <span title={file.name}>{file.name}</span>

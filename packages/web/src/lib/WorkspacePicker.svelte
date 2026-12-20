@@ -54,7 +54,7 @@
   }
 </script>
 
-<button type="button" class="workspace-chip" class:existing class:empty={location === 'none'} aria-haspopup="dialog" aria-label={'Workspace, ' + current}
+<button type="button" class={['workspace-chip', { existing, empty: location === 'none' }]} aria-haspopup="dialog" aria-label={'Workspace, ' + current}
   title={current} {disabled} onclick={open}>
   {#if existing}<Icon name="folder"/>{/if}
   <span>
@@ -78,7 +78,7 @@
     <p>Current · {current}</p>
     <div class="choices">
       {#each choices as item (item.id)}
-        <label class:chosen={destination === item.id}>
+        <label class={{ chosen: destination === item.id }}>
           <input type="radio" name={id} value={item.id} checked={destination === item.id} disabled={item.unavailable || tasksRunning}
             onchange={() => choose(item.id)} aria-label={workspaceName(item.id)} aria-describedby={id + item.id}/>
           <span>{workspaceName(item.id)}

@@ -125,15 +125,15 @@
 </script>
 
 {#snippet delegateActivity(child: Delegation, live: boolean, result?: string)}
-  {@const { title: name, conversationId, assignmentId, status } = child}
-  {@const expanded = expandedDelegates.has(conversationId)}
-  {@const waiting = live && !!child.approvals?.length}
+  {const { title: name, conversationId, assignmentId, status } = $derived(child)}
+  {const expanded = $derived(expandedDelegates.has(conversationId))}
+  {const waiting = $derived(live && !!child.approvals?.length)}
   <div class="delegation">
     <div class="delegation-head">
       <button type="button" aria-expanded={expanded} onclick={() => {
         if (expanded) expandedDelegates.delete(conversationId);
         else expandedDelegates.add(conversationId);
-      }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class="delegate-status" class:attention={waiting}>· {waiting ? 'waiting for approval' : status}</span></button>
+      }}><span class="disclosure"><Icon name="chevron"/></span><span class="delegate-title" title={name}>{name} transcript</span> <span class={['delegate-status', { attention: waiting }]}>· {waiting ? 'waiting for approval' : status}</span></button>
       {#if live && assignmentId && status !== 'stopping'}
         {#key assignmentId}
           <button class="delegate-cancel" type="button" aria-label={'Cancel task: ' + name} disabled={cancellingDelegates.has(assignmentId)} onclick={() => cancelDelegation(child)}>Cancel</button>

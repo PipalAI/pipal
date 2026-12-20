@@ -43,9 +43,9 @@
   </summary>
   <ol>
     {#each searches as search (search.id)}
-      {@const action = actions[search.action ?? 'search'] ?? { label: 'Web search', icon: 'search' as const }}
-      {@const queries = [...new Set([search.query, ...(search.queries ?? [])].filter(Boolean))]}
-      {@const inputs = [...queries, search.pattern, search.url].filter(Boolean)}
+      {const action = $derived(actions[search.action ?? 'search'] ?? { label: 'Web search', icon: 'search' as const })}
+      {const queries = $derived([...new Set([search.query, ...(search.queries ?? [])].filter(Boolean))])}
+      {const inputs = $derived([...queries, search.pattern, search.url].filter(Boolean))}
       <li>
         <span class="node"><Icon name={action.icon} /></span>
         {#if inputs.length}
@@ -64,7 +64,7 @@
           <strong class="empty">{action.label}</strong>
         {/if}
         {#if search.status !== 'completed'}
-          <span class="status" class:failed={search.status !== 'running'}>{search.status}</span>
+          <span class={['status', { failed: search.status !== 'running' }]}>{search.status}</span>
         {/if}
       </li>
     {/each}

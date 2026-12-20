@@ -61,7 +61,7 @@
 
 <!-- A focusable ARIA window splitter uses the separator role and arrow keys. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<div class="divider" class:dragging={preview !== undefined} role="separator" tabindex="0"
+<div class={['divider', { dragging: preview !== undefined }]} role="separator" tabindex="0"
   aria-label="Sidebar width" aria-controls="workspace-navigation" aria-orientation="vertical"
   aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={width} aria-valuetext={width + ' pixels'}
   title="Drag to resize sidebar · Double-click to reset" onpointerdown={start} onpointermove={move}

@@ -19,7 +19,7 @@
 {:else if msg.role === 'tool'}
   <ToolActivity name={msg.name ?? 'Tool'} status={msg.failed ? 'failed' : 'result'} output={msg.text}/>
 {:else}
-  <article id={messageId && 'message-' + messageId} data-message-id={messageId} class:user={msg.role === 'user'}>
+  <article id={messageId && 'message-' + messageId} data-message-id={messageId} class={{ user: msg.role === 'user' }}>
     {#if msg.role === 'user'}
       <SentMessage {messageId} text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments} textFiles={msg.textFiles}
         speaker={msg.routineName ? ['Routine', msg.routineName, msg.workspaceName].filter(Boolean).join(' · ') : userName}/>
@@ -32,7 +32,7 @@
       <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
       {#if msg.text}<Markdown text={msg.text} />{/if}
-      {@const sources = msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url))}
+      {const sources = $derived(msg.sources?.filter(source => /^https?:\/\//i.test(source.url) && URL.canParse(source.url)))}
       {#if sources?.length}
         <div class="sources">
           <strong>Sources</strong>

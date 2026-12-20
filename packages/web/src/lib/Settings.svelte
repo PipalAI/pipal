@@ -117,13 +117,13 @@
             </div>
             <p class="trust"><strong>Only enable extensions you trust.</strong> They can read your chats, send messages and change settings. Disabling them won’t undo those changes.</p>
             {#each installedExtensions as id (id)}
-              {@const details = extensionDetails(id)}
+              {const details = $derived(extensionDetails(id))}
               <label title={id}>
                 <input type="checkbox" checked={!savedDisabled.has(id)}
                   aria-labelledby={'extension-name-' + id} aria-describedby={'extension-description-' + id}
                   onchange={event => toggleExtension(id, event.currentTarget)} />
                 <span>
-                  <strong id={'extension-name-' + id} class:identifier={details.name === id}>{details.name}</strong>
+                  <strong id={'extension-name-' + id} class={{ identifier: details.name === id }}>{details.name}</strong>
                   <span id={'extension-description-' + id}>{details.description}</span>
                 </span>
               </label>

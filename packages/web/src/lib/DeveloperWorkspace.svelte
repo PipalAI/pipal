@@ -112,7 +112,7 @@
     </fieldset>
   {:else if busy}<p role="status">Loading workspace settings…</p>
   {:else}<button type="button" onclick={() => sync()}>Retry workspace settings</button>{/if}
-  {#if feedback}<p class:error={feedback.role === 'alert'} role={feedback.role}>{feedback.text}</p>{/if}
+  {#if feedback}<p class={{ error: feedback.role === 'alert' }} role={feedback.role}>{feedback.text}</p>{/if}
 </section>
 
 <style>

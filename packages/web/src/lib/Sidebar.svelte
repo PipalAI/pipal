@@ -163,7 +163,7 @@
   }
 </script>
 
-<aside data-pipal-region="sidebar" id="workspace-navigation" bind:this={sidebar} class:open={drawer}
+<aside data-pipal-region="sidebar" id="workspace-navigation" bind:this={sidebar} class={{ open: drawer }}
   role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label="Workspace navigation">
   <div class="sidebar-head">
     <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
@@ -189,9 +189,9 @@
     {#each historyGroups as group (group.label)}
       <h2 class="list-heading">{group.label}</h2>
       {#each group.rows as row (row.id)}
-        {@const format = duplicateFormats.get(row.id)}
-        {@const created = format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) }}
-        {@const hash = row.snippet && row.messageId ? '#message-' + row.messageId : ''}
+        {const format = $derived(duplicateFormats.get(row.id))}
+        {const created = $derived(format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) })}
+        {const hash = $derived(row.snippet && row.messageId ? '#message-' + row.messageId : '')}
         <div class="chat-row">
           <a href={chatPath(row.id) + hash} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
             aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row, hash)}>
@@ -217,7 +217,7 @@
       <button onclick={() => limit += batchSize}>Show more chats</button>
     {/if}
     {#if chatQuery}
-      <p role="status" class:visually-hidden={visible.length > 0} class="nav-empty">
+      <p role="status" class={['nav-empty', { 'visually-hidden': visible.length > 0 }]}>
         {searchStatus === 'loading' ? 'Searching…' : searchStatus === 'error' ? 'Could not search chats.'
           : !visible.length ? 'No matching chats.' : visible.length === 1 ? '1 matching chat.' : visible.length + ' matching chats shown.'}
       </p>

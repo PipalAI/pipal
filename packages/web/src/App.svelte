@@ -282,7 +282,7 @@
       openPanel={name => { if (name === 'all-routines') drawer = false; panel = name; }}>
       <ExtensionSlot extensions={uiRegistry.sidebar} context={uiContext} />
     </Sidebar>
-    <main class="work" class:new-conversation={!selected && !preview} inert={drawer}>
+    <main class={['work', { 'new-conversation': !selected && !preview }]} inert={drawer}>
       <header data-pipal-region="header">
         <button class="menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={drawer} bind:this={menuButton} onclick={() => setDrawer(true)}><Icon name="menu" /></button>
         {#if title !== undefined}
