@@ -7,6 +7,28 @@ import { configure, defineExtension, defineTool } from '@earendil-works/pi-durab
 import { obj } from '@earendil-works/pi-schema';
 import { withBrowserHost } from '../../packages/server/test/fixtures/browser-host.ts';
 
+test('a second tap on Stop cannot send the draft underneath it', async ({ page, isMobile }) => {
+  await withBrowserHost({ mockResponse: () => fauxAssistantMessage('Working. '.repeat(800)) }, async host => {
+    await openWorkspace(page, host);
+    await send(page, 'Explain this.');
+    const stop = page.getByRole('button', { name: 'Stop response', exact: true });
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    await expect(stop).toBeVisible();
+    await message.fill('Unsent draft');
+    await expect(page.getByRole('button', { name: 'Steer', exact: true })).toBeEnabled();
+    const box = (await stop.boundingBox())!;
+    const x = box.x + box.width - 16, y = box.y + box.height / 2;
+    const tap = () => isMobile ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    await tap();
+    const sendButton = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(sendButton).toBeEnabled();
+    await tap();
+    await expect(message).toHaveValue('Unsent draft');
+    await expect(sendButton).toBeEnabled();
+    expect((await sendButton.boundingBox())!.x).toBeGreaterThan(box.x + box.width);
+  });
+});
+
 test('keeps steers across reload and removes one without interrupting the response', async ({ page, isMobile }) => {
   const release = Promise.withResolvers<void>();
   await withBrowserHost({ mockResponse: async ctx => {
@@ -39,10 +61,16 @@ test('keeps steers across reload and removes one without interrupting the respon
       await expect(message).toHaveValue('Next draft');
       await expect(queued).toBeVisible();
       await expect(page.getByRole('button', { name: 'Stop response', exact: true })).toBeEnabled();
+      // Touch devices can direct the click to Send after the pressed Steer button disappears.
+      await steer.dispatchEvent('pointerdown');
       release.resolve();
       await expect(page.locator('.markdown')).toHaveText(['Original answer.', 'Short answer.']);
       await expect(page.getByText('Use bullets.', { exact: true })).toHaveCount(0);
       await expect(queued).toHaveCount(0);
+      const submit = page.getByRole('button', { name: 'Send', exact: true });
+      await expect(submit).toBeEnabled();
+      await submit.dispatchEvent('click', { detail: 1 });
+      await expect(message).toHaveValue('Next draft');
     } finally { release.resolve(); }
   });
 });

@@ -106,6 +106,18 @@
     catch (e) { if (owner === active) report(e); }
     finally { await restoreFocus(owner, trigger); }
   }
+  // Touch browsers can retarget a click to the next run's button after the pressed one is removed.
+  let pressed: HTMLButtonElement | null = null;
+  function actionButton(event: MouseEvent) {
+    return (event.target as Element).closest('button');
+  }
+  function guardPress(event: MouseEvent) {
+    if (event.detail && pressed && pressed !== actionButton(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    pressed = null;
+  }
   export function stop() {
     if (!running) return;
     const run = current?.runId;
@@ -182,16 +194,20 @@
         {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
       {#if !selected}{@render workspacePicker()}{/if}
       <div class="extension-actions">{@render children()}</div>
-      <div class="send-controls">
+      <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
+        {#if running}
+          {#key current?.runId}
+            <button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
+          {/key}
+        {/if}
         {#if current?.contextWindow}
           <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
         {/if}
-        {#if running}
-          {#if steering && prompt && !attachments.length}
+        {#key current?.runId}
+          {#if steering}
             <button class="primary send steer" title="Queue for the next step" disabled={!canSend}>Steer</button>
-          {/if}
-          <button class="send stop" type="button" onclick={stop}><Icon name="stop" /> Stop response</button>
-        {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
+          {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
+        {/key}
       </div>
     </ComposerInput>
   </form>
