@@ -35,7 +35,10 @@
   let highlighted = $state('');
   let matches = $derived(showSuggestions && !filesDisabled && !attachments.length && !composing && /^\/[^\s/]*$/u.test(value)
     ? commands.filter(item => item.command.startsWith(value.toLowerCase())) : []);
-  let active = $derived(matches.find(item => item.command === highlighted) ?? matches[0]);
+  let first = $derived(matches[0]);
+  // Archiving pauses routines. Never preselect it for an incomplete command.
+  let active = $derived(matches.find(item => item.command === highlighted)
+    ?? (first?.command === '/archive' && value.toLowerCase() !== first.command ? undefined : first));
   const optionId = (command: string) => listId + '-' + command.slice(1);
 
   const preview = (file: File) => (image: HTMLImageElement) => {
@@ -57,35 +60,36 @@
     if (composing || event.isComposing || event.keyCode === 229) return;
     const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
     if (event.key === 'Enter' && !event.shiftKey) {
-      if (touch.matches && !modified && !active) return;
+      if (touch.matches && !modified && !first) return;
       event.preventDefault();
       if (event.repeat || filesDisabled) return;
-      if (active && !modified) active.run();
-      else send();
+      if (!first || modified) send();
+      else if (active) active.run();
+      else showSuggestions = false;
       return;
     }
-    if (!active || modified) return;
+    if (!first || modified) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      const index = (matches.indexOf(active) + step + matches.length) % matches.length;
+      const start = active ? matches.indexOf(active) : step === 1 ? -1 : 0;
+      const index = (start + step + matches.length) % matches.length;
       highlighted = matches[index].command;
       void tick().then(() => document.getElementById(optionId(highlighted))?.scrollIntoView({ block: 'nearest' }));
     } else if (event.key === 'Escape' || event.key === 'Tab') {
       event.preventDefault();
       if (event.key === 'Escape') event.stopPropagation();
-      else update({ ...draft, text: active.command });
+      else update({ ...draft, text: (active ?? first).command });
       showSuggestions = false;
     }
   }
 </script>
 
-{#if active}
+{#if first}
   <div class="suggestions" id={listId} role="listbox" aria-label="Slash commands">
     {#each matches as item (item.command)}
       <button type="button" role="option" tabindex="-1" id={optionId(item.command)}
         aria-selected={item === active} onmousedown={event => event.preventDefault()}
-        onpointermove={event => { if (event.pointerType === 'mouse') highlighted = item.command; }}
         onclick={() => item.run()}>
         <strong>{item.command}</strong> <span>{item.label}</span>
       </button>
@@ -116,7 +120,7 @@
   {/if}
   {#if loadingFiles || uploading}<div class="file-status" role="status">{uploading ? 'Uploading files…' : 'Reading files…'}</div>{/if}
   <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
-    aria-controls={active ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
+    aria-controls={first ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
     rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
     placeholder={archived ? 'Restore this conversation to send a message.' : steering ? 'Steer the response…' : 'Write a message…'}
     readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
@@ -144,6 +148,7 @@
   .suggestions button { display:flex; align-items:baseline; gap:.8rem; width:100%; padding:.45rem .65rem; text-align:left;
     font-size:.8rem; border:1px solid transparent; background:transparent; }
   button[aria-selected="true"] { border-color:var(--control-border); background:var(--tint); }
+  .suggestions button:hover { background:var(--tint); }
   strong { flex:none; }
   .suggestions span { color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .attach-files, .remove-file { display:inline-grid; place-items:center; flex:none; padding:0; color:var(--muted); background:transparent; border:0; }
