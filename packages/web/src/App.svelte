@@ -8,8 +8,7 @@
   import Composer from './lib/Composer.svelte';
   import ConversationThread from './lib/ConversationThread.svelte';
   import { workspaceSettingsKey } from './lib/workspace-choice';
-  import type CommandSwitcher from './lib/CommandSwitcher.svelte';
-  import type { SwitcherItem } from './lib/CommandSwitcher.svelte';
+  import CommandSwitcher, { type SwitcherItem } from './lib/CommandSwitcher.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import AppearancePicker from './lib/AppearancePicker.svelte';
   import type { AccessMode } from './lib/passkey';
@@ -22,7 +21,6 @@
   import './workspace.css';
 
   const loadSettings = lazyDialog(() => import('./lib/Settings.svelte'));
-  const loadCommandSwitcher = lazyDialog(() => import('./lib/CommandSwitcher.svelte'));
   const loadSessionDetails = lazyDialog(() => import('./lib/SessionDetails.svelte'));
   const loadRoutines = lazyDialog(() => import('./lib/Routines.svelte'));
   const loadAccess = lazyDialog(() => import('./lib/Access.svelte'));
@@ -146,9 +144,6 @@
       drafts.restore();
       stage = 'ready';
       workspace.restore(true);
-      const prefetch = () => { void Promise.allSettled([loadSettings(), loadCommandSwitcher(), loadRoutines(), loadSessionDetails()]); };
-      if ('requestIdleCallback' in window) window.requestIdleCallback(prefetch);
-      else setTimeout(prefetch, 0);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) lock(options);
       else { stage = 'unavailable'; error = e instanceof Error ? e.message : 'Could not reach Pipal.'; }
@@ -182,15 +177,11 @@
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       if (event.repeat) return;
-      if (panel !== 'switcher') panel = 'switcher';
-      else if (switcher) switcher.dismiss();
-      else panel = null;
+      if (switcher) switcher.dismiss();
+      else panel = 'switcher';
       return;
     }
-    if (panel === 'switcher') {
-      if (!switcher && event.key === 'Escape') { event.preventDefault(); panel = null; }
-      return;
-    }
+    if (switcher) return;
     if (drawer) sidebar?.drawerKeys(event);
     else if (title !== undefined && !busy && event.key === 'Escape' && event.target instanceof Element && event.target.closest('form.rename')) {
       event.preventDefault();
@@ -330,10 +321,8 @@
         {logout} {openProvider} close={() => panel = null}/>
     {:catch}{@render dialogLoadError()}{/await}
   {:else if panel === 'switcher'}
-    {#await loadCommandSwitcher() then CommandSwitcher}
-      <CommandSwitcher bind:this={switcher} items={switcherItems(actions, busy ? [] : workspace.rows, selected, choose)}
-        searchExtensions={query => extensions.search(query, uiContext)} {shortcut} select={launch} close={() => panel = null}/>
-    {:catch}{@render dialogLoadError()}{/await}
+    <CommandSwitcher bind:this={switcher} items={switcherItems(actions, busy ? [] : workspace.rows, selected, choose)}
+      searchExtensions={query => extensions.search(query, uiContext)} {shortcut} select={launch} close={() => panel = null}/>
   {:else if panel === 'session'}
     {#await loadSessionDetails() then SessionDetails}
       <SessionDetails id={selected} window={current?.contextWindow} {model} close={() => panel = null}/>

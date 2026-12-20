@@ -58,11 +58,23 @@
       score: Math.max(match(needle, item.label), item.detail ? match(needle, item.detail) / 2 : 0)
     })).filter(result => result.score > 0).sort((a, b) => b.score - a.score).map(result => result.item);
   });
-  let groups = $derived(Array.from(Map.groupBy(ranked.concat(extra), item => item.group), ([group, rows]) => ({
-    group, rows: !needle && group === 'Chats' ? rows.slice(0, 6) : rows
-  })));
-  let visible = $derived(groups.flatMap(section => section.rows));
-  let active = $derived(visible.find(item => item.id === highlighted) ?? visible[0]);
+  // Keyboard navigation uses the full group order, including unmounted matches.
+  let visible = $derived(Array.from(Map.groupBy(ranked.concat(extra), item => item.group), ([group, rows]) =>
+    !needle && group === 'Chats' ? rows.slice(0, 6) : rows).flat());
+  const batchSize = 48;
+  let start = $state(0);
+  let end = $state(batchSize);
+  let mounted = $derived(visible.slice(Math.min(start, Math.max(0, visible.length - batchSize)), end));
+  let active = $derived(mounted.find(item => item.id === highlighted) ?? mounted[0]);
+  let groups = $derived(Map.groupBy(mounted, item => item.group));
+  async function loadOnApproach() {
+    if (start && list.scrollTop < 200) {
+      const bottom = list.scrollHeight - list.scrollTop;
+      start = Math.max(0, start - batchSize);
+      await tick();
+      list.scrollTop = list.scrollHeight - bottom;
+    } else if (end < visible.length && list.scrollHeight - list.scrollTop - list.clientHeight < 200) end += batchSize;
+  }
   const optionId = (item: SwitcherItem) => id + '-option-' + encodeURIComponent(item.id);
 
   onMount(() => { dialog.showModal(); });
@@ -83,6 +95,11 @@
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const index = (visible.indexOf(active) + (event.key === 'ArrowUp' ? -1 : 1) + visible.length) % visible.length;
+      // Jump directly to the opposite end on wrap, even with thousands of results.
+      if (index < start || index >= end) {
+        start = Math.max(0, index - batchSize + 1);
+        end = index + batchSize;
+      }
       const next = visible[index];
       highlighted = next.id;
       void tick().then(() => document.getElementById(optionId(next))?.scrollIntoView({ block: 'nearest' }));
@@ -99,15 +116,15 @@
       aria-expanded="true" aria-autocomplete="list" aria-controls={id + '-list'}
       aria-activedescendant={active ? optionId(active) : undefined} placeholder="Search chats and commands…"
       autocomplete="off" autocapitalize="off" spellcheck="false" value={query}
-      oninput={event => { query = event.currentTarget.value; highlighted = ''; list.scrollTop = 0; }}
+      oninput={event => { query = event.currentTarget.value; highlighted = ''; start = 0; end = batchSize; list.scrollTop = 0; }}
       oncompositionstart={() => composing = true} oncompositionend={() => composing = false} onkeydown={keys}/>
     <button type="button" class="escape" aria-label="Close quick switcher" onclick={dismiss}>esc</button>
   </div>
-  <div bind:this={list} class="list" id={id + '-list'} role="listbox" aria-label="Results">
-    {#each groups as section (section.group)}
-      <div role="group" aria-labelledby={id + section.group}>
-        <div class="group-label" id={id + section.group}>{section.group}</div>
-        {#each section.rows as item (item.id)}
+  <div bind:this={list} class="list" onscroll={loadOnApproach} id={id + '-list'} role="listbox" aria-label="Results">
+    {#each groups as [group, rows] (group)}
+      <div role="group" aria-labelledby={id + group}>
+        <div class="group-label" id={id + group}>{group}</div>
+        {#each rows as item (item.id)}
           <button type="button" role="option" id={optionId(item)} class="result" tabindex="-1"
             aria-selected={active?.id === item.id} onpointermove={event => { if (event.pointerType === 'mouse') highlighted = item.id; }}
             onclick={() => choose(item)}>

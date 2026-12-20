@@ -34,6 +34,7 @@
   const dayAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
   let sidebar: HTMLElement;
   let closeButton: HTMLButtonElement;
+  let settingsButton: HTMLButtonElement;
   let { active, archived, busy, rows, waiting } = $derived(workspace);
   let { id: selected, current, running, approvalNotice } = $derived(active);
   let selectedApproval = $derived(current ? !!approvalNotice : undefined);
@@ -52,28 +53,37 @@
   let visible: (ConversationSummary & { snippet?: string | null })[] = $derived(
     chatQuery ? searchResults : rows.filter(row => row.archived === archived)
   );
+  // Keep the full list for search and duplicate titles. Mount rows in batches, starting
+  // when the sidebar first appears, and keep them when a phone drawer closes.
+  const batchSize = 100;
+  let limit = $state(0);
+  $effect(() => {
+    if (!limit && (drawer || !mobile.current)) limit = batchSize;
+  });
+  function loadOnApproach({ currentTarget: nav }: { currentTarget: HTMLElement }) {
+    if (limit < visible.length && nav.scrollHeight - nav.scrollTop - nav.clientHeight < 200) limit += batchSize;
+  }
+
   let historyGroups = $derived.by(() => {
-    if (chatQuery || archived) return [{ label: chatQuery ? 'Search results' : 'Archived', rows: visible }];
-    return Array.from(Map.groupBy(visible, row => row.createdAt >= today ? 'Today' : 'Earlier'),
+    const rows = visible.slice(0, limit);
+    if (chatQuery || archived) return [{ label: chatQuery ? 'Search results' : 'Archived', rows }];
+    return Array.from(Map.groupBy(rows, row => row.createdAt >= today ? 'Today' : 'Earlier'),
       ([label, rows]) => ({ label, rows }));
   });
-  let duplicateTimes = $derived.by(() => {
-    const times = new Map<string, { label: string; full: string }>();
+  let duplicateFormats = $derived.by(() => {
+    const formats = new Map<string, Intl.DateTimeFormat>();
     for (const chats of Map.groupBy(visible, row => row.title).values()) {
       if (chats.length === 1) continue;
-      const sameDay = new Set(chats.map(row => new Date(row.createdAt).toDateString())).size === 1;
+      const firstDay = new Date(chats[0].createdAt).toDateString();
+      const sameDay = chats.every(row => new Date(row.createdAt).toDateString() === firstDay);
       const format = sameDay ? clock : day;
       // Add detail only where a short label would still be ambiguous.
-      for (const [label, matches] of Map.groupBy(chats, row => format.format(row.createdAt))) {
-        for (const row of matches) {
-          times.set(row.id, {
-            label: matches.length === 1 ? label : (sameDay ? seconds : dayAndTime).format(row.createdAt),
-            full: chatTimestamp.format(row.createdAt)
-          });
-        }
+      for (const matches of Map.groupBy(chats, row => format.format(row.createdAt)).values()) {
+        const detail = matches.length === 1 ? format : sameDay ? seconds : dayAndTime;
+        for (const row of matches) formats.set(row.id, detail);
       }
     }
-    return times;
+    return formats;
   });
 
   $effect(() => {
@@ -146,16 +156,9 @@
       if (sidebar.querySelector(':popover-open')) return;
       event.preventDefault();
       close();
-    } else if (event.key === 'Tab') {
-      const stops = Array.from(sidebar.querySelectorAll<HTMLElement>('button:enabled, input:enabled, a[href]:not([aria-disabled="true"])'))
-        .filter(el => el.getClientRects().length);
-      const first = stops[0];
-      const last = stops[stops.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault(); first.focus();
-      }
+    } else if (event.key === 'Tab' && document.activeElement === (event.shiftKey ? closeButton : settingsButton)) {
+      event.preventDefault();
+      (event.shiftKey ? settingsButton : closeButton).focus();
     }
   }
 </script>
@@ -181,11 +184,13 @@
     <button class="sidebar-switcher" aria-haspopup="dialog" aria-label="Open quick switcher" title={'Quick switcher (' + shortcut + ')'}
       aria-keyshortcuts="Meta+K Control+K" onclick={() => openPanel('switcher')}><kbd>{shortcut}</kbd></button>
   </div>
-  <nav id="sidebar-conversations" aria-label="Conversations" aria-busy={chatQuery && searchStatus === 'loading' ? true : undefined}>
+  <nav id="sidebar-conversations" aria-label="Conversations" aria-busy={chatQuery && searchStatus === 'loading' ? true : undefined}
+    onscroll={loadOnApproach} onfocusin={loadOnApproach}>
     {#each historyGroups as group (group.label)}
       <h2 class="list-heading">{group.label}</h2>
       {#each group.rows as row (row.id)}
-        {@const created = duplicateTimes.get(row.id)}
+        {@const format = duplicateFormats.get(row.id)}
+        {@const created = format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) }}
         <div class="chat-row">
           <a href={chatPath(row.id)} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
             aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row)}>
@@ -207,6 +212,9 @@
         </div>
       {/each}
     {/each}
+    {#if limit && visible.length > limit}
+      <button onclick={() => limit += batchSize}>Show more chats</button>
+    {/if}
     {#if chatQuery}
       <p role="status" class:visually-hidden={visible.length > 0} class="nav-empty">
         {searchStatus === 'loading' ? 'Searching…' : searchStatus === 'error' ? 'Could not search chats.'
@@ -221,7 +229,7 @@
     <button aria-controls="sidebar-conversations" onclick={() => workspace.toggleArchiveFilter()}>
       <Icon name={archived ? 'chats' : 'archive'}/>{archived ? 'Back to recent' : 'Archived'}
     </button>
-    <button aria-haspopup="dialog" onclick={() => openPanel('settings')}><Icon name="settings"/>Settings</button>
+    <button bind:this={settingsButton} aria-haspopup="dialog" onclick={() => openPanel('settings')}><Icon name="settings"/>Settings</button>
   </div>
   <SidebarResizer {shellWidth} {resize} />
 </aside>

@@ -183,6 +183,10 @@ test('docks the new-chat composer on narrow screens', async ({page,harness,isMob
 
 
 test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isMobile}) => {
+  const dialogs: string[] = [];
+  page.on('request', request => {
+    if (/\/assets\/(Settings|Routines|SessionDetails)-.*\.js$/.test(request.url())) dialogs.push(request.url());
+  });
   await openWorkspace(page, harness);
   const main = await page.locator('script[type="module"]').getAttribute('src');
   expect(main).toMatch(/\/assets\/index-.*\.js$/);
@@ -193,6 +197,9 @@ test('opens lazy workspace dialogs after a fresh load', async ({page,harness,isM
   const navigation = page.getByRole('button', { name: 'Open navigation' });
   const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
   if (isMobile) await navigation.click();
+  await expect(settingsButton).toBeVisible();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  expect(dialogs).toEqual([]);
   await settingsButton.click();
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
   await expect(settings.getByText('Pipal v' + pipal.version, { exact: true })).toBeVisible();
@@ -325,6 +332,10 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   if (isMobile) {
     const menu = page.getByLabel('Open navigation');
     await menu.click();
+    await expect(page.getByRole('button',{name:'Close navigation'})).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
+    await page.keyboard.press('Tab');
     await expect(page.getByRole('button',{name:'Close navigation'})).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(menu).toBeFocused();
@@ -1611,6 +1622,51 @@ test('sidebar groups recent chats by local day and timestamps only duplicate tit
   await expect(history.getByRole('link', {name:'Release plan', exact:true}).locator('time')).toHaveCount(0);
 });
 
+test('loads older chats by keyboard and scroll and counts duplicate titles across batches', async ({page,harness,isMobile,message}) => {
+  const [chat] = await seedChats(page.request, harness, ['Repeated']);
+  const rows = Array.from({length:220}, (_, i) => ({
+    ...chat, id:String(i + 1), title:i === 0 || i === 219 ? chat.title : 'Fixture ' + i, createdAt:chat.createdAt - i * 60_000
+  }));
+  await page.route('**/api/v1/conversations', route => route.fulfill({json:rows}));
+  await page.goto(harness.url + '/chats/new');
+  await expect(message).toBeVisible();
+  const history = page.locator('#sidebar-conversations');
+  const links = history.locator('a');
+  if (isMobile) {
+    await expect(links).toHaveCount(0);
+    await page.getByRole('button', {name:'Open navigation'}).click();
+  }
+  await expect(links.first().locator('time')).toBeVisible();
+  await expect(history.locator('time')).toHaveCount(1);
+  const loaded = await links.count();
+  await links.last().focus();
+  await page.keyboard.press('Tab'); // Chat options
+  await page.keyboard.press('Tab');
+  await expect(links.nth(loaded)).toBeFocused();
+  await history.evaluate(nav => { nav.scrollTop = nav.scrollHeight; });
+  await expect(links).toHaveCount(rows.length);
+  await expect(history.locator('time')).toHaveCount(2);
+
+  await page.getByRole('button', {name:'Open quick switcher'}).click();
+  const dialog = page.getByRole('dialog', {name:'Quick switcher'});
+  const search = dialog.getByRole('combobox');
+  await search.fill('fixture');
+  const options = dialog.getByRole('option');
+  const selected = dialog.getByRole('option', {selected:true}).locator('.label');
+  await expect(selected).toHaveText('Fixture 1');
+  expect(await options.count()).toBeLessThan(rows.length - 2);
+  await search.press('ArrowUp');
+  await expect(selected).toHaveText('Fixture 218');
+  const lastBatch = await options.count();
+  expect(lastBatch).toBeLessThan(rows.length - 2);
+  await dialog.getByRole('listbox').evaluate(list => { list.scrollTop = 0; });
+  await expect(options.nth(lastBatch)).toBeAttached();
+  await search.press('ArrowDown');
+  await expect(selected).toHaveText('Fixture 1');
+  await search.fill('fixture 218');
+  await expect(options).toHaveCount(1);
+});
+
 test('duplicate chats share one line with a compact time and expose their exact creation date', async ({page,harness,isMobile}) => {
   const title = 'Find a good hotel near the railway station for the weekend';
   const chats = await seedChats(page.request, harness, [title, title, title]);
@@ -1757,7 +1813,11 @@ test('quick switcher finds recent and archived chats and preserves per-chat draf
   const search = dialog.getByRole('combobox');
   await message.fill('Keep these edits.');
   await message.press('Meta+k');
+  await page.keyboard.type('iteration');
   await expect(search).toBeFocused();
+  await expect(search).toHaveValue('iteration');
+  await expect(message).toHaveValue('Keep these edits.');
+  await search.fill('');
   await expect(dialog.getByRole('option', {name:/Iteration 1/})).toHaveCount(0);
   await search.fill('iteration');
   await expect(dialog.getByRole('option')).toHaveCount(7);

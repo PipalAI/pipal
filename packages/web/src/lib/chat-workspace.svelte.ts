@@ -75,7 +75,7 @@ class PendingSend {
 // The list, drafts and pending sends survive navigation. Each selection gets
 // its own stream, history requests and transient UI state.
 export class ChatWorkspace {
-  rows = $state<ConversationSummary[]>([]);
+  rows = $state.raw<ConversationSummary[]>([]);
   byId = $derived(new Map(this.rows.map(row => [row.id, row])));
   readonly waiting = new SvelteSet<string>();
   search = $state('');
@@ -108,14 +108,16 @@ export class ChatWorkspace {
     if (!this.#unauthorized(cause)) this.error = cause instanceof Error ? cause.message : 'Could not reach Pipal.';
   };
 
-  // Keep the summary's identity stable as partial replies stream in.
+  // Keep plain summaries and replace a row only when its metadata changes.
   remember(s: ConversationSummary) {
     const { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision } = s;
     const row = this.byId.get(id);
     if (row && (row.workspaceRevision ?? 0) > (workspaceRevision ?? 0)) return;
     const summary = { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision };
-    if (row) Object.assign(row, summary);
-    else this.rows = [summary, ...this.rows].sort((a, b) => b.createdAt - a.createdAt);
+    if (!row) this.rows = [summary, ...this.rows].sort((a, b) => b.createdAt - a.createdAt);
+    else if ((Object.keys(summary) as (keyof ConversationSummary)[]).some(key => summary[key] !== row[key])) {
+      this.rows = this.rows.with(this.rows.indexOf(row), summary);
+    }
   }
 
   #reset(id = '') {
