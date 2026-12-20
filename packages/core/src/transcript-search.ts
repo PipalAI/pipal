@@ -53,7 +53,7 @@ function createScope(harness: Harness, archived: boolean) {
   db.exec('CREATE VIRTUAL TABLE words USING fts3tokenize(unicode61)');
   const terms = db.prepare('SELECT DISTINCT token FROM words WHERE input = ?');
   const insert = db.prepare('INSERT INTO transcript (body, message) VALUES (?, ?)');
-  const remove = db.prepare('DELETE FROM transcript WHERE rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?))');
+  const remove = db.prepare('DELETE FROM transcript WHERE rowid IN (SELECT value FROM json_each(?))');
 
   // Mapping rowid to chat in memory lets FTS rank without loading each matching message.
   const owners = new Map<number, ConversationId>();
@@ -69,17 +69,18 @@ function createScope(harness: Harness, archived: boolean) {
     return ++count % rankBatch;
   });
   const matches = db.prepare('SELECT 1 FROM transcript WHERE transcript MATCH ? AND collect(rowid, rank) = 0');
-  // Keep the rowid filter out of FTS5's constraints so it scans MATCH just once for all winners.
+  // Unary + keeps rowid out of FTS5's constraints so MATCH scans once for all winners.
   const snippets = db.prepare(`
     SELECT rowid, message,
       -- snippet() compares candidate windows for every hit. On long messages, keep
-      -- that work for multi-word queries with few hits. Each marker adds one byte.
-      CASE WHEN octet_length(body) >= 1536 AND
-        (? OR octet_length(highlight(transcript, 0, char(1), '')) - octet_length(body) > 256)
-        THEN highlight(transcript, 0, char(1), '')
-        ELSE snippet(transcript, 0, char(1), '', ' … ', 16) END AS body
+      -- that work for multi-word queries with few hits. The subquery computes
+      -- highlight() once, both to count hits (one byte per marker) and to show them.
+      coalesce((SELECT marked
+        FROM (SELECT highlight(transcript, 0, char(1), '') AS marked WHERE octet_length(body) >= 1536)
+        WHERE ? OR octet_length(marked) - octet_length(body) > 256),
+        snippet(transcript, 0, char(1), '', ' … ', 16)) AS body
     FROM transcript WHERE transcript MATCH ?
-      AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) THEN 1 ELSE 0 END
+      AND +rowid IN (SELECT value FROM json_each(?))
   `);
   const coverage = new Map<ConversationId, EntryId>();
   const indexedThrough = (chat: ConversationId) => coverage.get(chat) ?? 0;
