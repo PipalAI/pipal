@@ -16,10 +16,9 @@ import { routineNotificationTask, type RoutineNotifier } from './routine-notific
 import { Chat, checkWorkspaceRevision, topLevelPages, workspacePin, type WorkspacePin } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
-// A routine stored before revisions has none, and reads as revision 1. `timeLimit` records that the run deadline ended the run.
-type StoredRoutine = Omit<Routine, 'lastRun' | 'revision'> & {
+// `timeLimit` records that the run deadline ended the run.
+type StoredRoutine = Omit<Routine, 'lastRun'> & {
   workspace?: WorkspacePin;
-  revision?: number;
   serviceState?: Exclude<RoutineCheck['status'], 'unavailable'>;
   lastRun: { scheduledAt: number; submissionId?: SubmissionId; error?: string; timeLimit?: true } | null;
 };
@@ -66,7 +65,7 @@ function earliest(state: RoutineState) {
   return first;
 }
 function matchesCheck(item: StoredRoutine, check?: ObservedCheck): check is ObservedCheck {
-  return check?.routineId === item.id && check.revision === (item.revision ?? 1) && check.dueAt === item.nextRunAt;
+  return check?.routineId === item.id && check.revision === item.revision && check.dueAt === item.nextRunAt;
 }
 function find(state: RoutineState, id: string) {
   // UUIDs compare without regard to case.
@@ -76,7 +75,7 @@ function find(state: RoutineState, id: string) {
 }
 /** A change of a routine's definition or state, which an editor that loaded an earlier revision must not overwrite. */
 function revise(item: StoredRoutine) {
-  item.revision = (item.revision ?? 1) + 1;
+  item.revision++;
 }
 function pause(item: StoredRoutine) {
   if (item.state !== 'active') return;
@@ -123,7 +122,7 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise
     };
   }
   const { serviceState: _baseline, workspace, ...definition } = item;
-  return { ...definition, revision: item.revision ?? 1, schedule: { ...item.schedule }, lastRun,
+  return { ...definition, schedule: { ...item.schedule }, lastRun,
     ...(workspace?.location && { workspaceName: workspaceName(workspace.location, workspace.project) }),
     ...(item.condition && { condition: { ...item.condition } }), ...(item.lastCheck && { lastCheck: { ...item.lastCheck } }) };
 }
@@ -189,7 +188,7 @@ export function createRoutines(options: {
           try { status = await options.checkService?.(candidate.condition, runtime.signal) ?? 'unavailable'; }
           catch { /* Record an unavailable observation unless the task was cancelled. */ }
           runtime.signal.throwIfAborted();
-          check = { routineId: candidate.id, revision: candidate.revision ?? 1, dueAt: candidate.nextRunAt,
+          check = { routineId: candidate.id, revision: candidate.revision, dueAt: candidate.nextRunAt,
             observation: { status, checkedAt: runtime.now() } };
         }
         await options.exclusive(async () => {
@@ -336,7 +335,7 @@ export function createRoutines(options: {
     const definition = validate(input);
     return (state, archived) => {
       const item = find(state, id);
-      if (revision !== undefined && revision !== (item.revision ?? 1)) {
+      if (revision !== undefined && revision !== item.revision) {
         throw new RuntimeError(409, 'This routine changed since you opened it. Reload it and try again.', 'routine_revision_conflict');
       }
       if (!sameSchedule(item.schedule, definition.schedule)) {

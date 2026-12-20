@@ -52,7 +52,9 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 ### Decisions
 
-- [ ] **Retire obsolete core readers.** `decisionPark()` in `packages/core/src/workspace-approval.ts` and `approvalRequests()` in `packages/core/src/index.ts` read bare workspace decision keys and approvals without a saved park. `locationOf()` and `boundWorkspace()` handle chat bindings without a location or Docker project scope, and `create()` reads creation receipts without a location. `readSearchMetadata()` in `packages/core/src/search-metadata.ts` reads assistant messages with top-level searches and sources. `present()`, `revise()`, and `edit()` in `packages/core/src/routines.ts` treat an absent routine revision as 1.
+- [x] **Require numbered workspace approvals and routine revisions.** A decision applies only to the waiting request for the same task and workspace.
+
+- [ ] **Retire obsolete core readers.** `locationOf()` and `boundWorkspace()` handle chat bindings without a location or Docker project scope, and `create()` reads creation receipts without a location. `readSearchMetadata()` in `packages/core/src/search-metadata.ts` reads assistant messages with top-level searches and sources.
 
 - [x] **Remove obsolete server and browser formats.** The configuration loader rejects retired shell names. Each project location uses its own saved preference. Only structured attachments have file previews.
 

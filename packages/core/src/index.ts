@@ -1,5 +1,5 @@
 import {
-  approvalDetails, approvalKey, approvalPark, decisionPark, waitingForUser, WorkspaceDecision
+  approvalDetails, approvalKey, approvalPark, waitingForUser, WorkspaceDecision, type ApprovalPark
 } from './workspace-approval.ts';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
@@ -265,19 +265,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         ...tool,
         ...(scope !== undefined && tool.name !== 'read' && { callers: tool.callers?.filter(caller => caller === 'model') ?? ['model'] as const }),
         async execute(args, api, ctx) {
-          // Workspace actions that can change state wait for the user. A woken call reads the decision sent
-          // under the key it slept on, and its park names the workspace it asked under.
           const wake = api.wake;
-          const parked = approvalPark(api.checkpoint);
-          let decided: { allow: boolean; scope: string } | undefined;
+          let approved: ApprovalPark | undefined;
           if (wake?.reason === 'signal' && wake.signal === WorkspaceDecision.name) {
-            const decision = await api.readSignal(WorkspaceDecision, wake.key, ctx);
-            // A call parked by an earlier build slept on the bare workspace.
-            if (decision?.kind === 'value') decided = { allow: decision.value.allow, scope: parked?.workspaceScope ?? wake.key };
+            // The result keeps no copy of the arguments the user reviewed.
+            await api.details({}, ctx);
+            approved = approvalPark(api.checkpoint, wake.key);
+            const decision = approved && await api.readSignal(WorkspaceDecision, wake.key, ctx);
+            if (decision?.kind !== 'value') throw new Error('Invalid workspace decision.');
+            if (decision.value.allow !== true) throw new Error('The user denied this workspace action.');
           }
-          // The result keeps no copy of the arguments the user reviewed.
-          if (decided) await api.details({}, ctx);
-          if (decided?.allow === false) throw new Error('The user denied this workspace action.');
           const chat = scope === undefined ? undefined : await api.snapshot(Chat, api.conversationId, ctx);
           const meta = chat && executionWorkspace(chat);
           // Read cancellation and the parent's current grant together before each execution.
@@ -308,11 +305,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           let toolContext = bound ? withContextValue(developmentProject, bound, ctx) : ctx;
           if (bound && location && location !== 'none') toolContext = withContextValue(executionLocation, location, toolContext);
           // An approval given under a previous workspace never runs here: the call asks again, on a key of its own.
-          if (gate !== undefined && autoScope !== gate && decided?.scope !== gate) {
+          if (gate !== undefined && autoScope !== gate && approved?.workspaceScope !== gate) {
             // The details name the park, so a decision applies only to the request that the user saw.
-            const park = { workspaceScope: gate, parks: (parked?.parks ?? 0) + 1 };
-            await api.details({ workspaceScope: gate, arguments: JSON.stringify(args, null, 2), requestedAt: clock.now(), park: park.parks }, ctx);
-            return { kind: 'sleep', signals: [approvalKey(park)], checkpoint: park };
+            const park = (approved?.parks ?? 0) + 1;
+            await api.details({ workspaceScope: gate, arguments: JSON.stringify(args, null, 2), requestedAt: clock.now(), park }, ctx);
+            return { kind: 'sleep', signals: [WorkspaceDecision.key(approvalKey(gate, park))], checkpoint: { workspaceScope: gate, parks: park } };
           }
           return tool.execute(args, api, withContextValue<ToolTime>(workspaceToolTime,
             (limitMs, operation) => runOnToolTime(api, ctx, limitMs, operation), toolContext));
@@ -385,23 +382,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   // A call parked under a previous workspace, or for a host that disabled the tool, is stale. It can still
   // be decided: deny ends it, and approve makes it ask again or fail.
-  async function approvalRequests(meta: Metadata, slots: readonly ToolSlot[] = []) {
+  function approvalRequests(meta: Metadata, slots: readonly ToolSlot[] = []) {
     const requests = new Map<ToolSlot, WorkspaceApprovalRequest>();
     for (const slot of slots) {
       if (slot.status !== 'sleeping' || slot.taskId === undefined) continue;
       const request = approvalDetails(slot.details);
       if (!request) continue;
-      let park = request.park;
-      if (park === undefined) {
-        // Older records name their park only in the key the task sleeps on.
-        const task = (await harness.getTask(slot.taskId, context))?.state;
-        const key = task?.status === 'sleeping' ? task.signals?.find(item => item.signal === WorkspaceDecision.name)?.key : undefined;
-        park = key === undefined ? undefined : decisionPark(key, request.workspaceScope);
-        if (park === undefined) continue;
-      }
       const pin = executionWorkspace(meta);
       const current = request.workspaceScope === projectScope(pin) && workspaceToolGranted(slot.name);
-      requests.set(slot, { taskId: String(slot.taskId), park, ...visibleArguments(request.arguments),
+      requests.set(slot, { taskId: String(slot.taskId), park: request.park, ...visibleArguments(request.arguments),
         ...(pin.location && { location: pin.location, workspaceName: workspaceName(pin.location, pin.project) }),
         ...(!current && { stale: true as const }) });
     }
@@ -469,7 +458,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (watch && !watch.value.tools?.some(slot => slot.status === 'sleeping')) continue;
       const [chat, live] = await Promise.all([harness.snapshot(Chat, child, context), harness.snapshot(LiveDoc, child, context)]);
       if (!chat) continue;
-      const approvals = await approvalRequests(chat, live?.tools);
+      const approvals = approvalRequests(chat, live?.tools);
       if (approvals.size) requests.set(child, Array.from(approvals, ([{ name }, approval]) => ({ name, approval })));
     }
     return requests;
@@ -485,7 +474,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     const ref = (view.docs['pi.agent'] as AgentState).model;
     const limit = ref && providers.recordedModel(ref.provider, ref.modelId)?.contextWindow;
-    const approvals = await approvalRequests(meta, (view.docs['pi.live'] as LiveState | undefined)?.tools);
+    const approvals = approvalRequests(meta, (view.docs['pi.live'] as LiveState | undefined)?.tools);
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
@@ -1288,8 +1277,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const key = record.state.signals?.find(item => item.signal === WorkspaceDecision.name)?.key;
           if (key === undefined) return;
           // The call may have asked again since the user saw the request, for example after an approval under an earlier workspace.
-          const current = decisionPark(key, request.workspaceScope);
-          if (current !== park || (request.park ?? current) !== park) return 'changed';
+          if (request.park !== park || key !== approvalKey(request.workspaceScope, park)) return 'changed';
           if (await tx.signal(taskId, WorkspaceDecision, key, { allow }) !== 'delivered') return;
           const now = clock.now();
           (await tx.doc(Chat, conv.id)).deadline += Math.max(0, now - (request.requestedAt ?? record.startedAt ?? now));

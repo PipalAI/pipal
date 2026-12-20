@@ -1334,7 +1334,7 @@ it('requires a decision per workspace command and skips it only for the authoriz
   expect(calls).toBe(0);
   await expect(runtime.approveWorkspace(other, request.taskId, true, request.park)).rejects
     .toMatchObject({ status: 409, message: 'This workspace action is no longer awaiting approval.' });
-  // A decision for a park the call does not sleep on, such as the bare key of an earlier build, decides nothing.
+  // Only the park shown on the approval card can be decided.
   for (const park of [0, 2]) {
     await expect(runtime.approveWorkspace(id, request.taskId, true, park)).rejects
       .toMatchObject({ status: 409, message: 'This workspace request changed. Review the current request.' });
@@ -1344,7 +1344,9 @@ it('requires a decision per workspace command and skips it only for the authoriz
   runtime = await open({ ...options, dataDir: roots[0] });
   expect(await approval(runtime, id)).toEqual(request);
   expect(calls).toBe(0);
-  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  const approve = () => runtime.approveWorkspace(id, request.taskId, true, request.park);
+  const attempts = await Promise.allSettled([approve(), approve()]);
+  expect(attempts.filter(result => result.status === 'rejected')).toMatchObject([{ reason: { status: 409 } }]);
   expect((await settled(runtime, id)).status).toBe('idle');
   expect(calls).toBe(1);
 
@@ -1803,6 +1805,7 @@ it('checks a service without a model until its state changes and remembers each 
     expect.stringContaining('caddy on the Pipal host changed from inactive to active')
   ]);
   const changed = await runtime.routines.edit(id, routine.id, { ...serviceRoutine, condition: { kind: 'service', name: 'other' } });
+  expect(changed.revision).toBe(routine.revision + 1);
   expect(changed.lastCheck).toBeUndefined();
   await check(7, 'inactive', 2);
 }, 20_000);

@@ -53,7 +53,7 @@ const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
 const timezone = boundedText(1, 128, true);
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
-const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) }));
+const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) }));
 const workspacePreferences = compileRequest(obj({
   revision: int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   enabled: arr(oneOf(workspaceLocations), { uniqueItems: true }),

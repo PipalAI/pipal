@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { approvalDetails, approvalKey, approvalPark, decisionPark } from '../src/workspace-approval.ts';
+import { approvalDetails, approvalKey, approvalPark } from '../src/workspace-approval.ts';
 import { visibleArguments } from '../src/contracts.ts';
 
 const escape = (...units: number[]) => units.map(unit => '\\' + 'u' + unit.toString(16).padStart(4, '0')).join('');
@@ -22,28 +22,32 @@ it('shows invisible, separating and direction-changing characters as escapes wit
   expect(visibleArguments(visible)).toEqual({ arguments: visible });
 });
 
-it('reads approval details with or without the time of the request and its park', () => {
-  expect(approvalDetails({ workspaceScope: 'a', arguments: '{}', requestedAt: 5, park: 2 }))
-    .toEqual({ workspaceScope: 'a', arguments: '{}', requestedAt: 5, park: 2 });
-  expect(approvalDetails({ workspaceScope: 'a', arguments: '{}', requestedAt: 5 })).toEqual({ workspaceScope: 'a', arguments: '{}', requestedAt: 5 });
-  expect(approvalDetails({ workspaceScope: 'a', arguments: '{}' })).toEqual({ workspaceScope: 'a', arguments: '{}' });
-  for (const park of [-1, 1.5, '2', null]) expect(approvalDetails({ workspaceScope: 'a', arguments: '{}', park })).toEqual({ workspaceScope: 'a', arguments: '{}' });
+it('requires a positive saved park in approval details, with or without a request time', () => {
+  const details = { workspaceScope: 'a', arguments: '{}' };
+  expect(approvalDetails({ ...details, requestedAt: 5, park: 2 })).toEqual({ ...details, requestedAt: 5, park: 2 });
+  expect(approvalDetails({ ...details, park: 1 })).toEqual({ ...details, park: 1 });
+  expect(approvalDetails(details)).toBeUndefined();
+  expect(approvalDetails({ ...details, requestedAt: 5 })).toBeUndefined();
+  for (const park of [0, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER + 1]) expect(approvalDetails({ ...details, park })).toBeUndefined();
   expect(approvalDetails({ conversationId: 3, profile: 'developer' })).toBeUndefined();
   expect(approvalDetails({})).toBeUndefined();
 });
 
-it('reads the park of a waiting call and gives each park a key of its own', () => {
-  expect(approvalPark({ workspaceScope: 'a', parks: 2 })).toEqual({ workspaceScope: 'a', parks: 2 });
-  // A call parked by an earlier build has no park record. Another tool's checkpoint is not one either.
-  for (const checkpoint of [undefined, { workspaceScope: 'a' }, { workspaceScope: 'a', parks: 1.5 }, { ready: true }]) {
-    expect(approvalPark(checkpoint)).toBeUndefined();
+it('rejects decisions without a valid workspace checkpoint even if the key matches its fields', () => {
+  for (const checkpoint of [undefined, { workspaceScope: 'a' }, { ready: true }]) {
+    expect(approvalPark(checkpoint, 'a#1')).toBeUndefined();
   }
-  expect(approvalKey({ workspaceScope: 'a', parks: 3 })).toEqual({ signal: 'pipal.workspace-decision', key: 'a#3' });
+  for (const parks of [0, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(approvalPark({ workspaceScope: 'a', parks }, `a#${parks}`)).toBeUndefined();
+  }
 });
 
-it('reads the park that a decision key names, with park 0 for the bare workspace of an earlier build', () => {
-  expect(decisionPark('a#3', 'a')).toBe(3);
-  expect(decisionPark('a', 'a')).toBe(0);
-  expect(decisionPark('x#y#12', 'x#y')).toBe(12);
-  for (const key of ['b#3', 'a#', 'a#0', 'a#03', 'a#1.5', 'a#-1', 'ab#1', 'a#99999999999999999999']) expect(decisionPark(key, 'a')).toBeUndefined();
+it('accepts only the exact numbered key for the saved workspace and park', () => {
+  const checkpoint = { workspaceScope: 'a', parks: 3 };
+  expect(approvalKey('a', 3)).toBe('a#3');
+  expect(approvalPark(checkpoint, 'a#3')).toEqual(checkpoint);
+  expect(approvalPark({ workspaceScope: 'x#y', parks: 12 }, 'x#y#12')).toEqual({ workspaceScope: 'x#y', parks: 12 });
+  for (const key of ['a', 'a#2', 'b#3', 'a#', 'a#0', 'a#03', 'a#1.5', 'a#-1', 'ab#1', 'a#99999999999999999999']) {
+    expect(approvalPark(checkpoint, key)).toBeUndefined();
+  }
 });

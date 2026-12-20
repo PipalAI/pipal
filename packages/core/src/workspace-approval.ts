@@ -6,47 +6,33 @@ export const WorkspaceDecision = defineSignal({
   name: 'pipal.workspace-decision', version: 1, schema: obj({ allow: bool() })
 });
 
-/**
- * What a parked workspace call keeps in its tool details until the user decides. `park` numbers the park the call
- * sleeps on. An earlier build stored no `park`: its call sleeps on the key that names it.
- */
-type ApprovalDetails = { workspaceScope: string; arguments: string; requestedAt?: number; park?: number };
+function validPark(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/** What a parked workspace call keeps in its tool details until the user decides. */
+type ApprovalDetails = { workspaceScope: string; arguments: string; requestedAt?: number; park: number };
 
 export function approvalDetails(details: unknown): ApprovalDetails | undefined {
   if (!details || typeof details !== 'object' || !('workspaceScope' in details) || typeof details.workspaceScope !== 'string' ||
-      !('arguments' in details) || typeof details.arguments !== 'string') return;
+      !('arguments' in details) || typeof details.arguments !== 'string' || !('park' in details) || !validPark(details.park)) return;
   const requestedAt = 'requestedAt' in details && typeof details.requestedAt === 'number' ? details.requestedAt : undefined;
-  const park = 'park' in details && typeof details.park === 'number' && Number.isSafeInteger(details.park) && details.park >= 0
-    ? details.park : undefined;
   return {
-    workspaceScope: details.workspaceScope, arguments: details.arguments,
-    ...(requestedAt !== undefined && { requestedAt }), ...(park !== undefined && { park })
+    workspaceScope: details.workspaceScope, arguments: details.arguments, park: details.park,
+    ...(requestedAt !== undefined && { requestedAt })
   };
 }
 
-/** What a call that waits for a workspace decision parks with: the workspace it asked under and how many times it asked. */
-type ApprovalPark = { workspaceScope: string; parks: number };
+/** A task's signal keys are single-use, even when the workspace changes back. */
+export const approvalKey = (workspaceScope: string, park: number) => `${workspaceScope}#${park}`;
 
-export function approvalPark(checkpoint: unknown): ApprovalPark | undefined {
+export type ApprovalPark = { workspaceScope: string; parks: number };
+
+/** A decision can wake only the park that asked for it. */
+export function approvalPark(checkpoint: unknown, key: string): ApprovalPark | undefined {
   if (!checkpoint || typeof checkpoint !== 'object' || !('workspaceScope' in checkpoint) || typeof checkpoint.workspaceScope !== 'string'
-      || !('parks' in checkpoint) || typeof checkpoint.parks !== 'number' || !Number.isSafeInteger(checkpoint.parks)) return;
+      || !('parks' in checkpoint) || !validPark(checkpoint.parks) || key !== approvalKey(checkpoint.workspaceScope, checkpoint.parks)) return;
   return { workspaceScope: checkpoint.workspaceScope, parks: checkpoint.parks };
-}
-
-/**
- * The key a park waits on. A task's signal keys are single-use, so each park of a call has a key of its own,
- * also when the workspace changes back. An earlier build used the bare workspace for the only park.
- */
-export const approvalKey = (park: ApprovalPark) => WorkspaceDecision.key(`${park.workspaceScope}#${park.parks}`);
-
-/**
- * The park that the decision key `key` of a call asked under `workspaceScope` names: `<scope>#<n>` is park n, and the
- * bare workspace of an earlier build is park 0. Undefined for a key of another workspace.
- */
-export function decisionPark(key: string, workspaceScope: string): number | undefined {
-  if (key === workspaceScope) return 0;
-  const park = key.startsWith(workspaceScope + '#') ? key.slice(workspaceScope.length + 1) : '';
-  return /^[1-9]\d*$/.test(park) && Number.isSafeInteger(Number(park)) ? Number(park) : undefined;
 }
 
 async function awaitingApproval(tx: Tx, tools: readonly ToolSlot[] = []): Promise<boolean> {

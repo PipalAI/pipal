@@ -900,14 +900,11 @@ it('decides a workspace request only for the park its card showed', async () => 
   expect((await request('POST', route, { allow: true, park }, { Origin: 'https://other.example' })).status).toBe(403);
   // The body names the park of the card the user acted on, so a client that leaves it out is refused.
   for (const payload of [{ allow: true }, { park }, { allow: 'yes', park }, { allow: true, park: String(park) }, { allow: true, park: -1 },
-    { allow: true, park: 1.5 }, { allow: true, park: null }, { allow: true, park, scope: 'workspace-a' }]) {
+    { allow: true, park: 0 }, { allow: true, park: 1.5 }, { allow: true, park: null }, { allow: true, park, scope: 'workspace-a' }]) {
     expect([payload, (await request('POST', route, payload)).status]).toEqual([payload, 400]);
   }
-  // A park the task does not sleep on, including the legacy park 0, decides nothing.
-  for (const other of [0, park + 1]) {
-    const refused = await request('POST', route, { allow: true, park: other });
-    expect([other, refused.status, await refused.json()]).toEqual([other, 409, { error: 'This workspace request changed. Review the current request.' }]);
-  }
+  const refused = await request('POST', route, { allow: true, park: park + 1 });
+  expect([refused.status, await refused.json()]).toEqual([409, { error: 'This workspace request changed. Review the current request.' }]);
   expect((await runtime.get(id)).liveTools).toMatchObject([{ status: 'sleeping', approval: { taskId, park } }]);
   expect(calls).toBe(0);
   const decided = await request('POST', route, { allow: true, park });
