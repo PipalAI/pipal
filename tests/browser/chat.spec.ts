@@ -766,7 +766,7 @@ test('sends a text diff to the model and keeps its contents collapsed in chat af
   const [user, assistant] = snapshot.messages;
   expect(user.text).toBe(prompt);
   expect(user.textFiles).toEqual([{name:'fix.diff', text:patch}]);
-  expect(assistant.text).toBe('Local echo: ' + fullText);
+  expect(assistant.text).toBe('Local echo: ' + prompt + '\n\nFile: "fix.diff"\n<file>\n' + patch + '\n</file>');
 });
 
 test('keeps File: lines in ordinary message text', async ({page,harness}) => {

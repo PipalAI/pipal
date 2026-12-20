@@ -55,6 +55,19 @@ export type AttachmentBatch = {
   prepare(supportsImages: boolean): Promise<readonly PreparedAttachment[]>;
 };
 
+// Keep filenames on one line in model inputs. Display and retry identity use the originals.
+export function modelFilename(name: string) {
+  return JSON.stringify(name).replace(/[\u0085\u2028\u2029\p{Bidi_Control}]/gu, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+function modelFile({ name, text }: TextFile): TextFile {
+  const label = modelFilename(name);
+  const tags = new Set(Array.from((label + '\n' + text).matchAll(/<\/?(file(?:_\d+)?)[\s/>]/gu), match => match[1]));
+  let tag = 'file';
+  for (let n = 1; tags.has(tag); n++) tag = 'file_' + n;
+  return { name: label, text: `<${tag}>\n${text}\n</${tag}>` };
+}
+
 // Pi loads model content, including image bytes, for every entry in a transcript window.
 const transcriptPageSize = 24;
 // One indexed receipt per keyed creation, written in the same commit as the chat.
@@ -1002,8 +1015,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     validateRequestId(requestId);
     const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
     const attachmentIds = attachments?.ids ?? [];
-    const modelText = formatMessageText(text, textFiles);
-    if ((!modelText.trim() && !attachmentIds.length) || modelText.length > messageLimit || !requestId.length || requestId.length > 128) {
+    const userText = formatMessageText(text, textFiles);
+    if ((!userText.trim() && !attachmentIds.length) || userText.length > messageLimit || !requestId.length || requestId.length > 128) {
       throw new RuntimeError(400, 'Supply a message up to 32768 characters and a request ID up to 128 characters.');
     }
     if (requestId.startsWith('routine:')) throw new RuntimeError(400, 'Request IDs that start with routine: belong to scheduled prompts.');
@@ -1039,6 +1052,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (!supportsImages && files.some(file => file.parts.some(part => part.type === 'image'))) {
           throw new RuntimeError(400, 'Select a model that supports images to send this attachment.');
         }
+        const modelText = textFiles.length ? formatMessageText(text, textFiles.map(modelFile)) : text;
         const content = files.length
           ? [...(modelText ? [{ type: 'text' as const, text: modelText }] : []), ...files.flatMap(file => file.parts)]
           : modelText;

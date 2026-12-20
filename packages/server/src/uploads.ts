@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { RuntimeError, type PreparedAttachment } from '@pipal/core';
+import { modelFilename, RuntimeError, type PreparedAttachment } from '@pipal/core';
 import { attachmentBatchLimit, uploadLimit, type AttachmentInfo } from '@pipal/core/contracts';
 import { HTTPException } from 'hono/http-exception';
 import { images } from './images.ts';
@@ -108,7 +108,7 @@ export function createUploads(dataDir: string) {
           if (!image) throw new RuntimeError(400, name + ' could not be decoded as an image.');
           parts = [{ type: 'image', data: image.data, mimeType: image.mimeType }];
         }
-        parts.unshift({ type: 'text', text: 'File: ' + name });
+        parts.unshift({ type: 'text', text: 'File: ' + modelFilename(name) });
         preparedBytes += parts.reduce((sum, part) => sum + (part.type === 'image' ? part.data.length : Buffer.byteLength(part.text)), 0);
         if (preparedBytes > 12 * 1024 * 1024) {
           throw new HTTPException(413, { message: 'The prepared attachments are too large. Send fewer pages or files together.' });
