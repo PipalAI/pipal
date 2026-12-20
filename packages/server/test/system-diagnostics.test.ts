@@ -155,4 +155,25 @@ it('filters macOS unified logs by process name and returns the requested tail', 
   expect(runDiagnosticCommand).toHaveBeenCalledWith('/usr/bin/log', [
     'show', '--last', '5m', '--style', 'compact', '--predicate', 'process == "demo"'
   ], signal, false, 32 * 1024 * 1024);
+  expect(await invoke('service_logs', { name: 'demo' })).toEqual({ name: 'demo', log: 'first entry\nlast entry' });
+  vi.mocked(runDiagnosticCommand).mockResolvedValueOnce('header\n');
+  expect(await invoke('service_logs', { name: 'demo' })).toEqual({ name: 'demo', log: '' });
+});
+
+it('keeps the newest service log text in valid JSON within Pi’s byte limit', async () => {
+  vi.mocked(platform).mockReturnValue('linux');
+  const name = 'x'.repeat(255);
+  const exact = 'a'.repeat(50 * 1024 - Buffer.byteLength(JSON.stringify({ name, log: '' })));
+  vi.mocked(runDiagnosticCommand).mockResolvedValueOnce(exact);
+  expect(await invoke('service_logs', { name })).toEqual({ name, log: exact });
+  for (const log of [exact, 'event '.repeat(9000), '🌿'.repeat(15000), '\u0001'.repeat(9000)]) {
+    const text = log + '\nmost recent event';
+    vi.mocked(runDiagnosticCommand).mockResolvedValueOnce(text);
+    const result = await invoke('service_logs', { name });
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50 * 1024);
+    expect(result).toMatchObject({ name, truncated: true });
+    expect(result.log.isWellFormed()).toBe(true);
+    expect(result.log.endsWith('most recent event')).toBe(true);
+    expect(text.endsWith(result.log)).toBe(true);
+  }
 });

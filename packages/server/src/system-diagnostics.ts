@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section } from '@earendil-works/pi-durable
 import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { serviceNamePattern, type RoutineCheck, type RoutineCondition } from '@pipal/core/contracts';
 import { runDiagnosticCommand } from './diagnostics-command.ts';
-import { jsonToolResult } from './extensions.ts';
+import { boundedJsonToolResult, jsonToolResult } from './extensions.ts';
 
 const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
 const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -216,11 +216,23 @@ export const systemDiagnosticsExtension = defineExtension({
           log = await runDiagnosticCommand('/usr/bin/log', [
             'show', '--last', '5m', '--style', 'compact', '--predicate', `process == "${name}"`
           ], ctx.abortSignal, false, 32 * 1024 * 1024);
-          log = log.trimEnd().split('\n').slice(1).slice(-lines).join('\n');
+          // Walk back only as far as requested. The first line is a header.
+          log = log.trimEnd();
+          let start = log.length;
+          for (let i = 0; i < lines && start > 0; i++) {
+            const previous = log.lastIndexOf('\n', start - 1);
+            if (previous < 0) break;
+            start = previous;
+          }
+          log = log.slice(start + 1);
         } else {
           throw new Error('Service logs support macOS and Linux.');
         }
-        return jsonToolResult({ name, log: log.trim() });
+        log = log.trim();
+        return boundedJsonToolResult(log.length, count => ({
+          name, log: log.slice(log.length - count).replace(/^[\uDC00-\uDFFF]/, ''),
+          truncated: count < log.length || undefined
+        }));
       }
     })
   ]

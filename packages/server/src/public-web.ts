@@ -6,7 +6,7 @@ import { defineExtension, defineTool, section } from '@earendil-works/pi-durable
 import { arr, bool, compile, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { publicWebSearchTool } from '@pipal/core/contracts';
 import { publicWebExtensionName } from './extension-names.ts';
-import { jsonToolResult } from './extensions.ts';
+import { boundedJsonToolResult } from './extensions.ts';
 
 const maxQueryLength = 400;
 const maxUrlLength = 4096;
@@ -14,7 +14,6 @@ const maxResponseBytes = 1024 * 1024;
 const maxResults = 5;
 const maxExcerptChars = 1500;
 const maxPageChars = 24_000;
-const maxResultBytes = 50 * 1024; // Pi Durable truncates larger text outputs, breaking JSON.
 const exaRequestId = 1;
 const exaReply = compile(obj({
   jsonrpc: oneOf(['2.0']), id: int(),
@@ -121,21 +120,6 @@ function prefixOf(text: string, end: number) {
   return text.slice(0, end).replace(/[\uD800-\uDBFF]$/, '');
 }
 
-// Try the full result first, then find the longest prefix that fits including JSON escapes.
-function webResult(limit: number, build: (end: number) => object) {
-  const render = (end: number) => jsonToolResult(build(end));
-  const fits = (result: ReturnType<typeof render>) => Buffer.byteLength(result.output[0].text) <= maxResultBytes;
-  const full = render(limit);
-  if (fits(full)) return full;
-  let low = 0, high = limit;
-  while (low + 1 < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (fits(render(mid))) low = mid;
-    else high = mid;
-  }
-  return render(low);
-}
-
 // Prefer a nearby word boundary to avoid turning "$100" into "$10".
 function searchExcerpt(text: string) {
   if (text.length <= maxExcerptChars) return { excerpt: text.toWellFormed() };
@@ -189,7 +173,7 @@ export const publicWebExtension = defineExtension({
           ? await readExaReplyEvent(body)
           : parseExaReply(await text(body));
         const results = exaSearchResults(reply);
-        return webResult(results.length, end => end === results.length
+        return boundedJsonToolResult(results.length, end => end === results.length
           ? { results } : { results: results.slice(0, end), truncated: true });
       }
     }),
@@ -208,7 +192,7 @@ export const publicWebExtension = defineExtension({
         if ((contentType && contentType !== 'text/plain' && contentType !== 'text/markdown') || !content.trim()) {
           throw new Error('Jina Reader could not extract this public page.');
         }
-        return webResult(Math.min(content.length, maxPageChars), end => ({
+        return boundedJsonToolResult(Math.min(content.length, maxPageChars), end => ({
           url: source, content: prefixOf(content, end), truncated: end < content.length
         }));
       }

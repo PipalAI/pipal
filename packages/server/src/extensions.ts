@@ -8,6 +8,24 @@ export function jsonToolResult(value: object) {
   return { output: [{ type: 'text' as const, text: JSON.stringify(value) }] };
 }
 
+// Keep the largest number of characters or whole records that fit Pi's text
+// limit after JSON escaping. Most results need just one serialization.
+export function boundedJsonToolResult(length: number, build: (count: number) => object) {
+  const maxResultBytes = 50 * 1024;
+  const limit = Math.min(length, maxResultBytes);
+  const render = (end: number) => jsonToolResult(build(end));
+  const fits = (result: ReturnType<typeof render>) => Buffer.byteLength(result.output[0].text) <= maxResultBytes;
+  const full = render(limit);
+  if (fits(full)) return full;
+  let low = 0, high = limit;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (fits(render(mid))) low = mid;
+    else high = mid;
+  }
+  return render(low);
+}
+
 const tool = obj({
   name: str({ minLength: 1 }),
   description: str({ minLength: 1 }),
