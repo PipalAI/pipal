@@ -21,8 +21,8 @@ function exaReply(text: string, fields = {}) {
   return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text, _meta: { searchTime: 172.9 } }], ...fields } };
 }
 
-function exaHit(title: string, url: string, excerpt: string) {
-  return `Title: ${title}\nURL: ${url}\nPublished: N/A\nAuthor: N/A\n${excerpt}`;
+function exaHit(title: string, url: string, excerpt: string, published = 'N/A') {
+  return `Title: ${title}\nURL: ${url}\nPublished: ${published}\nAuthor: N/A\n${excerpt}`;
 }
 
 const sseHeaders = { 'Content-Type': 'text/event-stream; charset=utf-8' };
@@ -63,11 +63,39 @@ it('makes one keyless Exa call and bounds results, URLs, titles and excerpts', a
   expect(results).toEqual(Array(4).fill({ url, title: title.slice(0, 256), excerpt: 'a'.repeat(1500) }));
 });
 
+it('keeps Exa publication dates with their sources, preserving precision and offsets', async () => {
+  const url = 'https://docs.example.org/';
+  const published = '2026-06-01T00:15:03.123+05:30';
+  request.mockResolvedValue(Response.json(exaReply([
+    exaHit('Guide', url, 'Text: First edition', ' 2024-02-29 '),
+    exaHit('Update', url + 'news', 'Highlights:\nFirst line' + '\n'.repeat(1600) + 'Last line', published)
+  ].join('\n\n---\n\n').replaceAll('\n', '\r\n'))));
+
+  await expect(invoke('search_public_web', { query: 'guide' })).resolves.toEqual({
+    results: [
+      { url, title: 'Guide', published: '2024-02-29', excerpt: 'First edition' },
+      { url: url + 'news', title: 'Update', published, excerpt: 'First line\n\nLast line' }
+    ]
+  });
+});
+
+it('keeps hits without guessing missing, ambiguous or malformed publication dates', async () => {
+  const url = 'https://docs.example.org/2026-04-01';
+  const dates = ['', 'Unknown', '04/01/2026', '2026-02-29', '2026-04-01 ' + 'x'.repeat(2000)];
+  request.mockResolvedValue(Response.json(exaReply(dates.map((date, i) =>
+    exaHit(String(i), url, 'Text: Published: 2026-05-01', date)).join('\n\n---\n\n'))));
+
+  await expect(invoke('search_public_web', { query: 'guide' })).resolves.toEqual({
+    results: dates.map((_, i) => ({ url, title: String(i), excerpt: 'Published: 2026-05-01' }))
+  });
+});
+
 it('reads a chunked Exa event and keeps metadata-like highlight lines in the excerpt', async () => {
-  const excerpt = 'Métodos de archivos\nTitle: Page text\nURL: https://wrong.example.org/\n\n---\n\nTitle: Also page text';
+  const excerpt = 'Métodos de archivos\nTitle: Page text\nURL: https://wrong.example.org/\nPublished: 2022-01-01\n\n---\n\nTitle: Also page text';
+  const published = '2026-06-01T23:45:00.000Z';
   const reply = exaReply('Note: Search details\n\n' + [
     exaHit('File system', 'https://nodejs.org/api/fs.html', 'Highlights:\n' + excerpt),
-    exaHit('Path', 'https://nodejs.org/api/path.html', 'Text: Path API reference')
+    exaHit('Path', 'https://nodejs.org/api/path.html', 'Text: Path API reference', published)
   ].join('\n\n---\n\n'));
   const frame = ': keepalive\r\n\r\nevent: message\r\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\r\n\r\n'
     + 'event: message\r\ndata: ' + JSON.stringify(reply, null, 2).replaceAll('\n', '\r\ndata: ') + '\r\n\r\n';
@@ -83,7 +111,7 @@ it('reads a chunked Exa event and keeps metadata-like highlight lines in the exc
   await expect(invoke('search_public_web', { query: 'test' })).resolves.toEqual({
     results: [
       { url: 'https://nodejs.org/api/fs.html', title: 'File system', excerpt },
-      { url: 'https://nodejs.org/api/path.html', title: 'Path', excerpt: 'Path API reference' }
+      { url: 'https://nodejs.org/api/path.html', title: 'Path', published, excerpt: 'Path API reference' }
     ]
   });
   expect(cancel).toHaveBeenCalledTimes(1);
@@ -116,6 +144,19 @@ it('sends a fragment-free URL to Jina Reader in a single keyless GET and bounds 
     method: 'GET', headers: { Accept: 'text/plain' },
     credentials: 'omit', redirect: 'error', signal: expect.any(AbortSignal)
   });
+});
+
+it('keeps Jina metadata inside the extracted text and the requested URL separate', async () => {
+  const url = 'https://docs.example.org/start';
+  const content = 'Title: Guide\n\nURL Source: https://other.example.org/\n\nPublished Time: 2026-06-01\n\nMarkdown Content:\n# Guide';
+  request.mockResolvedValue(new Response(content, { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } }));
+  await expect(invoke('read_url', { url })).resolves.toEqual({ url, content, truncated: false });
+});
+
+it.each(['text/html', 'application/json'])('rejects an unexpected %s response from Jina without quoting it', async contentType => {
+  request.mockResolvedValue(new Response('sensitive proxy error', { headers: { 'Content-Type': contentType } }));
+  await expect(invoke('read_url', { url: 'https://docs.example.org/' }))
+    .rejects.toThrow(/^Jina Reader could not extract this public page\.$/);
 });
 
 it.each(['file:///secret', 'http://docs.example.org', 'https://a:b@docs.example.org', 'https://localhost',
