@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { posix } from 'node:path';
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
@@ -9,13 +10,16 @@ import { projectCodingName } from './extension-names.ts';
 import { images } from './images.ts';
 import { projectReadParameters } from './project-tool-definitions.ts';
 
-type ProjectFile = { data: Uint8Array; size: number; mtimeMs: number };
+type ProjectFile = { data: Buffer; size: number; mtimeMs: number };
 type Workspace = {
   root?(ctx: Context): string;
   exclusive<T>(ctx: Context, operation: () => Promise<T>): Promise<T>;
   file(path: string, ctx: Context, content?: string): Promise<{ stdout: string; stderr: string }>;
 };
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function requireText(data: Uint8Array) {
+  if (data.includes(0) || !isUtf8(data)) throw new Error('Binary or non-UTF-8 data. Use a UTF-8 text file.');
+}
 
 const editingTools: readonly ToolRegistration[] = [
   {
@@ -80,6 +84,8 @@ export function projectCoding({ exclusive, file, root }: Workspace) {
                 async info() { return ok(info(path, file)); },
                 async read(offset, length) { return ok(file.data.subarray(offset, offset + length)); },
                 async scanLines({ startLine, endLine }) {
+                  // Pi scans lines only after ruling out supported images.
+                  requireText(file.data);
                   const scanner = new LineScanner(startLine, endLine);
                   scanner.push(file.data);
                   return ok(scanner.finish());
@@ -89,10 +95,8 @@ export function projectCoding({ exclusive, file, root }: Workspace) {
             },
             async readTextFile(path, ctx) {
               const { data } = await load(path, ctx);
-              let text = '\0';
-              try { text = utf8.decode(data); } catch {}
-              if (text.includes('\0')) throw new Error('Use a UTF-8 text file.');
-              return ok(text);
+              requireText(data);
+              return ok(data.toString('utf8'));
             },
             async writeFile(path, content, ctx) {
               if (typeof content !== 'string') return err(new FileError('invalid', 'Use UTF-8 text.'));

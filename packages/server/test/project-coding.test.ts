@@ -186,6 +186,20 @@ it('rejects invalid read ranges before opening a file and accepts a corrected pa
   expect(results.at(-1)?.text).toMatch(/^second[\s\S]*Use offset=3 to continue/);
 });
 
+it('keeps binary and invalid UTF-8 bytes out of read results while preserving valid Unicode', async () => {
+  await writeFile(join(root, 'cache.db'), Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(64 * 1024)]));
+  await writeFile(join(root, 'latin.txt'), Buffer.from('El Niño', 'latin1'));
+  await writeFile(join(root, 'unicode.txt'), 'El Niño ☃ �');
+  const results = await run(...['cache.db', 'latin.txt', 'unicode.txt'].map(path => fauxToolCall('read', { path })));
+  expect(results.map(result => result.failed)).toEqual([true, true, false]);
+  for (const result of results.slice(0, 2)) {
+    expect(result.text).toContain('Binary or non-UTF-8');
+    expect(result.text).not.toMatch(/SQLite|Ni�o|\0/);
+  }
+  expect(results[2].text).toBe('El Niño ☃ �');
+  expect(creates()).toHaveLength(3);
+});
+
 it('reads like Pi: truncation notices with continuation offsets, an error past the end, and images', async () => {
   await writeFile(join(root, 'data.csv'), Array.from({ length: 3000 }, (_, index) => `row ${index + 1}`).join('\n') + '\n');
   await writeFile(join(root, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
