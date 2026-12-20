@@ -73,12 +73,14 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     if (drafts.get(id) !== draft) return;
     // Keep the original target and timezone across retries, even after a reload.
     const attempt = draft.attempt?.digest === digest ? draft.attempt
-      : { digest, requestId: crypto.randomUUID(), timezone: browserTimezone(), steerId };
+      : { digest, requestId: crypto.randomUUID(), workspaceRevision, timezone: browserTimezone(), steerId };
     if (draft.attempt && draft.attempt !== attempt && !steerId) options.onEditedRetry();
     pending = { ...draft, attempt };
     drafts.set(id, pending);
+    // Without a known revision, admit a fresh managed send only before the first switch.
+    const revision = attempt.workspaceRevision ?? (workspaceRevision === undefined ? undefined : 0);
     const receipt = await api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST',
-      { ...message, workspaceRevision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
+      { ...message, workspaceRevision: revision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId });
     if (drafts.get(id) !== pending) return;
     drafts.delete(id);
     return receipt;
