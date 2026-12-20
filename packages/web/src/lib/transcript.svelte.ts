@@ -20,7 +20,7 @@ function earliest(a?: number, b?: number) {
 }
 
 function hasContent(message: ChatMessage) {
-  return !message.calls?.length || message.text.trim() || message.searches?.length || message.sources?.length;
+  return message.outputLimited || !message.calls?.length || message.text.trim() || message.searches?.length || message.sources?.length;
 }
 
 export class Transcript {
@@ -53,7 +53,10 @@ export class Transcript {
       }
       if (message.role !== 'tool') {
         round.clear();
-        for (const call of message.calls ?? []) round.set(call.id, call);
+        for (const call of message.calls ?? []) {
+          if (message.outputLimited) results.set(call, { status: 'not run', output: '' });
+          else round.set(call.id, call);
+        }
       } else if (message.callId && !message.artifact) {
         const call = round.get(message.callId);
         if (call && call.name === message.name && !results.has(call)) {

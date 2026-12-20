@@ -226,6 +226,8 @@ export interface ChatMessage extends HostedSearchMetadata {
   delegation?: Delegation;
   artifact?: WebArtifactRef;
   calls?: { id: string; name: string; arguments: string }[];
+  /** The model hit its output limit. Pi skipped every tool call in this message. */
+  outputLimited?: true;
   failed?: boolean;
 }
 /** Only these categories can describe provider or summarizer diagnostics in chat. */

@@ -82,6 +82,30 @@ test('keeps steers across reload and removes one without interrupting the respon
   });
 });
 
+test('labels calls skipped at the model output limit after a reload', async ({ page }) => {
+  let runs = 0;
+  const check = defineExtension({ name: 'test.check', tools: [defineTool({
+    name: 'check', description: 'Check the result.', parameters: obj({}),
+    async execute() { runs++; return {}; }
+  })] });
+  await withBrowserHost({
+    extensions: [check], agent: { instructions: '' },
+    mockResponse: () => fauxAssistantMessage([fauxToolCall('check', {}), fauxToolCall('check', {})], { stopReason: 'length' })
+  }, async host => {
+    await openWorkspace(page, host);
+    await send(page, 'Check both.');
+    const notice = page.getByText('The model reached its output limit.');
+    await expect(notice).toBeVisible();
+    await page.reload();
+    await expect(notice).toBeVisible();
+    const group = page.locator('.tool-group > summary');
+    await expect(group).toContainText('2 not run');
+    await group.click();
+    await expect(page.locator('.tool-activity .status')).toHaveText(['· not run', '· not run']);
+    expect(runs).toBe(0);
+  });
+});
+
 for (const mode of ['blocking', 'background']) {
   test(`restores ${mode} summary activity on reload and clears it when the task ends`, async ({ page, isMobile }) => {
     const blocking = mode === 'blocking';

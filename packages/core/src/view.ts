@@ -74,6 +74,7 @@ function chatMessage(entry: EntryRecord, message: Message, index: number): ChatM
   const { searches, sources } = readSearchMetadata(message);
   return {
     ...base, role: 'assistant', calls, failed: message.stopReason === 'error' || message.stopReason === 'aborted',
+    ...(message.stopReason === 'length' && { outputLimited: true }),
     // Saved metadata keeps each search's last observed status. A search still
     // running when the stream ended or the host stopped was interrupted.
     ...(searches?.length && { searches: searches.map(search => search.status === 'running'

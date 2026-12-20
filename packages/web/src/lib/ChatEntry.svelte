@@ -66,6 +66,9 @@
           {/each}</ul>
         </div>
       {/if}
+      {#if msg.outputLimited}
+        <small role="status">The model reached its output limit.</small>
+      {/if}
       {#if msg.id !== undefined && (msg.text || sources?.length)}
         <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} {sources} assistant/>
       {/if}
