@@ -1767,6 +1767,7 @@ it('keeps the document of a rejected publish call out of snapshots and history',
   await runtime.submit(id, 'Publish it.', 'bad');
   const state = await settled(runtime, id);
   expect(seen).toContain('revises');
+  expect(seen).not.toContain(marker);
   expect(state.messages.find(message => message.name === 'publish_web_artifact')).toMatchObject({ failed: true, text: expect.stringContaining('revises') });
   expect(JSON.stringify(state)).not.toContain(marker);
   expect(JSON.stringify(await runtime.history(id, Number.MAX_SAFE_INTEGER))).not.toContain(marker);

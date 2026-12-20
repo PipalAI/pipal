@@ -147,6 +147,15 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
         if (closeout && (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.taskId === closeout) {
           return { block: 'The final turn is reserved for the response.' };
         }
+      },
+      afterTool(call, result) {
+        // The assistant call already contains these arguments. Keep any different values from a repair or hook.
+        if (call.parent || !result.isError || result.diagnostics?.length !== 1) return;
+        const [error] = result.diagnostics;
+        if (error.code !== 'invalid_arguments' || !error.message.startsWith(`Validation failed for tool "${call.name}":\n`)) return;
+        const echo = '\n\nReceived arguments:\n' + JSON.stringify(call.arguments, null, 2);
+        if (!error.message.endsWith(echo)) return;
+        return { ...result, diagnostics: [{ ...error, message: error.message.slice(0, -echo.length) }] };
       }
     })]
   });
