@@ -1743,6 +1743,39 @@ it('adds routine tools to saved chats on their next message and supports one-off
   });
 });
 
+it('edits only the requested routine fields and offers service conditions only on capable hosts', async () => {
+  let enabled = true;
+  const model: NonNullable<RuntimeOptions['mockResponse']> = (ctx, ...args) => {
+    for (const tool of getCurrentTools(ctx.messages)) {
+      if (tool.name === 'create_routine' || tool.name === 'update_routine') {
+        if (enabled) expect(tool.parameters).toHaveProperty('properties.condition');
+        else expect(tool.parameters).not.toHaveProperty('properties.condition');
+      }
+    }
+    return routineScript(ctx, ...args);
+  };
+  let runtime = await open({ mockResponse: model, routineServiceCheck: async () => 'active' });
+  const { id } = await runtime.create();
+  const saved = await runtime.routines.create(id, serviceRoutine);
+  const update = (revision: number, input: object) => routineCall(runtime, id, 'update_routine', { id: saved.id, revision, ...input });
+  expect(await update(1, {})).toMatchObject({ failed: true });
+  expect(JSON.parse((await update(1, { name: 'System monitor' })).text)).toMatchObject({
+    ...serviceRoutine, name: 'System monitor', revision: 2
+  });
+  expect(await update(2, { condition: false })).toMatchObject({ failed: false });
+  expect((await runtime.routines.list(id))[0].condition).toBeUndefined();
+  expect(await update(3, { condition: serviceRoutine.condition })).toMatchObject({ failed: false });
+  await runtime.close();
+
+  enabled = false;
+  runtime = await open({ dataDir: roots[0], mockResponse: model });
+  expect(await routineCall(runtime, id, 'create_routine', serviceRoutine)).toMatchObject({ failed: true });
+  expect(await update(4, { prompt: 'Send one line.' })).toMatchObject({ failed: false });
+  expect(await runtime.routines.list(id)).toMatchObject([{
+    ...serviceRoutine, name: 'System monitor', prompt: 'Send one line.', revision: 5
+  }]);
+});
+
 it('rejects invalid schedules and keeps routine tools scoped to the calling chat', async () => {
   const runtime = await open({ mockResponse: routineScript });
   const owner = await runtime.create(), stranger = await runtime.create();

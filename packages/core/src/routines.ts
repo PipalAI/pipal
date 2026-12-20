@@ -49,13 +49,14 @@ const definitionFields = {
   schedule: union([
     obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32, description: 'Future YYYY-MM-DDTHH:mm, no offset.' }), timezone }),
     obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128, description: 'Five numeric fields (minute hour day-of-month month day-of-week). 0 7 * * * runs daily at 7 AM.' }), timezone })
-  ]),
-  condition: opt(obj({
-    kind: lit('service'), name: str({ pattern: serviceNamePattern.source }),
-    scope: opt(oneOf(['system', 'user']))
-  }, { description: 'Cron only. Poll a systemd service or launchd label on the Pipal host. First stable check sets the baseline. Run on active/inactive changes.' }))
+  ])
 };
+const serviceCondition = obj({
+  kind: lit('service'), name: str({ pattern: serviceNamePattern.source }), scope: opt(oneOf(['system', 'user']))
+}, { description: 'Cron only. Watch a systemd service or launchd label on this host. Run on active/inactive changes after the first stable check.' });
 const reference = { id: str({ format: 'uuid' }), revision: num({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 }) };
+const patchFields = { ...reference, name: opt(definitionFields.name), prompt: opt(definitionFields.prompt), schedule: opt(definitionFields.schedule) };
+const withCondition = obj({ ...patchFields, condition: opt(union([serviceCondition, lit(false)])) });
 type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
@@ -343,10 +344,10 @@ export function createRoutines(options: {
       return item;
     };
   }
-  function editChange(id: string, input: RoutineInput, revision?: number): Change {
-    const definition = validate(input);
+  function editChange(id: string, revision: number | undefined, update: (current: RoutineInput) => RoutineInput): Change {
     return (state, archived) => {
       const item = find(state, id, revision);
+      const definition = validate(update(item));
       if (!sameSchedule(item.schedule, definition.schedule)) {
         const at = nextOccurrence(definition.schedule, Date.now());
         if (item.state !== 'paused') { checkActive(archived); item.state = 'active'; item.nextRunAt = at; }
@@ -400,10 +401,12 @@ export function createRoutines(options: {
       return output(receipt.text);
     }, ctx);
   }
+  const updateParameters: typeof withCondition = options.checkService ? withCondition : obj(patchFields);
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
       description: 'Schedule a prompt in this chat even with the browser closed. Uses the current model and keeps the original workspace. Switching workspaces resets automatic approvals. Confirm only on success using nextRunLocal.',
-      parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
+      parameters: options.checkService ? obj({ ...definitionFields, condition: opt(serviceCondition) }) : obj(definitionFields),
+      execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
       description: 'List routines in this chat before edits. Returns IDs, revisions, schedules, states, nextRunLocal and last results.',
       parameters: obj({}), async execute(_input, api, ctx) {
@@ -416,9 +419,13 @@ export function createRoutines(options: {
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
-      description: 'Replace the full routine using id and current revision from list_routines. Repeat condition to keep it. Paused stays paused. Confirm the saved result.',
-      parameters: obj({ ...reference, ...definitionFields }),
-      execute: ({ id, revision, ...input }, api, ctx) => mutate(api, ctx, editChange(id, input, revision)) }),
+      description: 'Use id and revision from list_routines. Send only changes. Paused stays paused.'
+        + (options.checkService ? ' Set condition to false to remove the service check.' : ''),
+      parameters: updateParameters,
+      execute: ({ id, revision, condition, ...changes }, api, ctx) => mutate(api, ctx, editChange(id, revision, current => {
+        if (condition === undefined && !Object.keys(changes).length) throw new RuntimeError(400, 'Specify a routine change.');
+        return { ...current, ...changes, condition: condition === false ? undefined : condition ?? current.condition };
+      })) }),
     defineTool({ name: 'pause_routine', replay: 'safe', callers: ['model'],
       description: 'Set true to pause or false to resume at the next occurrence. Reschedule expired one-offs with update_routine.',
       parameters: obj({ ...reference, paused: bool() }),
@@ -449,7 +456,7 @@ export function createRoutines(options: {
     },
     /** Replace a routine's definition. With `revision`, only the routine at that revision: an editor's copy that is not current is refused. */
     async edit(chat: string, id: string, input: RoutineInput, revision?: number) {
-      return (await change(chat, editChange(id, input, revision)))!;
+      return (await change(chat, editChange(id, revision, () => input)))!;
     },
     async setPaused(chat: string, id: string, paused: boolean, revision?: number) {
       return (await change(chat, pauseChange(id, paused, revision)))!;
