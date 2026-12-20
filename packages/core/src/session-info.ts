@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type Cursor, type EntryId, type EntryRecord, type UsageState } from '@earendil-works/pi-durable';
-import { createCacheRebilledEstimate } from './cache-rebilled.ts';
+import { createCacheRebilledEstimate, type RecordedModel } from './cache-rebilled.ts';
 import type { SessionInfo } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { readPages } from './view.ts';
@@ -65,7 +65,7 @@ function readLedger(conversation: Conversation) {
   }, context);
 }
 
-export function createSessionInfoReader(storage: string, cacheReadPrice: (provider: string, model: string) => number | undefined) {
+export function createSessionInfoReader(storage: string, recordedModel: RecordedModel) {
   // Keep only the latest chat's counters. Ledgers can change without new entries (e.g. delegated work).
   let latest = 0;
   let last: {
@@ -80,7 +80,7 @@ export function createSessionInfoReader(storage: string, cacheReadPrice: (provid
     const prior = last?.id === conversation.id && last.through <= (maxEntryId ?? 0) ? last : undefined;
     const counts = prior ? { ...prior.counts } : { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0 };
     const timing = prior ? { ...prior.timing } : { modelMs: 0, toolMs: 0 };
-    const estimate = prior?.estimate.copy() ?? createCacheRebilledEstimate(cacheReadPrice);
+    const estimate = prior?.estimate.copy() ?? createCacheRebilledEstimate(recordedModel);
     if (maxEntryId !== undefined && maxEntryId !== prior?.through) {
       // Each row can include full-resolution model input for an attachment turn.
       const minEntryId = ((prior?.through ?? 0) + 1) as EntryId;

@@ -384,7 +384,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return requests;
   }
   const databasePath = resolve(options.dataDir, 'durable.sqlite');
-  const readSessionInfo = createSessionInfoReader(databasePath, (provider, model) => providers.recordedModel(provider, model)?.cost.cacheRead);
+  const readSessionInfo = createSessionInfoReader(databasePath, providers.recordedModel);
   settings({ thinkingLevel: agent.thinkingLevel });
   const harness = await Harness.open(await openNodeSqliteStorage(databasePath), {
     models: providers.models, registry, setTimer: wallClockTimer,
