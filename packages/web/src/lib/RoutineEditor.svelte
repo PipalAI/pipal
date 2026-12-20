@@ -87,7 +87,7 @@
       <label>Schedule<span class="select-wrap"><select bind:value={frequency}>
         <option value="once">Once</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option>
         <option value="weekly">Weekly</option><option value="cron">Custom cron</option>
-      </select><Icon name="chevron"/></span></label>
+      </select></span></label>
       {#if frequency === 'once'}
         <label>Local date and time<input type="datetime-local" step="any" required bind:value={localTime}/></label>
       {:else if frequency === 'cron'}
@@ -95,7 +95,7 @@
       {:else}
         {#if frequency === 'weekly'}<label>Day<span class="select-wrap"><select bind:value={day}>
           {#each days as label, i}<option value={String(i)}>{label}</option>{/each}
-        </select><Icon name="chevron"/></span></label>{/if}
+        </select></span></label>{/if}
         <label>Local time<input type="time" required bind:value={time}/></label>
       {/if}
     </div>
@@ -105,13 +105,13 @@
       <label>Run prompt<span class="select-wrap"><select bind:value={trigger}>
         <option value="schedule">At each scheduled time</option>
         <option value="service">When a local service changes state</option>
-      </select><Icon name="chevron"/></span></label>
+      </select></span></label>
       {#if condition}
         <div class="fields">
           <label>Service name<input required maxlength="255" bind:value={service} placeholder="caddy"/></label>
           <label>Service scope<span class="select-wrap"><select bind:value={scope}>
             <option value="system">System</option><option value="user">User</option>
-          </select><Icon name="chevron"/></span></label>
+          </select></span></label>
         </div>
         {#if service.trim() && serviceIssue}<p class="error" role="alert">Use a systemd service name or launchd label.</p>{/if}
       {/if}
@@ -138,10 +138,7 @@
   input::placeholder,textarea::placeholder { color:var(--muted); opacity:.8; }
   :is(input,textarea,select):focus-visible { outline:2px solid var(--pipal-accent); outline-offset:1px; }
   textarea { resize:vertical; min-height:4.5rem; }
-  .select-wrap { display:block; position:relative; }
-  select { appearance:none; padding-inline-end:2.1rem; cursor:pointer; }
-  .select-wrap :global(svg) { position:absolute; right:.65rem; top:50%; transform:translateY(-50%) rotate(90deg);
-    pointer-events:none; color:var(--muted); width:.85rem; }
+  select { cursor:pointer; }
   .timing { display:grid; gap:.75rem; background:var(--sidebar); border:1px solid var(--line);
     border-radius:var(--radius); padding:.85rem; }
   .fields { display:flex; flex-wrap:wrap; gap:.65rem; }

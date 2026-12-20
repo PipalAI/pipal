@@ -211,22 +211,16 @@
   .runtime-panel label { display:grid; gap:3px; }
   .runtime-panel label + label { margin-top:9px; }
   .runtime-panel label > span:first-child { font-size:.7rem; font-weight:650; color:var(--muted); }
-  .select-wrap { position:relative; }
-  .select-wrap::after {
-    content:""; position:absolute; top:50%; right:14px; width:6px; height:6px; margin-top:-5px;
-    border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); pointer-events:none;
-  }
   .runtime-panel select, .runtime-panel input {
-    appearance:none; display:block; width:100%; min-height:max(34px,var(--composer-control)); padding:6px 34px 6px 11px;
+    display:block; width:100%; min-height:max(34px,var(--composer-control)); padding:6px 11px;
     font:400 .78rem/1.4 var(--pipal-font); color:var(--pipal-foreground); cursor:pointer;
     background:color-mix(in srgb,var(--pipal-foreground) 4%,var(--pipal-background));
     border:1px solid var(--control-border); border-radius:var(--radius-sm);
   }
-  .runtime-panel input { cursor:text; padding-right:11px; }
+  .runtime-panel input { cursor:text; }
   .project-hint { margin:3px 0 9px; color:var(--muted); font-size:.72rem; }
   .runtime-panel select:hover:enabled { border-color:var(--muted); }
   .runtime-panel select:disabled { color:var(--muted); cursor:default; }
-  .select-wrap:has(select:disabled)::after { display:none; }
   @container (max-width:40rem) { .effort span { display:none; } }
   @container (max-width:32rem) { .effort, .secondary { display:none; } }
   @media (max-width:760px) {

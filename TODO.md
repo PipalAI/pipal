@@ -46,7 +46,7 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 - [x] **Reuse Markdown tokens when they cover the full reply.** Replies with link definitions or raw HTML reuse the full token list. The renderer still parses the whole reply when it has only the tail or skipped lexing.
 
-- [ ] **Use native select arrows in the runtime picker and routine editor.** `packages/web/src/lib/RuntimePicker.svelte` draws the arrow for `field` in CSS, and `packages/web/src/lib/RoutineEditor.svelte` adds two chevron icons to its selects. Restore native select appearance and remove the custom arrows and their reserved padding while keeping the control sizes and wrapper hooks. This saves about nine lines net and makes the arrows, including their disabled appearance, platform-dependent.
+- [x] **Use native select arrows in the runtime picker and routine editor.** Both keep the control sizes and wrapper hooks. The browser draws the arrows and their disabled appearance.
 
 - [x] **Share the transcript disclosure styles.** Tool and search headers share `activity-heading` in `packages/web/src/workspace.css`. Each caret follows its own disclosure, and Arguments retains its native marker.
 
