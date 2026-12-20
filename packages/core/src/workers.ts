@@ -22,8 +22,8 @@ const Slots = defineDoc<{ owners: TaskId[] }>({
 const Assignment = defineDoc<{ child?: ConversationId }>({
   kind: 'pipal.delegation-assignment', version: 1, scope: 'task', initial: () => ({}), checkpointWhen: () => true
 });
-const handle = str({ description: 'Task ID returned by delegate.', pattern: '^[1-9][0-9]*$' });
-const assignment = str({ minLength: 1, maxLength: messageLimit, description: 'A self-contained task, relevant context, and expected result. The child does not see the parent transcript.' });
+const handle = str({ pattern: '^[1-9][0-9]*$' });
+const assignment = str({ minLength: 1, maxLength: messageLimit });
 
 export function createWorkers(options: {
   maxWorkers: number; now(): number;
@@ -174,16 +174,16 @@ export function createWorkers(options: {
   }
   const extension = defineExtension({ name: 'pipal.delegate', tasks: [Supervisor], tools: [
     defineTool({ name: 'delegate', replay: 'safe', callers: ['model'],
-      description: 'Start an independent agent task and return its ID immediately. Launch independent tasks in parallel while continuing your own work. The child inherits your model, tools and optional workspace, but cannot delegate. Give it all relevant context. Concurrent tasks share the workspace: assign separate files for edits.',
+      description: 'Launch an independent task in parallel and return its ID immediately. Include context and expected result. The child shares your model and workspace, lacks your transcript and cannot schedule or delegate. Split edits by file.',
       parameters: obj({ task: assignment }), execute: ({ task }, api, ctx) => assign(api, ctx, task) }),
     defineTool({ name: 'continue_delegate', replay: 'safe', callers: ['model'],
-      description: 'Give a finished delegated task a follow-up in the same conversation and workspace.',
+      description: 'Follow up on a finished task in its chat and workspace. Include any new context.',
       parameters: obj({ id: handle, task: assignment }), execute: ({ id, task }, api, ctx) => assign(api, ctx, task, id) }),
     defineTool({ name: 'delegation_status', replay: 'safe', callers: ['model'],
-      description: 'Inspect a delegated task’s state, current tools, recent output or final answer.',
+      description: 'Check task state, tools, recent output or final answer.',
       parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => api.commit(async tx => describe(tx, owned(await tx.doc(Chat, api.conversationId), id)), ctx) }),
     defineTool({ name: 'wait_delegate', replay: 'safe', callers: ['model'],
-      description: 'Wait for a delegated task for up to five minutes. Completion wakes immediately. A timeout leaves it running. Prefer waiting to repeated status polling.',
+      description: 'Wait for completion instead of polling. Timeout (default 300s) leaves the task running.',
       parameters: obj({ id: handle, seconds: opt(int({ minimum: 1, maximum: 300 })) }),
       async execute({ id, seconds = 300 }, api, ctx) {
         const result = await api.commit(async tx => {
@@ -215,7 +215,7 @@ export function createWorkers(options: {
       }
     }),
     defineTool({ name: 'cancel_delegate', replay: 'safe', callers: ['model'],
-      description: 'Cancel a delegated task’s current assignment. Its transcript remains available. Managed services already started in its workspace keep running.',
+      description: 'Cancel the current assignment. Its transcript and any running workspace services remain.',
       parameters: obj({ id: handle }),
       async execute({ id }, api, ctx) {
         await api.commit(async tx => markCancelled(tx, owned(await tx.doc(Chat, api.conversationId), id)), ctx);

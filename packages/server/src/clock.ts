@@ -5,7 +5,7 @@ export const clockExtension = defineExtension({
   name: 'pipal.clock',
   tools: [defineTool({
     name: 'current_time',
-    description: 'Get the current UTC date and time. Use this to establish time ranges such as the last 24 hours.',
+    description: 'Get fresh UTC time only when the request timestamp is too old.',
     parameters: obj({}),
     replay: 'safe',
     async execute() {

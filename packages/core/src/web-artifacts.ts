@@ -16,7 +16,7 @@ export const FileArtifactEntry = defineEntry<FileArtifact>('pipal.file-artifact'
 const PublishedArtifact = defineDoc<{ entryId?: EntryId }>({
   kind: 'pipal.published-artifact', version: 1, scope: 'task', initial: () => ({}), checkpointWhen: () => true
 });
-const previewLimits = 'The sandbox blocks fetches, external subresources, storage, cookies, navigation and popups. WebRTC can still send data. Do not embed secrets or ask for them. Inline scripts and styles, eval, WebAssembly, forms handled in JavaScript, alert/confirm/prompt, and data: or blob: images, media and workers work.';
+const previewLimits = 'No fetch, external resources, storage, cookies, navigation or popups. WebRTC can send data. Never embed or request secrets. Supports eval, WebAssembly, JS forms, dialogs and data: or blob: images, media and workers.';
 
 // A delegation tree is a top-level chat and the specialist conversations its tool calls own.
 async function treeRoot(tx: Tx, id: ConversationId) {
@@ -90,10 +90,10 @@ export const webArtifactsExtension = defineExtension({
   tools: [
     defineTool({
       name: publishArtifactTool,
-      description: `Publish a self-contained HTML experiment or widget in this chat with a preview and download. Include CSS and JavaScript inline. ${previewLimits} Use revises to publish a new version of an artifact from this chat or another chat in the same delegation.`,
+      description: `Publish a self-contained HTML widget or experiment for preview and download. ${previewLimits} For revisions, set revises to the earlier artifact ID in this chat or its delegation.`,
       parameters: obj({
         title: str({ minLength: 1, maxLength: 100 }),
-        html: str({ minLength: 1, maxLength: artifactLimit, description: 'Full HTML document, up to 64 KiB. Use inline scripts and styles, with no external resources or network requests.' }),
+        html: str({ minLength: 1, maxLength: artifactLimit, description: 'Full HTML, inline CSS and JS, no network requests, up to 64 KiB.' }),
         revises: opt(artifactId)
       }),
       replay: 'safe',
@@ -108,7 +108,7 @@ export const webArtifactsExtension = defineExtension({
     }),
     defineTool({
       name: readArtifactTool,
-      description: 'Read the HTML source of a published artifact from this chat or another chat in the same delegation, by its artifact ID.',
+      description: 'Read published HTML by artifact ID from this chat or its delegation.',
       parameters: obj({ id: artifactId }),
       replay: 'safe',
       outputLimits: { maxBytes: artifactLimit, maxLines: artifactLimit },

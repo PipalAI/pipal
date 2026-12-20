@@ -41,20 +41,20 @@ const Changed = defineSignal({ name: 'pipal.routines-changed', version: 1, schem
 const done = { status: 'terminal', outcome: { status: 'completed', result: null } } as const;
 const retryMs = 5000;
 const routineLimit = 50;
-const timezone = str({ minLength: 1, maxLength: 128, description: 'IANA timezone, such as Asia/Kolkata or UTC.' });
+const timezone = str({ minLength: 1, maxLength: 128, description: 'IANA timezone, e.g. Asia/Kolkata.' });
 const definitionFields = {
-  name: str({ minLength: 1, maxLength: 160, description: 'Short name for the routine.' }),
-  prompt: str({ minLength: 1, maxLength: messageLimit, description: 'Complete instructions to send to this chat when the routine runs.' }),
+  name: str({ minLength: 1, maxLength: 160 }),
+  prompt: str({ minLength: 1, maxLength: messageLimit, description: 'Self-contained instructions for each run.' }),
   schedule: union([
-    obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32, description: 'Future local date and time, YYYY-MM-DDTHH:mm, without an offset.' }), timezone }),
-    obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128, description: 'Five numeric cron fields: minute hour day-of-month month day-of-week. Daily at 7 AM: 0 7 * * *.' }), timezone })
+    obj({ kind: lit('once'), localTime: str({ minLength: 1, maxLength: 32, description: 'Future YYYY-MM-DDTHH:mm, no offset.' }), timezone }),
+    obj({ kind: lit('cron'), expression: str({ minLength: 1, maxLength: 128, description: 'Five numeric fields (minute hour day-of-month month day-of-week). 0 7 * * * runs daily at 7 AM.' }), timezone })
   ]),
   condition: opt(obj({
-    kind: lit('service'), name: str({ pattern: serviceNamePattern.source, description: 'One systemd service name or launchd label on the Pipal host.' }),
+    kind: lit('service'), name: str({ pattern: serviceNamePattern.source }),
     scope: opt(oneOf(['system', 'user']))
-  }, { description: 'With a cron schedule, check this local service on each occurrence. The first stable observation is the baseline. Run the prompt when the service becomes active or inactive.' }))
+  }, { description: 'Cron only. Poll a systemd service or launchd label on the Pipal host. First stable check sets the baseline. Run on active/inactive changes.' }))
 };
-const handle = str({ format: 'uuid', description: 'Routine ID returned by list_routines or create_routine in this chat.' });
+const handle = str({ format: 'uuid' });
 type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
@@ -394,10 +394,10 @@ export function createRoutines(options: {
   }
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
-      description: 'Schedule a prompt to run in this chat, even with the browser closed. A recurring routine can check a named local service and run the prompt on a change of state. It uses the current model and keeps the workspace selected at creation. Switching workspaces resets automatic approvals. Returns the saved routine and its next run or check time in Unix milliseconds. Only report success after this tool succeeds.',
+      description: 'Schedule a prompt in this chat even with the browser closed. Uses the current model and keeps the original workspace. Switching workspaces resets automatic approvals. Confirm only on success with nextRunAt (Unix ms).',
       parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
-      description: 'List this chat’s routines, including IDs, revisions, schedules, states, nextRunAt in Unix milliseconds, and last run results. Read before changing an existing routine.',
+      description: 'List routines in this chat before edits. Includes IDs, revisions, schedules, states, nextRunAt (Unix ms) and last results.',
       parameters: obj({}), async execute(_input, api, ctx) {
         const state = await api.snapshot(Routines, api.conversationId, ctx);
         return api.commit(async tx => {
@@ -407,14 +407,14 @@ export function createRoutines(options: {
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],
-      description: 'Replace a routine’s name, prompt, schedule, and optional condition in this chat. Include its existing condition to keep checking that service. Supply its current revision from list_routines. A paused routine stays paused. Return the saved routine before confirming the change.',
+      description: 'Replace the full routine using id and current revision from list_routines. Repeat condition to keep it. Paused stays paused. Confirm the saved result.',
       parameters: obj({ id: handle, revision: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), ...definitionFields }),
       execute: ({ id, revision, ...input }, api, ctx) => mutate(api, ctx, editChange(id, input, revision)) }),
     defineTool({ name: 'pause_routine', replay: 'safe', callers: ['model'],
-      description: 'Pause a routine in this chat with paused=true, or resume it with paused=false. Resuming schedules its next future occurrence. A finished one-off must be updated with a future time instead.',
+      description: 'Set true to pause or false to resume at the next occurrence. Reschedule expired one-offs with update_routine.',
       parameters: obj({ id: handle, paused: bool() }), execute: ({ id, paused }, api, ctx) => mutate(api, ctx, pauseChange(id, paused)) }),
     defineTool({ name: 'delete_routine', replay: 'safe', callers: ['model'],
-      description: 'Delete a routine from this chat when the user asks to remove it. This stops future occurrences; an already running occurrence is unaffected.',
+      description: 'Delete on user request. Stops future runs only.',
       parameters: obj({ id: handle }), execute: ({ id }, api, ctx) => mutate(api, ctx, removeChange(id), id) })
   ] });
   return {

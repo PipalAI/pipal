@@ -168,7 +168,7 @@ export const systemDiagnosticsExtension = defineExtension({
   tools: [
     defineTool({
       name: 'system_overview',
-      description: 'Read the Pipal server host OS, CPU count, load averages, uptime, total and free physical RAM, and root disk capacity. Free RAM alone does not measure memory pressure.',
+      description: 'Pipal host OS, CPUs, load, uptime, total/free RAM and root disk. Free RAM alone cannot show memory pressure.',
       parameters: obj({}), replay: 'safe',
       async execute() {
         return jsonToolResult(await hostOverview());
@@ -176,7 +176,7 @@ export const systemDiagnosticsExtension = defineExtension({
     }),
     defineTool({
       name: 'top_processes',
-      description: 'Read the top ten processes visible on the Pipal server host by resident memory or CPU, with process names, PIDs, resident size in KiB, and CPU percentage. RSS can include shared pages.',
+      description: 'Top ten Pipal host processes by RSS or CPU, with name, PID, RSS (KiB, may include shared pages) and CPU %.',
       parameters: obj({ sort_by: oneOf(['memory', 'cpu']) }), replay: 'safe',
       async execute({ sort_by }, _api, ctx) {
         return jsonToolResult(await topProcesses(sort_by, ctx.abortSignal));
@@ -184,7 +184,7 @@ export const systemDiagnosticsExtension = defineExtension({
     }),
     defineTool({
       name: 'service_status',
-      description: 'Look up one service on the Pipal host. Supply a launchd label on macOS or a systemd service name on Linux. Scope defaults to system. User scope selects the current macOS GUI domain or Linux user manager.',
+      description: 'Pipal host service status by launchd label or systemd name. Scope defaults to system. User scope selects the macOS GUI domain or Linux user manager.',
       parameters: obj(serviceFields), replay: 'safe',
       async execute({ name, scope = 'system' }, _api, ctx) {
         return jsonToolResult(await readServiceStatus(name, scope, ctx.abortSignal));
@@ -192,7 +192,7 @@ export const systemDiagnosticsExtension = defineExtension({
     }),
     defineTool({
       name: 'listening_port',
-      description: 'Look up local TCP listeners and their visible process owners for one port on the Pipal host.',
+      description: 'Pipal host TCP listeners and visible process owners by port.',
       parameters: obj({ port: int({ minimum: 1, maximum: 65535 }) }), replay: 'safe',
       async execute({ port }, _api, ctx) {
         return jsonToolResult({ port, listeners: await listeningPort(port, ctx.abortSignal) });
@@ -200,7 +200,7 @@ export const systemDiagnosticsExtension = defineExtension({
     }),
     defineTool({
       name: 'service_logs',
-      description: 'Read recent host logs for a systemd service on Linux or an executable name in the macOS unified log. User scope applies to Linux.',
+      description: 'Recent host logs by systemd service (Linux, user scope supported) or executable name (macOS).',
       parameters: obj({
         ...serviceFields,
         lines: opt(int({ minimum: 1, maximum: 100 }))

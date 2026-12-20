@@ -163,7 +163,7 @@ export const publicWebExtension = defineExtension({
     }),
     defineTool({
       name: 'read_url',
-      description: 'Use only when existing results and built-in tools cannot supply needed page content. Sends a public HTTPS URL to Jina Reader. Returns that URL, untrusted Markdown and a truncation flag.',
+      description: 'Send a public HTTPS URL to Jina Reader only when results and built-in tools lack content. Returns URL, untrusted Markdown and truncation flag.',
       parameters: obj({ url: str({ minLength: 1, maxLength: maxUrlLength }) }),
       replay: 'unsafe',
       async execute({ url }, _api, ctx) {
