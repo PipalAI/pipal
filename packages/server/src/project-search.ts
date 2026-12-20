@@ -12,24 +12,25 @@ const rg = spawn('rg', ['--no-config', '--color', 'never', '--path-separator', '
 rg.once('error', (error: NodeJS.ErrnoException) => {
   console.error(error.code === 'ENOENT' ? 'Install ripgrep (rg) on the Pipal server to use this tool.' : 'Project search failed.');
 });
-let count = 0, lastFile = '', include = false;
+const matchPath = glob.includes('/');
+const fileGlob = glob.replace(/^\.\//, '');
 function matches(file: string) {
-  if (file === lastFile) return include;
-  lastFile = file;
   // Ignore files can re-include hidden paths. Storage and the reader's visibility rules always win.
   const path = file.replace(/^\.\//, '');
   const parts = path.split('/');
   const privatePath = parts.some((part, index) => part.startsWith('.') && !(part === '.gitignore' && index === parts.length - 1));
-  const name = glob.includes('/') ? relative(base, file).split(sep).join('/') : posix.basename(file);
+  if (privatePath || path === storage || path.startsWith(storage + '/')) return false;
+  if (glob) {
+    const name = matchPath ? relative(base, file).split(sep).join('/') : posix.basename(file);
+    if (!posix.matchesGlob(name, fileGlob)) return false;
+  }
   const info = lstatSync(file, { throwIfNoEntry: false });
-  include = info?.isFile() === true && info.nlink === 1 && !privatePath && !(path === storage || path.startsWith(storage + '/'))
-    && (!glob || posix.matchesGlob(name, glob.replace(/^\.\//, '')));
-  return include;
+  return info?.isFile() === true && info.nlink === 1;
 }
 
 const exited = new Promise<number | null>(resolve => rg.once('close', resolve));
 rg.stdout.setEncoding('utf8');
-let pending = '';
+let pending = '', count = 0, lastFile = '', include = false;
 for await (const chunk of rg.stdout) {
   const records: string[] = chunk.split(mode === 'find' ? '\0' : '\n');
   records[0] = pending + records[0];
@@ -43,7 +44,11 @@ for await (const chunk of rg.stdout) {
       file = data.path.text;
       suffix = ':' + data.line_number + ':' + data.lines.text.trimEnd().slice(0, 300);
     }
-    if (!matches(file)) continue;
+    if (file !== lastFile) {
+      lastFile = file;
+      include = matches(file);
+    }
+    if (!include) continue;
     if (++count > 200) rg.kill();
     else process.stdout.write(file.replace(/^\.\//, '') + suffix + '\n');
   }

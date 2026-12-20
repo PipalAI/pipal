@@ -104,15 +104,18 @@ it.skipIf(spawnSync('rg', ['--version']).status !== 0)('searches by glob and reg
   await writeFile(join(project, 'ignored.txt'), 'test value 43\n');
   await writeFile(join(data, 'sentinel.txt'), 'test value 44\n');
   await mkdir(join(project, 'docs', 'nested'), { recursive: true });
-  await writeFile(join(project, 'docs', 'nested', 'readme.md'), 'nested document');
+  await writeFile(join(project, 'docs', 'readme.md'), 'test value 47\ntest value 48\n');
+  await writeFile(join(project, 'docs', 'nested', 'readme.md'), 'test value 49\ntest value 50\n');
   await link(join(data, 'sentinel.txt'), join(project, 'linked.txt'));
   const { results } = await run([
     fauxToolCall('find', { pattern: '*.txt' }),
     fauxToolCall('grep', { pattern: 'value [0-9]+', glob: '*.txt' }),
-    fauxToolCall('find', { path: 'docs', pattern: 'nested/*.md' })
+    fauxToolCall('find', { path: 'docs', pattern: 'nested/*.md' }),
+    fauxToolCall('grep', { path: 'docs', pattern: 'value', glob: './*.md' })
   ]);
-  expect(results.map(result => result.failed)).toEqual([false, false, false]);
+  expect(results.map(result => result.failed)).toEqual([false, false, false, false]);
   expect(results[2].text.trim()).toBe('docs/nested/readme.md');
+  expect(results[3].text.trim().split('\n')).toEqual(['docs/readme.md:1:test value 47', 'docs/readme.md:2:test value 48']);
   expect(results[0].text.trim()).toBe('visible.txt');
   expect(results[1].text.trim().split('\n')).toEqual([
     'visible.txt:1:test value 42', 'visible.txt:2:' + long.slice(0, 300), 'visible.txt:3:test value 46'
