@@ -2,18 +2,20 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness, MemoryStorage, type ConversationId } from '@earendil-works/pi-durable';
 import { expect, it } from 'vitest';
+import { Chat } from '../src/chat.ts';
 import { createTranscriptIndex } from '../src/transcript-search.ts';
 
 it.each([3, 50])('links low-ranked messages when %i results match by title', async titleCount => {
   const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
   const index = createTranscriptIndex(harness);
   try {
-    const chats = new Map<ConversationId, { title: string }>();
+    const ids: ConversationId[] = [];
     const best = 'Look for the lighthouse.';
     const entry = await harness.commit(async tx => {
       async function add(title: string) {
         const { id } = await tx.createConversation({ ownership: { kind: 'ownerless' } });
-        chats.set(id, { title });
+        ids.push(id);
+        (await tx.doc(Chat, id)).title = title;
         return id;
       }
       const notes = await tx.appendEntry(await add('Lighthouse notes'), {
@@ -34,13 +36,11 @@ it.each([3, 50])('links low-ranked messages when %i results match by title', asy
       }
       return notes;
     }, context);
-    const ids = [...chats.keys()];
-    await index.update(ids);
-    const results = index.search(chats, 'lighthouse');
+    const results = await index.search('lighthouse');
     expect(results.get(ids[0])).toEqual({ snippet: best, messageId: entry.id + '.1' });
     expect(results.get(ids[1])?.snippet).toBe('Lighthouse trail.');
     expect(results.get(ids[2])).toBeNull();
-    const titles = ids.slice(0, titleCount);
+    const titles = ids.slice(0, titleCount).reverse();
     const bodies = ids.slice(titleCount).reverse();
     expect([...results.keys()]).toEqual([...titles, ...bodies].slice(0, 50));
   } finally {

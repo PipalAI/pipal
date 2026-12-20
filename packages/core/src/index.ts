@@ -1,6 +1,7 @@
 import {
   approvalDetails, approvalKey, approvalPark, waitingForUser, WorkspaceDecision, type ApprovalPark
 } from './workspace-approval.ts';
+import { addAbortListener } from 'node:events';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
@@ -750,32 +751,26 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     // Concurrent readers share the incremental index. Its update queue is separate
     // from input admission so a first-time backfill does not hold up a new message.
     const result = searches.then(async () => {
-      const chats = new Map<ConversationId, Metadata>();
-      for await (const page of topLevelPages(harness, signal)) {
-        const ids: ConversationId[] = [];
-        for (const { id } of page) {
-          const meta = await harness.snapshot(Chat, id, context);
-          if (meta?.archived !== archived) continue;
-          chats.set(id, meta);
-          ids.push(id);
-        }
-        if (ids.length) {
-          index ??= createTranscriptIndex(harness);
-          await index.update(ids, signal);
-        }
-      }
-      if (!index || !chats.size) return [];
+      signal?.throwIfAborted();
+      index ??= createTranscriptIndex(harness);
+      const hits = await index.search(query, archived, signal);
       // Load model and workspace details only for the ranked results.
       const results: ConversationSearchResult[] = [];
-      for (const [id, hit] of index.search(chats, query)) {
-        const meta = chats.get(id)!;
+      for (const [id, hit] of hits) {
+        const meta = await harness.snapshot(Chat, id, context);
+        if (meta?.archived !== archived) continue;
         const agent = (await harness.snapshot(AgentDoc, id, context))!;
         results.push({ ...summary(id, meta, agent, workspaceStatus(meta)), ...(hit ?? { snippet: null }) });
       }
+      signal?.throwIfAborted();
       return results;
     });
     searches = result.then(() => {}, () => {});
-    return result;
+    if (!signal) return result;
+    // Release canceled callers immediately. Keep rollback on the serialized queue.
+    const aborted = Promise.withResolvers<never>();
+    using _listener = addAbortListener(signal, () => aborted.reject(signal.reason));
+    return await Promise.race([result, aborted.promise]);
   }
 
   // Serialize admissions, workspace decisions and deadline aborts. Steers share the active run's budget.

@@ -1198,6 +1198,9 @@ it('reads only changed transcripts across multiple pages of chats', async () => 
   expect(await runtime.search('original')).toEqual(original);
   expect(snapshots).toHaveBeenCalledWith(AgentDoc, Number(id), BACKGROUND_CONTEXT);
   expect(snapshots).not.toHaveBeenCalledWith(AgentDoc, Number(other.id), BACKGROUND_CONTEXT);
+  snapshots.mockClear();
+  expect(await runtime.search('missing')).toEqual([]);
+  expect(snapshots).not.toHaveBeenCalled();
   expect(conversation).not.toHaveBeenCalled();
   expect(entries).not.toHaveBeenCalled();
 
@@ -1233,6 +1236,42 @@ it('restarts an interrupted transcript backfill at the first uncommitted page', 
   expect(await runtime.search('lighthouse')).toMatchObject([{ id, snippet: 'Lighthouse' }]);
   expect(entries.mock.calls[1]).toEqual(entries.mock.calls[0]);
   expect(await runtime.search('anchor')).toMatchObject([{ id, snippet: 'Anchor' }]);
+});
+
+it('releases queued searches before a blocked read finishes and rolls back an interrupted final page', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Compass', 'first');
+  await settled(runtime, id);
+  const harness = await harnessOpen.mock.results[0].value;
+  const chat = (await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT))!;
+  const read = chat.entries.bind(chat);
+  const blocked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  using entries = vi.spyOn(Object.getPrototypeOf(chat) as Conversation, 'entries');
+  entries.mockImplementationOnce(async (...args) => {
+    const page = await read(...args);
+    blocked.resolve();
+    await release.promise;
+    expect(page.next).toBeUndefined();
+    return page;
+  });
+  const active = new AbortController();
+  const queued = new AbortController();
+  const first = runtime.search('compass', false, active.signal);
+  try {
+    await blocked.promise;
+    const second = runtime.search('compass', false, queued.signal);
+    queued.abort();
+    await expect(second).rejects.toBe(queued.signal.reason);
+    active.abort();
+    await expect(first).rejects.toBe(active.signal.reason);
+  } finally {
+    release.resolve();
+  }
+  expect(await runtime.search('compass')).toMatchObject([{ id, snippet: 'Compass' }]);
+  expect(entries).toHaveBeenCalledTimes(2);
 });
 
 it('links search snippets by original message index even when an entry has hidden messages', async () => {

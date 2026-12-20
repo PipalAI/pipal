@@ -1,12 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
+import { setImmediate } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { CompactionEntry, ResetEntry, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness } from '@earendil-works/pi-durable';
 import { formatMessageText } from './contracts.ts';
-import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, readPages } from './view.ts';
+import { Chat } from './chat.ts';
+import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, readPages, topLevelPages } from './view.ts';
 
 const resultLimit = 50;
 const hitMarker = '\u0001';
+type Titles = Map<ConversationId, string>;
 
 function excerpt(fragment: string) {
   const text = fragment.replaceAll(hitMarker, '');
@@ -102,15 +105,53 @@ export function createTranscriptIndex(harness: Harness) {
     if (last !== undefined) coverage.set(chat, last);
   }
 
-  function search(chats: ReadonlyMap<ConversationId, { title: string }>, query: string) {
+  // A write during a scan invalidates its destination too. Watch only while a
+  // scan can be reused, and never retain whole chat documents in the index.
+  let current: Map<boolean, Titles> | undefined;
+  function generation() {
+    if (current) return current;
+    const observation = harness.observeCommits({
+      advance({ changes }) {
+        if (changes.some(change => change.type === 'entry' || change.type === 'conversation' ||
+            ('record' in change && change.record.kind === Chat.definition.kind))) {
+          current = undefined;
+          observation.detach();
+        }
+      },
+      end() { current = undefined; }
+    });
+    return current = new Map<boolean, Titles>();
+  }
+
+  async function search(query: string, archived = false, signal?: AbortSignal) {
+    // Cold scans already yield between pages. Give queued cancellations a turn on warm searches too.
+    if (current?.has(archived)) await setImmediate();
+    signal?.throwIfAborted();
+    const cache = generation();
+    let chats = cache.get(archived);
+    if (!chats) {
+      chats = new Map();
+      for await (const page of topLevelPages(harness, signal)) {
+        const ids: ConversationId[] = [];
+        for (const { id } of page) {
+          const meta = await harness.snapshot(Chat, id, context);
+          if (meta?.archived !== archived) continue;
+          chats.set(id, meta.title.toLowerCase());
+          ids.push(id);
+        }
+        if (ids.length) await update(ids, signal);
+      }
+      signal?.throwIfAborted();
+      cache.set(archived, chats);
+    }
     const needle = query.toLowerCase();
     const results = new Map<ConversationId, ReturnType<typeof hit> | null>();
-    for (const [id, chat] of chats) {
-      if (chat.title.toLowerCase().includes(needle)) results.set(id, null);
+    for (const [id, title] of chats) {
+      if (title.includes(needle)) results.set(id, null);
       if (results.size === resultLimit) break;
     }
     const words = [...new Set(needle.match(/[\p{L}\p{N}\p{M}]+/gu))];
-    if (words.length) {
+    if (words.length && chats.size) {
       // Untrusted query text becomes literal prefixes. FTS operators and punctuation
       // never reach the parser. Rank partial matches to handle remembered questions.
       const expression = words.map(word => `"${word}"*`).join(' OR ');
@@ -141,5 +182,5 @@ export function createTranscriptIndex(harness: Harness) {
     return results;
   }
 
-  return { update, search, close: () => db.close() };
+  return { search, close: () => db.close() };
 }

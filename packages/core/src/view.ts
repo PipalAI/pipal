@@ -114,9 +114,11 @@ export async function* readPages<T>(read: (cursor?: Cursor) => Promise<Page<T, C
     }
     signal?.throwIfAborted();
     const page = await read(cursor);
+    signal?.throwIfAborted();
     yield page.items;
     cursor = page.next;
   } while (cursor);
+  signal?.throwIfAborted();
 }
 
 /** Top-level conversations, newest first. Delegated children have an owner. */
