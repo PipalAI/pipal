@@ -11,7 +11,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Routine, RoutineInput } from '../src/contracts.ts';
 import { createRoutines, hasRoutines, listRoutines } from '../src/routines.ts';
-import { Chat } from '../src/view.ts';
+import { Chat } from '../src/chat.ts';
 
 // Keep real task addresses alive so their receipts survive reopening the SQLite store.
 const Invocation = defineTask<null, { phase: 'wait' }, null>({

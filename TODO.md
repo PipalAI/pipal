@@ -40,7 +40,7 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 - [x] **Handle session expiry in one place.** Built-in components share a 401 handler through Svelte context. They ignore stale responses, and extensions retain their own error handling.
 
-- [ ] **Look up delegated submissions by their request ID.** In `packages/core/src/workers.ts`, `Supervisor.start` admits the input with a request ID based on the assignment generation, then also saves its submission ID for `Supervisor.collect` and `describe()`. Replace that field and its reset in `assign()` with `tx.submissionByRequest()` for both reads, using the child ID and the existing generation-based key, and keep the admission result for arming the deadline. This saves one line net, and the supervisor can still deduplicate its submission.
+- [x] **Keep the submission ID for delegated work.** Pi Durable caches recent submissions by ID. Looking up the generation’s request key instead adds a database query and JSON parse on every collection and completed-result lookup.
 
 - [x] **Read routines only when an expiring run contains a scheduled input.** The deadline check looks for a reserved `routine:` request ID among the timer and live inputs before opening the routines document.
 

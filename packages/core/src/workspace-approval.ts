@@ -1,6 +1,7 @@
 import { LiveDoc, defineSignal, type ConversationId, type ToolSlot, type Tx } from '@earendil-works/pi-durable';
 import { bool, obj } from '@earendil-works/pi-schema';
-import { Chat, delegatedConversation } from './view.ts';
+import { Chat } from './chat.ts';
+import { delegatedConversation } from './view.ts';
 
 export const WorkspaceDecision = defineSignal({
   name: 'pipal.workspace-decision', version: 1, schema: obj({ allow: bool() })

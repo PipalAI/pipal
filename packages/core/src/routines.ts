@@ -13,7 +13,8 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, checkWorkspaceRevision, topLevelPages, workspacePin, type WorkspacePin } from './view.ts';
+import { Chat, checkWorkspaceRevision, workspacePin, type WorkspacePin } from './chat.ts';
+import { topLevelPages } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
 // `timeLimit` records that the run deadline ended the run.

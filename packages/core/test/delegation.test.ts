@@ -6,7 +6,7 @@ import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/u
 import { obj, str } from '@earendil-works/pi-schema';
 import type { PipalRuntime, RuntimeOptions } from '../src/index.ts';
 import { withoutRequestTime } from '../src/request-time.ts';
-import { webArtifactsExtension } from '../src/web-artifacts.ts';
+import { publishProjectFile, webArtifactsExtension } from '../src/web-artifacts.ts';
 import { onceIn, runtimeFixture } from './runtime-fixture.ts';
 
 const { open, roots } = runtimeFixture({ maxConcurrentRuns: 2 });
@@ -135,6 +135,52 @@ it('collects child artifacts and keeps their access within the owning conversati
   expect(await runtime.webArtifact(parent.id, artifact!.id)).toEqual({ title: 'Child artifact', html: '<p>Child</p>' });
   const other = await runtime.create();
   await expect(runtime.webArtifact(other.id, artifact!.id)).rejects.toMatchObject({ status: 404 });
+});
+
+it('keeps child artifacts in publication order across a restart, approval and cancelled follow-up', async () => {
+  const files = defineExtension({ name: 'test.files', tools: [defineTool({
+    name: 'save_file', description: 'Publish a file.', parameters: obj({}), replay: 'safe',
+    execute: (_args, api, ctx) => publishProjectFile(api, ctx, 'note.txt', async () => Buffer.from('test'))
+  })] });
+  let child = '', original = '';
+  const options: Partial<RuntimeOptions> = {
+    extensions: [webArtifactsExtension, files], workspaceApproval: { scope: 'test', extensions: [files.name] },
+    mockResponse(ctx) {
+      const input = text(ctx), last = ctx.messages.at(-1);
+      if (input === 'start' || input === 'follow') {
+        if (last?.role !== 'toolResult') return input === 'start' ? tool('delegate', { task: 'publish' })
+          : tool('continue_delegate', { id: child, task: 'revise' });
+        if (last.toolName === 'wait_delegate') return done();
+        return tool('wait_delegate', { id: contentText(last.content).match(/Task (\d+)/)![1] });
+      }
+      if (last?.role !== 'toolResult') return tool('publish_web_artifact', { title: input, html: '<p>Demo</p>', ...(original && { revises: original }) });
+      return last.toolName === 'publish_web_artifact' ? tool('save_file', {}) : done();
+    }
+  };
+  let runtime = await open(options);
+  const parent = await runtime.create();
+  const waiting = () => vi.waitFor(async () => {
+    const task = (await runtime.get(parent.id)).delegations?.[0];
+    expect(task?.status).toBe('waiting');
+    expect(task?.artifacts).toBeUndefined();
+    return task!;
+  });
+  await runtime.submit(parent.id, 'start', 'start');
+  const parked = await waiting();
+  child = parked.conversationId;
+  const approval = parked.approvals![0].approval;
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.approveWorkspace(child, approval.taskId, true, approval.park);
+  const first = (await finished(runtime, parent.id)).delegations![0].artifacts!;
+  expect(first).toMatchObject([{ title: 'publish', conversationId: child }, { title: 'note.txt', kind: 'file', conversationId: child }]);
+  original = first[0].id;
+  await runtime.submit(parent.id, 'follow', 'follow');
+  await runtime.cancelDelegation(parent.id, child, (await waiting()).assignmentId);
+  const result = await finished(runtime, parent.id);
+  const refs = result.delegations![0].artifacts;
+  expect(refs).toMatchObject([...first, { title: 'revise', revises: original, conversationId: child }]);
+  expect(result.messages.findLast(m => m.name === 'wait_delegate')?.delegation).toMatchObject({ status: 'stopped', artifacts: refs });
 });
 
 it('reports a scheduled parent waiting on a child approval, without granting the child extra authority', async () => {

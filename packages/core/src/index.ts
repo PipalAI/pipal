@@ -24,9 +24,10 @@ import type {
 import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
+import { Chat, checkWorkspaceRevision, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
-  Chat, WorkspaceChange, checkWorkspaceRevision, workspacePin, type WorkspacePin, RoutineMessage, ResumeMessage, AttachmentMessage, messages, resumableTask, snapshot, summary, topLevelPages, type Metadata,
-  type SpecialistRequests
+  AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, messages, resumableTask, snapshot, summary,
+  topLevelPages, type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
 import { readSessionInfo } from './session-info.ts';

@@ -5,11 +5,10 @@ import {
   type Conversation, type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
-import { Chat, type Metadata } from './view.ts';
+import { Chat, type Metadata } from './chat.ts';
 import { RuntimeError } from './errors.ts';
 import { messageLimit, timeLimitError, type Delegation, type WebArtifactRef } from './contracts.ts';
 import { approvalDetails } from './workspace-approval.ts';
-import { collectArtifactRefs } from './web-artifacts.ts';
 
 export type Worker = {
   child: ConversationId; owner: TaskId; generation: TaskId; title: string;
@@ -45,8 +44,9 @@ export function createWorkers(options: {
     w.status = status;
     delete w.prompt; delete w.stopping;
     if (error) w.error = error;
-    const refs = await collectArtifactRefs(w.child, tx.scanEntries.bind(tx));
-    if (refs.length) w.artifacts = refs;
+    // The specialist records references in publication order, including earlier assignments.
+    const { published } = await tx.doc(Chat, w.child);
+    if (published) w.artifacts = published;
     const slots = await tx.doc(Slots);
     slots.owners = slots.owners.filter(id => id !== w.owner);
     for (const waiter of w.waiters ?? []) await tx.signal(waiter, Changed, key(w), {});

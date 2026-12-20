@@ -1,0 +1,49 @@
+import { defineDoc, type TaskId } from '@earendil-works/pi-durable';
+import type { WebArtifactRef, WorkspaceChoice } from './contracts.ts';
+import { RuntimeError } from './errors.ts';
+import type { Worker } from './workers.ts';
+
+export type WorkspacePin = {
+  project?: string; projectScope?: string; location?: WorkspaceChoice; workspaceRevision?: number;
+};
+
+export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
+  if (expected !== undefined && expected !== (meta.workspaceRevision ?? 0)) {
+    throw new RuntimeError(409, 'The workspace changed. Review the current workspace and try again.', 'workspace_revision_conflict');
+  }
+}
+
+// Only the binding crosses a workspace change. Approval grants belong to the interactive chat.
+export function workspacePin(meta: WorkspacePin): WorkspacePin {
+  return { location: meta.location ?? 'none', ...(meta.project && { project: meta.project }),
+    ...(meta.projectScope && { projectScope: meta.projectScope }), ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }) };
+}
+
+/** `timeLimit` marks a deadline abort until the conversation's next run. */
+export type Metadata = WorkspacePin & {
+  /** Only interactive runs accept guidance from the web composer. */
+  interactive?: boolean;
+  /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
+  routineWorkspace?: WorkspacePin;
+  switchedSinceRun?: true;
+  /** Last browser timezone supplied with an accepted message; absent for older clients. */
+  timezone?: string;
+  delegations?: Worker[];
+  /** Only specialists retain references for the supervisor. The entries own the files. */
+  published?: WebArtifactRef[];
+  delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
+  title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;
+  /** Completed interactive exchanges, capped at five. Absent for fixed titles. */
+  autoTitleTurns?: number;
+  /** A bounded workspace operation currently using its own timeout. */
+  toolTime?: { startedAt: number; limitMs: number };
+  /** One final window for a reply already streaming when the deadline arrives. */
+  replyGraceMs?: number;
+  /** The run whose last provider request was reserved for a text response. */
+  closeoutRun?: TaskId;
+};
+export const Chat = defineDoc<Metadata>({
+  kind: 'pipal.chat', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
+  initial: () => ({ title: 'New conversation', archived: false, createdAt: 0, deadline: 0 }),
+  checkpointWhen: () => true
+});

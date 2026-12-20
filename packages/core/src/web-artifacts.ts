@@ -1,7 +1,8 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineDoc, defineEntry, defineExtension, defineTool, type ConversationId, type Cursor, type EntryId, type EntryRecord, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
+import { defineDoc, defineEntry, defineExtension, defineTool, type ConversationId, type EntryId, type EntryRecord, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { WebArtifactRef } from './contracts.ts';
+import { Chat } from './chat.ts';
 
 const artifactLimit = 64 * 1024;
 const idPattern = /^[1-9][0-9]{0,15}$/;
@@ -59,8 +60,14 @@ function saveArtifact(api: ToolExecutionApi, ctx: Context, data: WebArtifact | F
       const label = type === FileArtifactEntry ? 'file' : 'artifact';
       throw new Error(`The ${label} to revise was not found in this chat or its delegation.`);
     }
+    const owner = (await tx.conversation(api.conversationId))?.owner;
     const entry = await tx.appendEntry<WebArtifact | FileArtifact>(type, api.conversationId, { data });
     published.entryId = entry.id;
+    if (owner) {
+      const child = await tx.doc(Chat, api.conversationId);
+      child.published ??= [];
+      child.published.push(artifactMetadata(entry)!);
+    }
     return entry.id;
   }, ctx);
 }
@@ -76,25 +83,6 @@ export async function publishProjectFile(api: ToolExecutionApi, ctx: Context, ti
     id = await saveArtifact(api, ctx, { title, base64, ...(revises !== undefined && { revises }) });
   }
   return { output: [{ type: 'text' as const, text: `Published file ${id}: ${title}. It is available to download in this chat.` }] };
-}
-
-/** The artifacts published in one conversation, in order. */
-export async function collectArtifactRefs(conversationId: ConversationId, scan: Tx['scanEntries']) {
-  const refs: WebArtifactRef[] = [];
-  let cursor: Cursor | undefined;
-  do {
-    const page = await scan({ conversationId, order: 'ascending' }, 100, cursor);
-    for (const entry of page.items) {
-      const ref = artifactMetadata(entry);
-      if (ref && entry.conversationId === conversationId) refs.push(ref);
-    }
-    cursor = page.next;
-  } while (cursor);
-  return refs;
-}
-
-export function artifactRefs(api: ToolExecutionApi, conversationId: ConversationId, ctx: Context) {
-  return collectArtifactRefs(conversationId, (...args) => api.commit(tx => tx.scanEntries(...args), ctx));
 }
 
 export const webArtifactsExtension = defineExtension({

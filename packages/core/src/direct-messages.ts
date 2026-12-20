@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { defineDocFamily, defineExtension, type Conversation, type Harness, type HarnessInspection, type SubmissionId, type Tx } from '@earendil-works/pi-durable';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { deliveryTask, readAnswer, type DeliveryTarget } from './message-delivery.ts';
-import { Chat } from './view.ts';
+import { Chat } from './chat.ts';
 
 export type DirectMessenger = DeliveryTarget<{ messageId: number; text: string }>;
 type Answer = { submission: SubmissionId } | { notice: string };

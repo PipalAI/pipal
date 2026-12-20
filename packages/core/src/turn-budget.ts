@@ -1,6 +1,6 @@
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type Harness } from '@earendil-works/pi-durable';
-import { Chat } from './view.ts';
+import { Chat } from './chat.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTimes } from './request-time.ts';
 
