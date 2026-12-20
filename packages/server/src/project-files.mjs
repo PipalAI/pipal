@@ -30,11 +30,11 @@ function requireRegularFile(info) {
   if (!info.isFile() || info.nlink !== 1) throw new Error('Use a regular project file without symbolic or hard links.');
 }
 
-// The request arrives on stdin as JSON: a project-relative path, plus base64 content for a write.
-async function request() {
+// Local reads and stdin share the same JSON byte limit and input checks.
+async function request(input) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of process.stdin) {
+  for await (const chunk of input ? [Buffer.from(JSON.stringify(input))] : process.stdin) {
     size += chunk.length;
     if (size > 2 * limit) throw new Error('The project file request is too large.');
     chunks.push(chunk);
@@ -44,8 +44,8 @@ async function request() {
   return { path, content };
 }
 
-try {
-  const { path, content } = await request();
+async function perform(input) {
+  const { path, content } = await request(input);
   if (content === undefined) {
     const target = await projectFile(path);
     requireRegularFile(await lstat(target));
@@ -80,6 +80,14 @@ try {
     } finally { await rm(stage, { recursive: true, force: true }); }
     console.log('{}');
   }
-} catch (error) {
-  console.log(JSON.stringify(error.code === 'ENOENT' ? { error: 'Project file not found.', code: 'not_found' } : { error: error.message }));
 }
+
+export async function runProjectFile(input) {
+  try { await perform(input); }
+  catch (error) {
+    console.log(JSON.stringify(error.code === 'ENOENT' ? { error: 'Project file not found.', code: 'not_found' } : { error: error.message }));
+  }
+}
+
+// Older Node versions in Docker and on SSH may lack import.meta.main.
+if (import.meta.main !== false) await runProjectFile();

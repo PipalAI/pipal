@@ -10,7 +10,7 @@ const test = it.skipIf(!supported);
 const runner = fileURLToPath(new URL('../src/development-runner.mjs', import.meta.url));
 const worker = await readFile(new URL('../src/project-files.mjs', import.meta.url), 'utf8');
 
-async function invoke(directory: string, operation: 'bash' | 'file', cwd: string, race?: 'before-pin' | 'before-spawn') {
+async function invoke(directory: string, operation: 'bash' | 'file' | 'read', cwd: string, race?: 'before-pin' | 'after-pin', path = 'marker') {
   const info = await stat(directory, { bigint: true });
   const identity = ['test-machine', process.getuid!(), directory, String(info.dev), String(info.ino), String(info.birthtimeNs)].join(':');
   // Interpose only at the filesystem/child-process boundary to make replacement races deterministic.
@@ -34,9 +34,14 @@ async function invoke(directory: string, operation: 'bash' | 'file', cwd: string
         if (args[0] === working && ++matches === (working === directory ? 2 : 1)) replace(directory);
         return result;
       };
-    } else if (${JSON.stringify(race)} === 'before-spawn') {
-      const spawn = childProcess.spawn;
-      childProcess.spawn = (...args) => { replace(working); return spawn(...args); };
+    } else if (${JSON.stringify(race)} === 'after-pin') {
+      if (${JSON.stringify(operation)} === 'read') {
+        const lstat = fs.lstat;
+        fs.lstat = (...args) => { replace(working); return lstat(...args); };
+      } else {
+        const spawn = childProcess.spawn;
+        childProcess.spawn = (...args) => { replace(working); return spawn(...args); };
+      }
     }
     syncBuiltinESMExports();
   `;
@@ -48,16 +53,16 @@ async function invoke(directory: string, operation: 'bash' | 'file', cwd: string
     child.once('error', fail);
     child.once('close', code => done({ code, stdout, stderr }));
     child.stdin.on('error', () => {});
-    child.stdin.write(JSON.stringify({ directory, identity, operation, cwd, worker, file: { path: 'marker' },
+    child.stdin.write(JSON.stringify({ directory, identity, operation, cwd, worker, file: { path, content: operation === 'read' ? 'd3JpdGU=' : undefined },
       command: 'cat marker', user: userInfo().username, localMachineId: 'test-machine', timeout: 2 }) + '\n');
   });
 }
 
-for (const operation of ['bash', 'file'] as const) {
+for (const operation of ['bash', 'file', 'read'] as const) {
   const cwd = operation === 'bash' ? 'nested' : '.';
-  for (const race of [undefined, 'before-pin', 'before-spawn'] as const) {
-    test(`${operation} ${race === 'before-pin' ? 'rejects a project replaced before pinning' : race === 'before-spawn'
-      ? 'inherits the pinned directory when its path is replaced before spawn' : 'uses the requested project directory'}`, async () => {
+  for (const race of [undefined, 'before-pin', 'after-pin'] as const) {
+    test(`${operation} ${race === 'before-pin' ? 'rejects a project replaced before pinning' : race === 'after-pin'
+      ? 'uses the pinned directory when its path is replaced after validation' : 'uses the requested project directory'}`, async () => {
       await using temp = await mkdtempDisposable(join(tmpdir(), 'pipal-development-runner-'));
       const directory = join(await realpath(temp.path), 'project');
       await mkdir(join(directory, cwd), { recursive: true });
@@ -67,7 +72,7 @@ for (const operation of ['bash', 'file'] as const) {
         expect(result).toMatchObject({ code: 254, stdout: '', stderr: expect.stringContaining('directory changed') });
       } else {
         expect(result, result.stderr).toMatchObject({ code: 0, stderr: '' });
-        expect(operation === 'file' ? Buffer.from(JSON.parse(result.stdout).data, 'base64').toString() : result.stdout).toBe('original');
+        expect(operation !== 'bash' ? Buffer.from(JSON.parse(result.stdout).data, 'base64').toString() : result.stdout).toBe('original');
       }
     });
   }
@@ -79,4 +84,12 @@ test('rejects a working directory outside the selected project', async () => {
   await mkdir(directory);
   expect(await invoke(directory, 'bash', '..')).toMatchObject({ code: 1, stdout: '',
     stderr: expect.stringContaining('Choose a working directory inside the selected project.') });
+});
+
+test('limits the local read request by encoded JSON bytes, including escaping', async () => {
+  await using temp = await mkdtempDisposable(join(tmpdir(), 'pipal-development-runner-'));
+  const directory = await realpath(temp.path);
+  const result = await invoke(directory, 'read', '.', undefined, '"'.repeat(512 * 1024));
+  expect(result).toMatchObject({ code: 0, stderr: '' });
+  expect(JSON.parse(result.stdout)).toEqual({ error: 'The project file request is too large.' });
 });

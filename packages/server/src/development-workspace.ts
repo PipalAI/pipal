@@ -3,6 +3,7 @@ import { hash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { locks } from 'node:worker_threads';
 import { projectShell } from './project-tool-definitions.ts';
@@ -56,8 +57,9 @@ function localProjectEnvironment() {
 }
 
 async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
-  const [runner, fileWorker] = await Promise.all(['development-runner.mjs', 'project-files.mjs'].map(name =>
-    readFile(new URL('../src/' + name, import.meta.url), 'utf8')));
+  const runnerUrl = new URL('../src/development-runner.mjs', import.meta.url);
+  const [runner, fileWorker] = await Promise.all([runnerUrl, new URL('../src/project-files.mjs', import.meta.url)]
+    .map(url => readFile(url, 'utf8')));
   const runnerArgs = local ? ['--input-type=module', '-e', runner] : [
     '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
     '-oForwardX11=no', '-oConnectTimeout=8', '-oServerAliveInterval=10', '-oServerAliveCountMax=3',
@@ -68,8 +70,9 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?: AbortSignal, output?: (text: string) => void) {
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
+    const read = local && request.operation === 'read';
     const child = local
-      ? spawn(process.execPath, runnerArgs, { env: localProjectEnvironment() })
+      ? spawn(process.execPath, read ? [fileURLToPath(runnerUrl)] : runnerArgs, { env: localProjectEnvironment() })
       : spawn('ssh', runnerArgs, { windowsHide: true });
     let stdout = '', stderr = '', overflow = false;
     child.stdout.setEncoding('utf8').on('data', (part: string) => {
@@ -98,6 +101,7 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
       if (!local && !overflow) lifecycle.unavailable?.(error);
       throw error;
     }
+    if (read && code === 124) stderr = `Development command timed out after ${request.timeout} seconds.`;
     if (!local && code === 255) {
       // OpenSSH and Bash can both exit 255. A read-only probe distinguishes a lost
       // connection without repeating the command.
@@ -200,7 +204,8 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     },
     async file(path, ctx, content) {
       const { directory, identity } = binding(ctx);
-      const result = await invoke({ directory, identity, worker: fileWorker, operation: 'file', timeout: 20,
+      const mode = local && content === undefined ? { operation: 'read' } : { operation: 'file', worker: fileWorker };
+      const result = await invoke({ directory, identity, ...mode, timeout: 20,
         file: { path: posix.relative(directory, posix.resolve(directory, path)), content } }, ctx.abortSignal);
       if (result.code) throw new Error(result.stderr.trim() || 'Development file operation failed.');
       return result;
