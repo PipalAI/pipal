@@ -190,11 +190,11 @@ export function createApp(options: {
     return jsonBody(c, { results: await runtime.search(query, archived === 'true', c.req.raw.signal) });
   });
   const chat = api.basePath('/conversations/:id');
-  chat.get('/', async c => c.json(await runtime.get(c.req.param('id'))));
+  chat.get('/', compress(), async c => jsonBody(c, await runtime.get(c.req.param('id'))));
   mountRoutines(api, runtime);
   chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'), c.req.raw.signal)));
   chat.patch('/', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
-  chat.get('/history', async c => c.json(await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
+  chat.get('/history', compress(), async c => jsonBody(c, await runtime.history(c.req.param('id'), Number(c.req.query('before')))));
   chat.get('/artifacts/:artifactId/preview', async c => {
     if (c.req.header('Sec-Fetch-Dest') !== 'iframe' || c.req.header('Sec-Fetch-Site') !== 'same-origin') {
       throw new HTTPException(403, { message: 'Open this preview from its Pipal conversation.' });
