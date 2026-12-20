@@ -69,7 +69,7 @@ Successful commands collapse to a single line with a check mark. Expand the row 
 
 The browser supports streaming Markdown, stop, token usage, and conversation rename, archive and restore. Older messages load on demand. On touchscreens, Return inserts a newline and **Send** submits the message.
 
-To return to a specific message, select its timestamp and choose **Copy message link**. Opening the link loads earlier messages as needed and highlights the one you linked. Anyone opening it needs access to the same Pipal instance.
+To return to a message, select its timestamp and choose **Copy message link**. Opening the link highlights the message and loads nearby replies. In a long chat, choose **Load messages in between** to keep reading toward the latest reply. Anyone opening the link needs access to the same Pipal instance.
 
 Drafts survive a reload in the same tab, including text in **New chat**. Reattach local files when prompted. Uploaded images and PDFs keep their references. If a send reply is lost, check the chat and press **Send** to retry. Signing out clears the tab’s drafts.
 

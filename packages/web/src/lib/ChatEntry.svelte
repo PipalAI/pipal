@@ -72,8 +72,3 @@
     {/if}
   </article>
 {/if}
-
-<style>
-  .workspace-change { display:flex; align-items:center; gap:.75rem; text-align:center; font-size:.78rem; color:var(--muted); }
-  .workspace-change::before, .workspace-change::after { content:''; flex:1 0 1rem; height:1px; background:var(--line); }
-</style>

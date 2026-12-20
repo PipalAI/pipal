@@ -8,7 +8,6 @@ import { Drafts } from './drafts';
 import { createConversation, postMessage } from './message-delivery';
 import { workspaceSettingsKey } from './workspace-choice';
 
-export type MessageJump = { id: string; deadline: number };
 type Preview = { text: string; files: string[]; previousUser?: string; messageId?: string };
 
 function delegationNotice(child: Delegation) {
@@ -25,7 +24,7 @@ class ActiveConversation {
   watch?: ReturnType<typeof watchConversation>;
   connection = $state('Connecting');
   follow = $state(true);
-  messageJump = $state.raw<MessageJump>();
+  messageJump = $state<string>();
   loadingFiles = $state(false);
   loadingHistory = $state.raw<Promise<void>>();
   busy = $state(false);
@@ -172,14 +171,13 @@ export class ChatWorkspace {
   }
   #followHash(hash: string) {
     const message = /^#message-([1-9]\d*\.\d+)$/.exec(hash);
-    // Bound automatic paging for links that may no longer point to a message.
-    if (message) this.viewMessage(message[1], performance.now() + 30_000);
+    if (message) this.viewMessage(message[1]);
     else this.active.messageJump = undefined;
   }
-  viewMessage(id: string, deadline = Infinity) {
+  viewMessage(id: string) {
     this.active.follow = false;
     this.error = '';
-    this.active.messageJump = { id, deadline };
+    this.active.messageJump = id;
   }
 
   toggleArchiveFilter() {

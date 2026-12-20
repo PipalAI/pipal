@@ -4,7 +4,7 @@
   import type { Delegation } from '@pipal/core/contracts';
   import { api } from './api';
   import { createScrollFollower } from './scroll-follow';
-  import type { ChatWorkspace, MessageJump } from './chat-workspace.svelte';
+  import type { ChatWorkspace } from './chat-workspace.svelte';
   import DelegateTranscript from './DelegateTranscript.svelte';
   import { loadMarkdown, markdownReady } from './ChatEntry.svelte';
   import Icon from './Icon.svelte';
@@ -62,16 +62,21 @@
     card.focus({ preventScroll: true });
   }
 
-  // A second message link can take over the current page request without starting another one.
-  function loadOlder() {
+  // A replacement link cancels its predecessor. Manual reads belong to the chat.
+  function loadHistory(read: (signal: AbortSignal) => Promise<void>, ownerSignal = lifetime.signal) {
     if (owner.loadingHistory) return owner.loadingHistory;
-    if (!chat.before || busy) return;
-    return owner.loadingHistory = prependHistory(chat.before).finally(() => owner.loadingHistory = undefined);
+    if (busy) return;
+    workspace.error = '';
+    const signal = AbortSignal.any([ownerSignal, AbortSignal.timeout(30_000)]);
+    return owner.loadingHistory = read(signal).catch(cause => {
+      if (!ownerSignal.aborted) report(cause);
+    }).finally(() => owner.loadingHistory = undefined);
   }
 
-  async function prependHistory(cursor: number) {
-    const { signal } = lifetime;
-    try {
+  function loadOlder() {
+    return loadHistory(async signal => {
+      const cursor = chat.before;
+      if (!cursor) return;
       const page = await chat.fetchEarlier(selected, cursor, signal);
       if (signal.aborted) return;
       // Measure both values before the browser can anchor the old rows during layout.
@@ -81,9 +86,22 @@
       if (signal.aborted) return;
       transcript.scrollTop = scrollTop + transcript.scrollHeight - scrollHeight;
       followsTranscript(transcript);
-    } catch (cause) {
-      if (!signal.aborted) report(cause);
-    }
+    });
+  }
+
+  async function loadLater({ currentTarget: button }: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const gap = button.parentElement!;
+    const last = gap.previousElementSibling;
+    const keyboard = button.matches(':focus-visible');
+    await loadHistory(signal => chat.readExcerpt(selected, signal));
+    if (!keyboard || lifetime.signal.aborted) return;
+    await tick();
+    if (document.activeElement !== document.body) return;
+    const first = last?.nextElementSibling;
+    if (first instanceof HTMLElement && first !== gap) {
+      first.tabIndex = -1;
+      first.focus();
+    } else button.focus(); // A page can contain only internal entries.
   }
 
   // A direct link or View in chat can arrive before the first snapshot.
@@ -91,17 +109,13 @@
     if (owner.messageJump && ready) void jumpToMessage(owner.messageJump, getAbortSignal());
   });
 
-  async function jumpToMessage({ id, deadline }: MessageJump, signal: AbortSignal) {
+  async function jumpToMessage(id: string, signal: AbortSignal) {
     await tick();
     if (owner.loadingHistory) await owner.loadingHistory;
     const anchor = () => document.getElementById('message-' + id);
-    // Message IDs are entry.index. The cursor is the largest remaining entry ID.
-    const entry = Number(id.split('.')[0]);
-    while (!signal.aborted && !anchor()) {
-      const before = chat.before;
-      if (!before || entry > before || performance.now() >= deadline) break;
-      await loadOlder();
-      if (chat.before && chat.before >= before) break;
+    if (!signal.aborted && !anchor()) {
+      await loadHistory(request => chat.readExcerpt(selected, request, id), signal);
+      await tick();
     }
     // Page while the formatter loads. Position the link once the layout settles.
     if (!signal.aborted && !markdownReady()) {
@@ -119,8 +133,7 @@
       target.animate([{ outline: '2px solid var(--pipal-accent)' }, { outline: '2px solid transparent' }], 1900);
     } else {
       scrollToLatest();
-      workspace.error ||= chat.before && entry <= chat.before ? 'Could not show that message. Load earlier messages to find it.'
-        : 'Could not show that message in this chat.';
+      workspace.error ||= 'Could not show that message in this chat.';
       onmissing();
     }
   }
@@ -181,7 +194,11 @@
     {:else}
       <div class="thread transcript-flow">
         {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
-        <TranscriptView transcript={chat} {delegateActivity} connected={owner.connection === 'Connected'} anchor/>
+        <TranscriptView transcript={chat} {delegateActivity} connected={owner.connection === 'Connected'} anchor>
+          {#snippet gap()}
+            <div class="history-gap"><button disabled={busy} onclick={loadLater}>Load messages in between</button></div>
+          {/snippet}
+        </TranscriptView>
         {#if preview}
           <article class="user">
             <SentMessage speaker="You" text={preview.text} pendingFiles={preview.files}

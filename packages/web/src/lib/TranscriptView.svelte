@@ -11,8 +11,8 @@
   import WorkspaceApproval from './WorkspaceApproval.svelte';
 
   let { transcript, assistantName = 'Pipal', userName = 'You', anchor = false,
-    waitingFor = 'response', connected, delegateActivity }: {
-    transcript: Transcript;
+    waitingFor = 'response', connected, delegateActivity, gap }: {
+    transcript: Transcript; gap?: Snippet;
     assistantName?: string; userName?: string; anchor?: boolean; waitingFor?: string | null; connected: boolean;
     delegateActivity?: Snippet<[Delegation, boolean, string?]>;
   } = $props();
@@ -47,6 +47,8 @@
       {/each}
     {/if}
     {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
+  {:else if row.kind === 'gap'}
+    {@render gap?.()}
   {:else if row.kind === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
   {:else if delegateActivity && row.message.role === 'tool' && row.message.delegation}

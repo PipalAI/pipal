@@ -1571,10 +1571,12 @@ test('opens message links across history pages and follows same-chat navigation'
   const requests: number[] = [];
   const release = Promise.withResolvers<void>();
   await page.route('**/history?before=*', async route => {
-    const before = Number(new URL(route.request().url()).searchParams.get('before'));
-    requests.push(before);
-    if (before === 10) await release.promise;
-    return route.fulfill({json:{messages:[message(before)], before:before - 1}});
+    const params = new URL(route.request().url()).searchParams;
+    const target = Number(params.get('around'));
+    requests.push(target);
+    if (target === 8) await release.promise;
+    const messages = target === 11 ? [message(11), message(12)] : [message(target)];
+    return route.fulfill({json:{messages, before:target - 1, next:null}});
   });
   // Earlier pages can load while the Markdown chunk is still in flight.
   const formatting = Promise.withResolvers<void>();
@@ -1584,7 +1586,7 @@ test('opens message links across history pages and follows same-chat navigation'
   });
   try {
     await page.goto(url + '?view=recent#message-11.0');
-    await expect.poll(() => requests).toEqual([12, 11]);
+    await expect.poll(() => requests).toEqual([11]);
   } finally { formatting.resolve(); }
   const earlier = page.locator('article[data-message-id="11.0"]');
   const latest = page.locator('article[data-message-id="32.0"]');
@@ -1599,16 +1601,85 @@ test('opens message links across history pages and follows same-chat navigation'
   await expect(earlier).toBeInViewport();
   await page.goto(url + '#message-99.0');
   await expect(page.getByText(/Could not show that message/)).toBeVisible();
-  expect(requests).toEqual([12, 11]);
+  expect(requests).toEqual([11]);
 
-  // A newer link takes over an in-flight history request without paging past its target.
-  const pending = page.waitForRequest('**/history?before=10');
+  // A newer link can finish while the superseded request is still stalled.
+  const pending = page.waitForRequest('**/history?before=10&around=8');
   await page.goto(url + '#message-8.0');
   await pending;
-  try { await page.goto(url + '#message-10.0'); }
-  finally { release.resolve(); }
-  await expect(page.locator('article[data-message-id="10.0"]')).toBeFocused();
-  expect(requests).toEqual([12, 11, 10]);
+  try {
+    await page.goto(url + '#message-10.0');
+    await expect(page.locator('article[data-message-id="10.0"]')).toBeFocused();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(requests).toEqual([11, 8, 10]);
+  } finally { release.resolve(); }
+});
+
+test('opens a distant link in one page and fills the gap up to a wider live window', async ({ page, harness }) => {
+  const [chat] = await seedChats(page.request, harness, ['Long transcript']);
+  const rows = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, i) =>
+    ({ id: (first + i) + '.0', role: 'user' as const, text: 'Message ' + (first + i) }));
+  const row = (id: number) => page.locator('article[data-message-id="' + id + '.0"]');
+  chat.before = 110;
+  chat.messages = rows(111, 124);
+  await streamSnapshot(page, chat);
+  const requests: string[] = [];
+  const release = Promise.withResolvers<void>();
+  let retry = false;
+  await page.route('**/history?before=*', async route => {
+    const query = new URL(route.request().url()).search;
+    requests.push(query);
+    if (query === '?before=110&around=50') {
+      await release.promise;
+      return route.fulfill({ json: { messages: rows(39, 62), before: 38, next: 63 } });
+    }
+    if (query === '?before=100&around=63') return route.fulfill({ json: { messages: rows(52, 75), before: 51, next: 76 } });
+    if (query === '?before=38') return route.fulfill({ json: { messages: rows(15, 38), before: 14 } });
+    if (query === '?before=100&from=76' && !retry) {
+      retry = true;
+      return route.fulfill({ status: 503, json: { error: 'History unavailable' } });
+    }
+    if (query === '?before=100&from=76') return route.fulfill({ json: { messages: rows(76, 86), next: 87 } });
+    if (query === '?before=90&from=87') return route.fulfill({ json: { messages: rows(87, 90), next: null } });
+    return route.abort();
+  });
+
+  const url = harness.url + '/chats/' + chat.id;
+  await page.goto(url + '#message-50.0');
+  try {
+    await expect.poll(() => requests).toEqual(['?before=110&around=50']);
+    chat.before = 100;
+    chat.messages = rows(101, 124);
+    await expect(row(101)).toBeAttached();
+  } finally { release.resolve(); }
+  await expect(row(50)).toBeFocused();
+  await expect(row(50)).toBeInViewport();
+  expect(requests).toHaveLength(1);
+  await expect(page.locator('.transcript article')).toHaveCount(48);
+  const gap = page.getByRole('button', { name: 'Load messages in between' });
+  await page.getByRole('button', { name: 'Load earlier messages' }).click();
+  await expect(row(15)).toBeAttached();
+  // An overlapping link keeps the manually loaded page and the earlier excerpt.
+  await page.goto(url + '#message-63.0');
+  await expect(row(63)).toBeFocused();
+  await expect(row(15)).toBeAttached();
+
+  await gap.click();
+  await expect(page.getByText('History unavailable')).toBeVisible();
+  await gap.focus();
+  await page.keyboard.press('Enter');
+  await expect(row(76)).toBeFocused();
+  await expect(row(76)).toBeInViewport();
+  await expect(page.getByText('History unavailable')).toHaveCount(0);
+
+  // Reconnection can supply part of the missing interval. Never request it twice.
+  chat.before = 90;
+  chat.messages = rows(91, 124);
+  await expect(row(91)).toBeAttached();
+  await gap.click();
+  await expect(gap).toHaveCount(0);
+  const ids = await page.locator('.transcript article').evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
+  expect(ids).toEqual(rows(15, 124).map(message => message.id));
 });
 
 test('keeps wide tables inside the reply and copies commented commands verbatim', async ({page,harness}) => {
@@ -1978,7 +2049,7 @@ test('opens archived search excerpts across history pages and refocuses same-cha
   chat.before = 10;
   chat.messages = [latest];
   await streamSnapshot(page, chat);
-  await page.route('**/history?before=10', route => route.fulfill({json:{messages:[earlier]}}));
+  await page.route('**/history?before=10&around=10', route => route.fulfill({json:{messages:[earlier], next:null}}));
   await page.route('**/conversations/search?*', route => {
     const query = new URL(route.request().url()).searchParams.get('q');
     const match = query === 'lighthouse' ? earlier : latest;

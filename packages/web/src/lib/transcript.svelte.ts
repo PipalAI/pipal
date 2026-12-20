@@ -6,19 +6,32 @@ export type ToolCall = NonNullable<ChatMessage['calls']>[number];
 type LiveTool = ConversationSnapshot['liveTools'][number];
 type Row =
   | { kind: 'message'; key: string | symbol; message: ChatMessage }
-  | { kind: 'tools'; key: string; calls: ToolCall[] };
+  | { kind: 'tools'; key: string; calls: ToolCall[] }
+  | { kind: 'gap'; key: 'gap' };
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
   const ids = new Set(window.map(message => message.id));
   return messages.filter(message => !ids.has(message.id));
 }
 
+// An absent cursor means the beginning of the chat.
+function earliest(a?: number, b?: number) {
+  return (a ?? 0) < (b ?? 0) ? a : b;
+}
+
+function hasContent(message: ChatMessage) {
+  return !message.calls?.length || message.text.trim() || message.searches?.length || message.sources?.length;
+}
+
 export class Transcript {
   snapshot = $state.raw<ConversationSnapshot>();
   #recent = $state.raw<ChatMessage[]>([]);
-  #history = $state.raw<Page>();
-  before = $derived(this.#history ? this.#history.before : this.snapshot?.before);
-  messages = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
+  #history = $state.raw<Page & { temporary?: boolean }>();
+  // A distant message link can open a second range before the continuous live window.
+  #excerpt = $state.raw<Page & { next: number }>();
+  get #edge() { return (this.#history ?? this.snapshot)?.before; }
+  get before() { return this.#excerpt ? this.#excerpt.before : this.#edge; }
+  #tail = $derived(this.#history?.messages.length ? [...this.#history.messages, ...this.#recent] : this.#recent);
 
   partialKey = $state.raw<symbol>();
 
@@ -31,7 +44,13 @@ export class Transcript {
     const round = new Map<string, ToolCall>();
     const results = new Map<ToolCall, Pick<LiveTool, 'status' | 'output'>>();
     const rows: Row[] = [];
-    for (const message of this.messages) {
+    const messages = this.#excerpt ? [...this.#excerpt.messages, null, ...this.#tail] : this.#tail;
+    for (const message of messages) {
+      if (!message) {
+        round.clear(); // Never associate calls and results across a gap.
+        rows.push({ kind: 'gap', key: 'gap' });
+        continue;
+      }
       if (message.role !== 'tool') {
         round.clear();
         for (const call of message.calls ?? []) round.set(call.id, call);
@@ -44,7 +63,7 @@ export class Transcript {
         }
       }
       const calls = message.role === 'assistant' && !message.artifact ? message.calls : undefined;
-      if (!calls?.length || message.text.trim() || message.searches?.length || message.sources?.length) {
+      if (!calls || hasContent(message)) {
         let row = this.#messageRows.get(message);
         if (!row) {
           row = { kind: 'message', key: message.id, message };
@@ -85,7 +104,7 @@ export class Transcript {
   apply(next: ConversationSnapshot, retainDisplaced = false) {
     // Persisted messages are immutable. Stream updates usually change only live output.
     const previous = this.snapshot;
-    if (next.messages !== previous?.messages) this.#recent = this.#mergeWindow(next, retainDisplaced);
+    if (next.messages !== previous?.messages || next.before !== previous?.before) this.#recent = this.#mergeWindow(next, retainDisplaced);
     const tail = next.messages.at(-1);
     const lastId = previous?.messages.at(-1)?.id;
     if (next.partial) {
@@ -106,16 +125,25 @@ export class Transcript {
   #mergeWindow(next: ConversationSnapshot, retainDisplaced: boolean) {
     const recent = this.#recent;
     const incoming = next.messages;
-    if (!recent.length) return incoming;
-    if (recent.length === incoming.length && recent.every((msg, i) => msg.id === incoming[i].id)) return recent;
+    if (!this.snapshot) return incoming;
+    if (next.before === this.snapshot.before && recent.length === incoming.length &&
+      recent.every((msg, i) => msg.id === incoming[i].id)) return recent;
     const previous = new Map(recent.map(message => [message.id, message]));
     if (!incoming.some(message => previous.has(message.id))) {
       // After a long disconnect the two windows may have a gap. Page from the new cursor.
-      this.#history = undefined;
+      this.#excerpt = this.#history = undefined;
       return incoming;
     }
-    if ((this.#history || retainDisplaced) && next.before !== this.snapshot?.before) {
-      this.#history = { before: this.before, messages: outsideWindow(this.messages, incoming) };
+    // An interrupted jump or a pause while reading must not retain every future turn.
+    if (!retainDisplaced && this.#history?.temporary && !this.#excerpt) this.#history = undefined;
+    if ((this.#history || retainDisplaced) && next.before !== this.snapshot.before) {
+      // A wider reconnect can cover the missing range, or part of either loaded page.
+      const joined = this.#excerpt && (next.before ?? 0) < this.#excerpt.next ? this.#excerpt : undefined;
+      const retained = joined ? [...joined.messages, ...this.#tail] : this.#tail;
+      const edge = joined ? this.before : this.#edge;
+      if (joined) this.#excerpt = undefined;
+      this.#history = { before: earliest(next.before, edge), messages: outsideWindow(retained, incoming),
+        temporary: !this.#history || this.#history.temporary };
     }
     return incoming.map(message => previous.get(message.id) ?? message);
   }
@@ -128,7 +156,44 @@ export class Transcript {
 
   prepend(page: Page, requested: number) {
     if (!this.#history || this.before !== requested) return;
-    const messages = [...outsideWindow(page.messages, this.messages), ...this.#history.messages];
-    this.#history = { messages, before: page.before };
+    if (this.#excerpt) {
+      this.#excerpt = { messages: [...page.messages, ...this.#excerpt.messages], before: page.before, next: this.#excerpt.next };
+    } else {
+      const messages = [...outsideWindow(page.messages, this.#tail), ...this.#history.messages];
+      this.#history = { messages, before: page.before };
+    }
+  }
+
+  async readExcerpt(id: string, signal: AbortSignal, target?: string) {
+    const excerpt = this.#excerpt;
+    const extend = target ? undefined : excerpt;
+    const entry = extend?.next ?? Number(target?.split('.')[0]);
+    // Stop at the first loaded entry when following a link above the excerpt.
+    const above = !extend && entry <= (this.before ?? 0);
+    const boundary = () => above ? this.before : this.#edge;
+    const edge = boundary();
+    if (!edge || !Number.isSafeInteger(entry) || entry > edge) return;
+    const range = (extend ? 'from=' : 'around=') + entry;
+    const page = await request<Page & { next: number | null }>(
+      'conversations/' + id + '/history?before=' + edge + '&' + range, { signal });
+    // A wider live window can fill some or all of this request while it is in flight.
+    const current = boundary();
+    if (signal.aborted || !current || current > edge || entry > current || excerpt !== this.#excerpt) return;
+    if (page.next === undefined) throw new Error('The server did not return the requested range. Reload Pipal.');
+    if (target && !page.messages.some(m => m.id === target && m.role !== 'tool' && !m.artifact && hasContent(m))) return;
+
+    this.#history ??= { messages: [], before: current };
+    const next = page.next && page.next <= current ? page.next : undefined;
+    if (above && !next) return this.prepend(page, current);
+    if (extend) {
+      page.messages = [...extend.messages, ...page.messages];
+      page.before = extend.before;
+    } else if (!above && excerpt && (page.before ?? 0) < excerpt.next) {
+      // An adjacent newer link can overlap the context we already loaded.
+      page.messages = [...outsideWindow(excerpt.messages, page.messages), ...page.messages];
+      page.before = earliest(excerpt.before, page.before);
+    }
+    this.#excerpt = next ? { ...page, next } : undefined;
+    if (!next) this.prepend(page, current);
   }
 }

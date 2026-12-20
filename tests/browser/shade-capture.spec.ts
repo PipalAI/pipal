@@ -70,6 +70,16 @@ test('captures real tool-only and mixed ranges with visible content in order', a
   });
 });
 
+test('marks an unloaded interval when a note spans a message link and the latest reply', async ({ page }) => {
+  await fixture(page, `
+    <article data-message-id="5.0"><p id="from">Earlier</p></article>
+    <div class="history-gap"><button>Load messages in between</button></div>
+    <article data-message-id="90.0"><p id="to">Later</p></article>`, '#message-5.0');
+  expect((await clip(page, 'from', 0, 'to', 5)).body)
+    .toBe('**Message:**\nEarlier\n\n_Intervening messages omitted._\n\n**Message:**\nLater');
+  expect((await clip(page, 'to', 0, 'to', 5)).body).toBe('Later');
+});
+
 test('captures a workspace switch and a routine in its original workspace', async ({ page }) => {
   const change = 'Workspace changed from Docker to This machine · My project.';
   await fixture(page, `

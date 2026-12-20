@@ -28,7 +28,9 @@ export function captureSelection() {
   const flow = mainFlow(transcript);
   if (!flow) return null;
   const parts = [];
+  let gap = 0;
   for (const row of flow.children) {
+    if (row.classList.contains('history-gap')) gap = parts.length;
     if (!row.matches(rows) || !range.intersectsNode(row)) continue;
     // Touching a row at a range endpoint can leave Markdown structure (such
     // as an empty table cell) even when none of its content was selected.
@@ -59,6 +61,7 @@ export function captureSelection() {
     parts.push({ text, name: speaker(row), id: row.dataset.messageId });
   }
   if (!parts.length) return null;
+  if (gap && gap < parts.length) parts.splice(gap, 0, { text: '_Intervening messages omitted._' });
   const source = new URL(location.href);
   const anchored = parts.find(part => part.id);
   source.hash = anchored ? 'message-' + anchored.id : '';
