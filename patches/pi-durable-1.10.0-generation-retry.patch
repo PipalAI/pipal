@@ -12,7 +12,15 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
              await classify(runtime, request, message, context);
          },
          /** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
-@@ -551,7 +551,10 @@
+@@ -544,14 +544,19 @@
+     return current;
+ }
+ /**
+- * Stream one request and return the terminal message. Partials commit as trailing writes at most every
++ * Stream one request and return the terminal message. After the first text, commit partials at most every
+  * `progress.partialIntervalMs` (default 100 ms) with one commit in flight, deferred (`PROGRESS_COMMIT`); `finally` stops
+  * the throttle and awaits that commit, so no stale partial lands after the outcome. A commit appends what text and
+  * thinking grew by and applies the argument changes since the last one (`PartialChanges`), so its cost follows the new
   * text, not the strings' length.
   */
  async function streamResponse(runtime, model, messages, options, attempt, context) {
@@ -21,10 +29,27 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
 +    const interval = settings.progress.partialIntervalMs;
 +    const preventsReplay = settings.retry.preventsReplay;
 +    let committed = false;
++    let sawText = false;
++    let delay = interval;
      let pending;
      let timer;
      let inFlight;
-@@ -595,6 +598,7 @@
+@@ -559,6 +564,7 @@
+     const changes = new PartialChanges();
+     const flush = () => {
+         timer = undefined;
++        delay = interval;
+         const partial = pending;
+         pending = undefined;
+         if (partial === undefined || stopped)
+@@ -589,22 +595,31 @@
+             .finally(() => {
+             inFlight = undefined;
+             if (pending !== undefined && !stopped)
+-                timer = runtime.setTimer(flush, interval);
++                timer = runtime.setTimer(flush, delay);
+         });
+     };
      try {
          const events = runtime.models.streamSimple(model, { messages: [...messages] }, options);
          for await (const event of events) {
@@ -32,16 +57,27 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
              // A partial without content, such as pi-ai's opening `start` event, shows nothing; a deferred response
              // never gets past it, so it never leaves a partial.
              if (event.type === "done" || event.type === "error" || event.partial.content.length === 0)
-@@ -604,7 +608,7 @@
+                 continue;
+             changes.observe(event);
+             pending = event.partial;
++            // Schedule the first text immediately, even if framing or thinking armed a slower timer.
++            // A reply that finishes before this timer fires still needs only its final commit.
++            if (!sawText && event.type === "text_delta" && event.delta.length > 0) {
++                sawText = true;
++                delay = 0;
++                timer?.();
++                timer = undefined;
++            }
              if (timer === undefined && inFlight === undefined)
-                 timer = runtime.setTimer(flush, interval);
+-                timer = runtime.setTimer(flush, interval);
++                timer = runtime.setTimer(flush, delay);
          }
 -        return await events.result();
 +        return { message: await events.result(), committed };
      }
      finally {
          stopped = true;
-@@ -650,7 +654,8 @@
+@@ -650,7 +665,8 @@
      }
      // The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
      const settings = runtime.settings;
@@ -51,7 +87,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      const compaction = overflow && compacted === undefined
          ? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction)
          : undefined;
-@@ -671,7 +676,7 @@
+@@ -671,7 +687,7 @@
      }
      const policy = settings.retry;
      // An overflow is never retried: only a compaction can make the next request fit.

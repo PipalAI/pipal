@@ -9,6 +9,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { createRuntime, type PipalRuntime, type RuntimeOptions } from '../src/index.ts';
+import * as schedule from '../src/routine-schedule.ts';
 
 const nativeFetch = globalThis.fetch;
 const item = { type: 'message', id: 'msg_1', role: 'assistant', content: [] };
@@ -204,6 +205,44 @@ it.each(['before output', 'after text', 'after OpenAI search', 'after DeepSeek s
         ...(hosted && { searches: [{ id: 'search_1', status: 'interrupted' }] }) });
   }
 );
+
+it('publishes the first text early, throttles later text and resumes after Stop', async () => {
+  const arm = schedule.wallClockTimer;
+  // Hold normal partials until released. A slow machine can still publish the first text.
+  let tick: (() => void) | undefined;
+  using _timer = vi.spyOn(schedule, 'wallClockTimer').mockImplementation((callback, delay, options) => {
+    if (options.background || delay !== 100) return arm(callback, delay, options);
+    tick = callback;
+    return () => { tick = undefined; };
+  });
+  let stream: ServerResponse;
+  reply = (res, n) => {
+    if (n > 1) return answer(res);
+    stream = res;
+    res.write(frames(added, { ...text, delta: '' }, text));
+  };
+  const options = { dataDir, openaiModel: 'gpt-5-mini' };
+  runtime = await createRuntime(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Please answer', 'one-input');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).partial).toBe(text.delta));
+  expect(tick).toBeUndefined();
+  stream!.write(frames({ ...text, delta: ' again' }));
+  await vi.waitFor(() => expect(tick).toBeDefined());
+  expect((await runtime.get(id)).partial).toBe(text.delta);
+  tick!();
+  await vi.waitFor(async () => expect((await runtime!.get(id)).partial).toBe('First words again'));
+  await runtime.stop(id);
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('stopped'));
+  await runtime.close();
+  runtime = await createRuntime(options);
+  const saved = await runtime.get(id);
+  expect(saved.messages.at(-1)?.text).toBe('First words again');
+  await runtime.resume(id, saved.resumableRunId!);
+  await vi.waitFor(async () => expect((await runtime!.get(id)).status).toBe('idle'));
+  expect(requests).toHaveLength(2);
+  expect(JSON.stringify(requests[1].body.input)).toContain('First words again');
+});
 
 it('uses the two durable retries when the stream repeatedly ends after empty framing', async () => {
   reply = res => res.end(frames({ type: 'response.created', response: { id: 'resp_1' } }, added));
