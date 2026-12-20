@@ -137,3 +137,39 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
      /** Harness-wide policy over the defaults; per-model overrides apply where the model is known. */
      readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">;
      readonly progress: ProgressPolicy;
+@@ -1150,6 +1154,12 @@
+ }
+ /** Hooks of the built-in compaction task. */
+ export interface CompactionHooks {
++    /** Transform the selected transcript immediately before each built-in summary attempt, including retries. */
++    beforeSummarize(request: {
++        readonly messages: readonly Message[];
++    }, api: HookApi, context: Context): HookResult<{
++        readonly messages: readonly Message[];
++    }>;
+     /**
+      * After range selection, before summarizing; the first decision wins. `entries` are the active entries the summary
+      * replaces, the head marker first, and `messages` their model context, the summarizer's source; `firstKept` is the
+diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
+--- a/dist/harness/compaction.js
++++ b/dist/harness/compaction.js
+@@ -111,12 +111,18 @@
+             // The context at `tail` is immutable, so this is the range `select` chose.
+             const view = await runtime.context(runtime.conversationId, context, { at: tail });
+             const cut = view.entries.findIndex((entry) => entry.id === firstKept);
++            let source = summarizedMessages(view, cut);
++            await runtime.hooks.each("beforeSummarize", async (hook) => {
++                const replaced = await hook({ messages: source }, runtime, context);
++                if (replaced !== undefined)
++                    source = replaced.messages;
++            });
+             const now = runtime.now();
+             const messages = [
+                 { role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp: now },
+                 {
+                     role: "user",
+-                    content: [{ type: "text", text: summaryPrompt(summarizedMessages(view, cut), task.input.instructions) }],
++                    content: [{ type: "text", text: summaryPrompt(source, task.input.instructions) }],
+                     timestamp: now,
+                 },
+             ];

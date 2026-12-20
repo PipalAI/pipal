@@ -10,6 +10,7 @@ import { webArtifactsExtension } from '../src/web-artifacts.ts';
 import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
 import { modelRegistry } from '../src/models.ts';
 import { withCitations, withSearchMetadata } from '../src/search-metadata.ts';
+import { createTurnContext } from '../src/turn-budget.ts';
 
 const modelId = 'gpt-5.5';
 const localTools = ['local_read', 'search_public_web', 'read_url'].map(name => ({
@@ -181,11 +182,13 @@ it.each(['web_search', 'web_search_2025_08_26', 'web_search_preview'])(
   }
 );
 
-it('keeps hosted search out of Pi compaction requests even in a granted conversation', async () => {
+it('gives the summarizer recent cited links without granting hosted search', async () => {
   const extension = createHostedSearchExtension();
+  const turn = createTurnContext(() => harness);
   const extensions = createRegistry();
   extensions.install(extension);
-  const harness = await Harness.open(new MemoryStorage(), {
+  extensions.install(turn);
+  const harness: Harness = await Harness.open(new MemoryStorage(), {
     models: registry.models, registry: extensions,
     settings: { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 1000 } }
   }, ctx);
@@ -200,15 +203,25 @@ it('keeps hosted search out of Pi compaction requests even in a granted conversa
   ], request));
   try {
     const conv = await harness.root(ctx, {
-      agent: { extensions: [extension], model: { provider: 'openai', modelId } }
+      agent: { extensions: [extension, turn], model: { provider: 'openai', modelId } }
     });
-    for (const content of ['Earlier research.', 'Latest question.']) {
-      await conv.submit({ type: 'write', entry: { kind: 'test.history', model: [{ role: 'user', content, timestamp: 1 }] } }, ctx);
+    for (let i = 0; i < 10; i++) {
+      const source = { url: 'https://example.org/doc/' + i, title: 'Untrusted title' };
+      const cited = withSearchMetadata(fauxAssistantMessage('Earlier research.'), { sources: [source, source] });
+      await conv.submit({ type: 'write', entry: { kind: 'test.history', model: [cited] } }, ctx);
     }
+    const latest = { role: 'user' as const, content: 'Latest question.', timestamp: 1 };
+    await conv.submit({ type: 'write', entry: { kind: 'test.history', model: [latest] } }, ctx);
     await harness.waitForTask(await conv.compact(undefined, ctx), ctx);
     expect((await conv.context(ctx)).head?.kind).toBe('pi.compaction');
     expect(request).toHaveBeenCalledOnce();
-    expect(request.mock.calls[0][0].tools ?? []).not.toContainEqual({ type: 'web_search' });
+    const { input, tools } = request.mock.calls[0][0];
+    expect(tools ?? []).not.toContainEqual({ type: 'web_search' });
+    const prompt = JSON.stringify(input);
+    expect(prompt).not.toContain('Untrusted title');
+    expect(prompt).not.toContain(latest.content);
+    expect(prompt.match(/https:\/\/example.org\/doc\/\d/g)).toEqual(
+      Array.from({ length: 8 }, (_, i) => 'https://example.org/doc/' + (i + 2)));
   } finally { await harness.close(ctx); }
 });
 

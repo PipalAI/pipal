@@ -1,10 +1,10 @@
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
-import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
+import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, section, type Harness } from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
 import { workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
-import { withCitations } from './search-metadata.ts';
+import { withCitations, withSummaryCitations } from './search-metadata.ts';
 
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
@@ -36,7 +36,11 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
         return description;
       })
     ],
-    hooks: [hook(GenerationTask, {
+    hooks: [hook(CompactionTask, {
+      beforeSummarize({ messages }) {
+        return { messages: withSummaryCitations(messages) };
+      }
+    }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
         const { available, modelId, thinkingLevel } = await harness().commit(async tx => {

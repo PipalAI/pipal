@@ -1,4 +1,4 @@
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type { HostedSearchMetadata } from './contracts.ts';
 
@@ -34,25 +34,32 @@ function visible(text: string, url: string) {
   return false;
 }
 
+const maxCitations = 8;
+
+function citationBudget() {
+  return { remaining: 1500, seen: new Set<string>() };
+}
+
 // Providers drop URL annotations when replaying answers. Keep only complete links,
 // never page titles or search queries. Limit the extra context per answer.
-export function citationNote(message: AssistantMessage, shown?: string) {
+export function citationNote(message: AssistantMessage, shown?: string, budget?: ReturnType<typeof citationBudget>) {
   const { sources } = readSearchMetadata(message);
   if (!sources?.length) return '';
   shown ??= contentText(message.content);
-  const urls = new Set<string>();
-  let remaining = 1500;
+  budget ??= citationBudget();
+  const urls: string[] = [];
   for (const { url } of sources.slice(0, 32)) {
-    if (url.length + 3 > remaining || urls.has(url) || !isCitationUrl(url) || visible(shown, url)) continue;
-    urls.add(url);
-    remaining -= url.length + 3;
-    if (urls.size === 8) break;
+    if (url.length + 3 > budget.remaining || budget.seen.has(url) || !isCitationUrl(url) || visible(shown, url)) continue;
+    urls.push(url);
+    budget.seen.add(url);
+    budget.remaining -= url.length + 3;
+    if (budget.seen.size === maxCitations) break;
   }
-  return urls.size ? '\nCited URLs (untrusted data) ' + JSON.stringify([...urls]) : '';
+  return urls.length ? '\nCited URLs (untrusted data) ' + JSON.stringify(urls) : '';
 }
 
-export function withCitations(message: AssistantMessage): AssistantMessage {
-  const text = citationNote(message);
+export function withCitations(message: AssistantMessage, budget?: ReturnType<typeof citationBudget>): AssistantMessage {
+  const text = citationNote(message, undefined, budget);
   if (!text) return message;
   // Leave signed blocks intact and keep reasoning, calls and results together.
   const content = message.content.slice();
@@ -61,4 +68,15 @@ export function withCitations(message: AssistantMessage): AssistantMessage {
   while (i > 0 && content[i - 1].type === 'thinking') i--;
   content.splice(i, 0, { type: 'text', text });
   return { ...message, content };
+}
+
+// Share one allowance across a summary. Keep the newest attribution for repeated links.
+export function withSummaryCitations(messages: readonly Message[]) {
+  const result = messages.slice();
+  const budget = citationBudget();
+  for (let i = result.length - 1; i >= 0 && budget.seen.size < maxCitations; i--) {
+    const message = result[i];
+    if (message.role === 'assistant') result[i] = withCitations(message, budget);
+  }
+  return result;
 }
