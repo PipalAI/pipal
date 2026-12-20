@@ -2271,6 +2271,18 @@ function switchingFixture() {
   return { options: { extensions: [extension], agent, mockResponse: runScript, workspaceApproval: { ...workspaceApproval, locations } }, calls, local };
 }
 
+it('refuses to move an unfinished standalone creation to a new default location', async () => {
+  const { options, local } = switchingFixture();
+  const { extensions } = options.workspaceApproval;
+  vi.spyOn(local, 'openProject').mockRejectedValueOnce(new Error('Offline'));
+  let runtime = await open({ ...options, workspaceApproval: { ...local, extensions } });
+  const key = crypto.randomUUID();
+  await expect(runtime.create({}, key)).rejects.toThrow('Offline');
+  await runtime.close();
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await expect(runtime.create({}, key)).rejects.toMatchObject({ status: 409 });
+});
+
 it('switches an idle conversation without transferring YOLO, project access or stale settings', async () => {
   const { options, calls } = switchingFixture();
   let runtime = await open(options);

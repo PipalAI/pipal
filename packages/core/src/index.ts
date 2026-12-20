@@ -165,21 +165,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   function workspaceAvailable() {
     return !!workspace && enabled.some(ext => workspace.extensions.includes(ext.name));
   }
-  function locationOf(meta: WorkspacePin): WorkspaceChoice | undefined {
-    return meta.location ?? (locations ? 'none' : undefined);
-  }
   function at(location?: WorkspaceChoice) {
     if (location === 'none') return;
     if (!locations) return workspace;
     return location ? locations.binding(location) : undefined;
   }
-  function boundWorkspace(meta: WorkspacePin, location = locationOf(meta)) {
-    const backend = at(location);
+  function boundWorkspace(meta: WorkspacePin) {
+    const backend = at(meta.location);
     if (!backend) return;
     if (backend.projects) return backend.projects.some(p => p.id === meta.project && p.scope === meta.projectScope) ? backend : undefined;
     if (meta.project) return;
-    if (meta.projectScope !== undefined) return meta.projectScope === backend.scope ? backend : undefined;
-    return location === 'docker' ? undefined : backend;
+    const scope = meta.location === 'docker' ? backend.scope : undefined;
+    if (meta.projectScope === scope) return backend;
   }
   function projectScope(meta: WorkspacePin, backend = boundWorkspace(meta)) {
     if (backend && workspaceAvailable()) return meta.projectScope ?? backend.scope;
@@ -188,8 +185,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return meta.routineWorkspace ?? meta;
   }
   function workspaceStatus(meta: Metadata) {
-    const location = locationOf(meta);
-    const backend = boundWorkspace(meta, location);
+    const { location } = meta;
+    const backend = boundWorkspace(meta);
     return {
       ...(location && { location, ...(location !== 'none' && !backend && { workspaceUnavailable: true as const }) }),
       ...(meta.yoloScope && backend && meta.yoloScope === projectScope(meta, backend) && { yolo: true as const })
@@ -212,19 +209,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return { id: owner.conversationId, meta, stopping: meta.delegations?.some(task => task.child === child && task.stopping) };
   }
   function workerSettings(meta: WorkspacePin, timezone?: string) {
-    return { ...grants(true, boundWorkspace(meta), locationOf(meta), timezone),
+    return { ...grants(true, boundWorkspace(meta), meta.location, timezone),
       maxTurns: Math.min(workerMaxTurns, agent.maxTurns ?? workerMaxTurns) };
   }
   async function prepareChild(tx: Tx, parentId: ConversationId, parent: Metadata, childId: ConversationId, title: string) {
     const settings = await tx.doc(AgentDoc, parentId);
     const pin = executionWorkspace(parent);
-    const location = locationOf(pin);
     await configure(tx, childId, { ...workerSettings(pin, parent.timezone), model: settings.model, thinkingLevel: settings.thinkingLevel });
     const child = await tx.doc(Chat, childId);
     child.title = title;
     child.createdAt = Date.now();
     if (parent.timezone) child.timezone = parent.timezone;
-    if (location) child.location = location;
+    if (pin.location) child.location = pin.location;
     if (pin.project) child.project = pin.project;
     if (pin.projectScope) child.projectScope = pin.projectScope;
     if (pin.workspaceRevision) child.workspaceRevision = pin.workspaceRevision;
@@ -285,8 +281,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             }
             if (extension === publicWeb && tool.name === publicWebSearchTool) await checkSearchFallback(tx, api.conversationId);
             if (scope === undefined) return {};
-            const location = meta && locationOf(meta);
-            const backend = meta && boundWorkspace(meta, location);
+            const location = meta?.location;
+            const backend = meta && boundWorkspace(meta);
             const bound = meta && backend && projectScope(meta, backend);
             if (!bound) {
               if (location && location !== 'none') throw new Error(workspaceLocationLabels[location] + ' is unavailable for this chat. Check Project workspace in Settings.');
@@ -589,27 +585,30 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const save = () => harness.commit(async tx => {
       const receipt = requestId ? await tx.doc(ChatCreation, requestId.toLowerCase(), null) : undefined;
       const preferences = locations?.settings();
-      defaultYolo ??= receipt?.input === undefined ? preferences?.defaultYolo === true : receipt.defaultYolo === true;
+      const retry = receipt?.input !== undefined;
+      defaultYolo ??= (retry ? receipt : preferences)?.defaultYolo === true;
       // With the default on, omission differs from an explicit choice.
       const signature = receipt && JSON.stringify({
         title: input.title, autoTitle: input.autoTitle || undefined, model: input.model, thinkingLevel: input.thinkingLevel,
         yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project, location: input.location
       });
-      if (receipt?.input !== undefined && receipt.input !== signature) {
+      if (retry && receipt.input !== signature) {
         throw new RuntimeError(409, 'Request ID was already used for another conversation.');
       }
       if (receipt?.id !== undefined) return receipt.id;
       const eligible = workspaceAvailable();
-      if (preferences) location ??= receipt?.location ?? (eligible ? preferences.defaultLocation ?? 'none' : 'none');
+      if (retry) location = receipt.location;
+      else if (preferences) location ??= eligible ? preferences.defaultLocation ?? 'none' : 'none';
       const backend = eligible ? at(location) : undefined;
       if (location && location !== 'none' && (!locations || !eligible)) throw new RuntimeError(400, 'This chat cannot use the selected workspace.');
-      if (locations && location && location !== 'none' && !backend) {
-        throw new RuntimeError(409, workspaceLocationLabels[location] + ' is unavailable. Choose an enabled location or check Project workspace in Settings.');
+      if (locations && location !== 'none' && !backend) {
+        const name = location ? workspaceLocationLabels[location] : 'The original workspace';
+        throw new RuntimeError(409, name + ' is unavailable. Choose an enabled location or check Project workspace in Settings.');
       }
       if (input.yolo && !backend) throw new RuntimeError(400, 'This chat has no available workspace.');
       const changes = settings(input, backend, location);
       const chatTitle = title(input.title ?? 'New conversation');
-      if (receipt && receipt.input === undefined) {
+      if (receipt && !retry) {
         receipt.input = signature;
         if (location) receipt.location = location;
         if (defaultYolo) receipt.defaultYolo = true;
@@ -681,7 +680,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const meta = await tx.doc(Chat, conv.id);
       revision ??= meta.workspaceRevision ?? 0;
       checkWorkspaceRevision(meta, revision);
-      const previous = locationOf(meta) ?? 'none';
+      const previous = meta.location ?? 'none';
       if (previous === location) {
         if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project in this workspace.');
         return;
@@ -988,7 +987,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       else delete meta.routineWorkspace;
       delete meta.switchedSinceRun;
       const execution = executionWorkspace(meta);
-      await configure(tx, conv.id, grants(false, boundWorkspace(execution), locationOf(execution), meta.timezone));
+      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location, meta.timezone));
       delete meta.delegationWait;
       beginRun(meta, runTimeoutMs);
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
@@ -1132,7 +1131,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = new Set<TaskId>();
       for (const id of chats) {
         const meta = await tx.doc(Chat, id);
-        const location = locationOf(executionWorkspace(meta));
+        const { location } = executionWorkspace(meta);
         if (!location || location === 'none' || !disabled.includes(location)) continue;
         for (const task of meta.delegations ?? []) if (task.status === 'running') task.stopping = true;
         const live = await tx.doc(LiveDoc, id);
