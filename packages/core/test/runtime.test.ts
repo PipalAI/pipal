@@ -1326,7 +1326,22 @@ it('indexes visible text files and caps excerpts, keeping model-only attachment 
   expect(await runtime.search('extractedsecret')).toEqual([]);
   expect(await runtime.search('notes')).toMatchObject([{ id, messageId: messages[0].id }]);
   expect((await runtime.search('nnnn'))[0].snippet?.length).toBeLessThanOrEqual(240);
-  expect((await runtime.search('tailword'))[0].snippet).toContain('tailword');
+  expect((await runtime.search('tailword'))[0].snippet).toMatch(/^…n{23} tailword$/);
+});
+
+it('keeps long search previews readable at emoji boundaries and dense repeated hits', async () => {
+  const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
+  const { id } = await runtime.create();
+  const text = 'x'.repeat(1500) + '🌘' + 'x'.repeat(22) + ' beacon ' + 'x'.repeat(206) + '🌒 ' + 'signal '.repeat(400);
+  const { messageId } = await runtime.submit(id, text, 'dense');
+  await settled(runtime, id);
+  const [result] = await runtime.search('beacon');
+  expect(result.snippet).toMatch(/^…x{22} beacon x+…$/);
+  const [dense] = await runtime.search('signal absent');
+  expect(dense).toMatchObject({ id, messageId });
+  expect(dense.snippet).toContain('signal');
+  expect(dense.snippet).not.toContain('\u0001');
+  expect(dense.snippet!.length).toBeLessThanOrEqual(240);
 });
 
 it('offers delegation and gated project actions only to direct model calls', async () => {

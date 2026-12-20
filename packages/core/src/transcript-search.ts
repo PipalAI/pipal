@@ -16,10 +16,10 @@ type Generation = { chats?: Titles; detach(): void };
 function excerpt(fragment: string) {
   const text = fragment.replaceAll(hitMarker, '');
   if (text.length <= 240) return text;
-  // FTS5 bounds excerpts by tokens. A single unbroken token before the hit can
-  // exceed our entire display budget, so clip around the first matching token.
-  const start = Math.min(text.length - 238, Math.max(0, fragment.indexOf(hitMarker) - 60));
-  return (start > 0 ? '…' : '') + text.slice(start, start + 238) + (start + 238 < text.length ? '…' : '');
+  // When clipping, keep the hit near the start of the sidebar preview, even after a long token.
+  const start = Math.max(0, fragment.indexOf(hitMarker) - 24);
+  const clip = text.slice(start, start + 238).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '');
+  return (start > 0 ? '…' : '') + clip + (start + 238 < text.length ? '…' : '');
 }
 
 function hit(row: Record<string, unknown>) {
@@ -67,7 +67,13 @@ function createScope(harness: Harness, archived: boolean) {
   const matches = db.prepare('SELECT 1 FROM transcript WHERE transcript MATCH ? AND collect(rowid, rank) = 0');
   // Keep the rowid filter out of FTS5's constraints so it scans MATCH just once for all winners.
   const snippets = db.prepare(`
-    SELECT rowid, message, snippet(transcript, 0, char(1), '', ' … ', 16) AS body
+    SELECT rowid, message,
+      -- snippet() compares candidate windows for every hit. On long messages, keep
+      -- that work for multi-word queries with few hits. Each marker adds one byte.
+      CASE WHEN octet_length(body) >= 1536 AND
+        (? OR octet_length(highlight(transcript, 0, char(1), '')) - octet_length(body) > 256)
+        THEN highlight(transcript, 0, char(1), '')
+        ELSE snippet(transcript, 0, char(1), '', ' … ', 16) END AS body
     FROM transcript WHERE transcript MATCH ?
       AND CASE WHEN rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) THEN 1 ELSE 0 END
   `);
@@ -217,7 +223,7 @@ function createScope(harness: Harness, archived: boolean) {
             signal?.throwIfAborted();
           }
           let yieldAt = performance.now() + 5;
-          for (const row of snippets.iterate(expression, JSON.stringify(winners))) {
+          for (const row of snippets.iterate(Number(words.length === 1), expression, JSON.stringify(winners))) {
             results.set(owners.get(Number(row.rowid))!, hit(row));
             if (performance.now() >= yieldAt) {
               await setImmediate();
