@@ -1277,6 +1277,10 @@ it('retrieves remembered questions from transcripts saved before the first searc
     {
       title: 'Follow up', text: 'Pick up the Kyoto rail passes at the station. The hotel holds luggage until check-in.',
       questions: ['Where are the rail passes?', 'Which hotel holds luggage?', 'Kyoto station']
+    },
+    {
+      title: 'Vocabulary', text: 'ᎣᏏᏲ, ᲗᲑᲘᲚᲘᲡᲘ, გორი',
+      questions: ['ᎣᏏᏲ', 'ᲗᲑᲘᲚᲘᲡᲘ', 'ᲒᲝᲠᲘ']
     }
   ];
   const first = await open({ mockResponse: () => fauxAssistantMessage('Saved for later.') });

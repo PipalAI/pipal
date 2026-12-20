@@ -49,6 +49,9 @@ function createScope(harness: Harness, archived: boolean) {
   const db = new DatabaseSync(':memory:');
   const schema = "CREATE VIRTUAL TABLE transcript USING fts5(body, message UNINDEXED, tokenize='porter unicode61')";
   db.exec(schema);
+  // Use SQLite's Unicode tables to deduplicate query terms before Porter stemming.
+  db.exec('CREATE VIRTUAL TABLE words USING fts3tokenize(unicode61)');
+  const terms = db.prepare('SELECT DISTINCT token FROM words WHERE input = ?');
   const insert = db.prepare('INSERT INTO transcript (body, message) VALUES (?, ?)');
   const remove = db.prepare('DELETE FROM transcript WHERE rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?))');
 
@@ -196,7 +199,10 @@ function createScope(harness: Harness, archived: boolean) {
       if (title.includes(needle)) results.set(id, null);
       if (results.size === resultLimit) break;
     }
-    const words = [...new Set(needle.match(/[\p{L}\p{N}\p{M}]+/gu))];
+    // JS folds newer scripts that unicode61 keeps distinct. Include the original spelling too.
+    const words = /[^\p{ASCII}]/u.test(query)
+      ? terms.all((query + ' ' + needle).replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')).map(row => row.token)
+      : [...new Set(needle.match(/[a-z0-9]+/g))];
     if (words.length && chats.size) {
       // Untrusted query text becomes literal prefixes. FTS operators and punctuation
       // never reach the parser. Rank partial matches to handle remembered questions.

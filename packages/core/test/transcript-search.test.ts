@@ -64,6 +64,7 @@ it('keeps BM25 independent of searches in the other tab and removes chats that m
     }, context);
     const recent = async () => [...await index.search('alpha beta')];
     const before = await recent();
+    for (const repeated of ['BETA', 'BÉTA']) expect([...await index.search('alpha beta ' + repeated)]).toEqual(before);
     expect(before.map(([id]) => id)).toEqual([ids[1], ids[0]]);
     expect((await index.search('alpha beta', true)).size).toBe(9);
     expect(await recent()).toEqual(before);
