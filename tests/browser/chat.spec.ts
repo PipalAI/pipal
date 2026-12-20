@@ -1,5 +1,5 @@
 import { openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page, type Route } from '@playwright/test';
 import { formatMessageText, messageLimit, type ConversationSnapshot } from '@pipal/core/contracts';
 import pipal from '../../package.json' with { type: 'json' };
 import { test, type Harness } from './harness.ts';
@@ -2202,14 +2202,14 @@ test('only a current session info request can lock the workspace', async ({page,
   const dialog = page.getByRole('dialog', {name:'Session info', exact:true});
   const expired = { status:401, json:{error:'Session expired.'} };
   const pending = page.waitForEvent('requestfailed', request => request.url().endsWith('/session-info'));
-  await page.route('**/session-info', async route => {
-    await dialog.waitFor({state:'detached'});
-    await route.fulfill(expired);
-  }, {times:1});
+  const held = Promise.withResolvers<Route>();
+  await page.route('**/session-info', route => held.resolve(route), {times:1});
   await message.fill('/session');
   await message.press('Enter');
+  const first = await held.promise;
   await dialog.getByRole('button', {name:'Close session info'}).click();
   expect((await pending).failure()?.errorText).toMatch(/abort/i);
+  await first.fulfill(expired);
 
   await page.route('**/session-info', route => route.fulfill(expired));
   await message.fill('/session');
