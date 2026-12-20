@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { appearance, applyAppearance, palettes, selectPalette } from './appearance';
   import ExtensionSlot from './ExtensionSlot.svelte';
@@ -11,14 +12,16 @@
   const id = $props.id();
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
+  let visible = $state(false);
   const modes = ['system', 'light', 'dark'] as const;
   const tones = ['dark', 'light'] as const;
   const corners = ['sharp', 'rounded'] as const;
 
-  export function open() {
+  export async function open() {
     if (!panel.matches(':popover-open')) {
       trigger.focus({ preventScroll:true });
       trigger.click();
+      await tick();
     }
     panel.querySelector<HTMLInputElement>('.modes input:checked')?.focus({ preventScroll:true });
   }
@@ -27,60 +30,64 @@
 <button bind:this={trigger} type="button" class="appearance-trigger" title="Appearance" aria-label="Appearance" aria-haspopup="dialog" popovertarget={id}>
   <Icon name="palette" />
 </button>
-<div bind:this={panel} class="appearance-panel" role="dialog" aria-labelledby={id + '-title'} id={id} popover="auto">
-  <div class="title-row">
-    <h2 id={id + '-title'}>Appearance</h2>
-    <button class="close" aria-label="Close appearance" popovertarget={id} popovertargetaction="hide"><Icon name="close" /></button>
-  </div>
-
-  <fieldset class="modes">
-    <legend class="visually-hidden">Color mode</legend>
-    <div class="choices">
-      {#each modes as mode}
-        <label class="choice">
-          <input type="radio" name={id + '-mode'} checked={$appearance.mode === mode} onchange={() => applyAppearance({mode})} />
-          <Icon name={mode} /><span>{labels[mode]}</span>
-        </label>
-      {/each}
+<div bind:this={panel} class="appearance-panel" role="dialog" aria-labelledby={id + '-title'} id={id} popover="auto"
+  onbeforetoggle={event => { visible = event.newState === 'open'; }}>
+  {#if visible}
+    <div class="title-row">
+      <h2 id={id + '-title'}>Appearance</h2>
+      <button class="close" aria-label="Close appearance" popovertarget={id} popovertargetaction="hide"><Icon name="close" /></button>
     </div>
-  </fieldset>
 
-  <ExtensionSlot {extensions} {context} />
-
-  {#each tones.filter(tone => palettes[tone].length > 1) as tone}
-    <fieldset>
-      <legend>{labels[tone]} theme{#if $appearance.scheme === tone}<span class="active-scheme" aria-hidden="true">in use</span>{/if}</legend>
-      <div class="swatches">
-        {#each palettes[tone] as {id: key, name} (key)}
-          {@const selected = $appearance[`${tone}Theme` as const] === key}
-          <label class="swatch">
-            <input type="radio" name={id + '-' + tone} checked={selected}
-              onclick={() => selectPalette(tone, key)} />
-            <span class="sample" data-palette={key} data-scheme={tone} aria-hidden="true">
-              <svg viewBox="0 0 56 24" width="56" height="24" fill="none">
-                <path d="M1 4h5 M9 4h25" stroke="var(--palette-fg)"/>
-                <path d="M5 12h12 M20 12h8 M31 12h10" stroke="var(--palette-gold)"/>
-                <path d="M5 20h20 M36 4h9" stroke="var(--palette-accent)"/>
-              </svg>
-            </span>
-            <span class="swatch-name">{name}</span>
+    <fieldset class="modes">
+      <legend class="visually-hidden">Color mode</legend>
+      <div class="choices">
+        {#each modes as mode}
+          <label class="choice">
+            <input type="radio" name={id + '-mode'} checked={$appearance.mode === mode} onchange={() => applyAppearance({mode})} />
+            <Icon name={mode} /><span>{labels[mode]}</span>
           </label>
         {/each}
       </div>
     </fieldset>
-  {/each}
+  {/if}
+  <!-- Extensions can apply saved preferences before the picker opens. -->
+  <ExtensionSlot {extensions} {context} />
 
-  <fieldset>
-    <legend>Corners</legend>
-    <div class="choices">
-      {#each corners as shape}
-        <label class="choice">
-          <input type="radio" name={id + '-corners'} checked={$appearance.corners === shape} onchange={() => applyAppearance({corners:shape})} />
-          <i class="corner-glyph" class:rounded={shape === 'rounded'} aria-hidden="true"></i><span>{labels[shape]}</span>
-        </label>
-      {/each}
-    </div>
-  </fieldset>
+  {#if visible}
+    {#each tones.filter(tone => palettes[tone].length > 1) as tone}
+      <fieldset>
+        <legend>{labels[tone]} theme{#if $appearance.scheme === tone}<span class="active-scheme" aria-hidden="true">in use</span>{/if}</legend>
+        <div class="swatches">
+          {#each palettes[tone] as {id: key, name} (key)}
+            <label class="swatch">
+              <input type="radio" name={id + '-' + tone} checked={$appearance[`${tone}Theme` as const] === key}
+                onclick={() => selectPalette(tone, key)} />
+              <span class="sample" data-palette={key} data-scheme={tone} aria-hidden="true">
+                <svg viewBox="0 0 56 24" width="56" height="24" fill="none">
+                  <path d="M1 4h5 M9 4h25" stroke="var(--palette-fg)"/>
+                  <path d="M5 12h12 M20 12h8 M31 12h10" stroke="var(--palette-gold)"/>
+                  <path d="M5 20h20 M36 4h9" stroke="var(--palette-accent)"/>
+                </svg>
+              </span>
+              <span class="swatch-name">{name}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+    {/each}
+
+    <fieldset>
+      <legend>Corners</legend>
+      <div class="choices">
+        {#each corners as shape}
+          <label class="choice">
+            <input type="radio" name={id + '-corners'} checked={$appearance.corners === shape} onchange={() => applyAppearance({corners:shape})} />
+            <i class={['corner-glyph', { rounded: shape === 'rounded' }]} aria-hidden="true"></i><span>{labels[shape]}</span>
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+  {/if}
 </div>
 
 <style>

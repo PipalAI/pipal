@@ -5,6 +5,7 @@
   import './appearance/workspace.css';
 
   let {}: { context: UiContext } = $props();
+  let expanded = $state(false);
   onMount(mountPreferences);
 
   function capitalize(value: string) {
@@ -15,7 +16,7 @@
 {#snippet field(label: string, key: keyof Preferences, options: [string, string][], locked?: boolean)}
   <label>
     <span>{label}</span>
-    <span class="select-wrap" class:accent={key === 'accent' && !locked}>
+    <span class={['select-wrap', { accent: key === 'accent' && !locked }]}>
       <select disabled={locked} title={locked ? 'Select a Shade palette to change its accent' : undefined}
         value={$preferences[key]} onchange={e => setPreferences({ [key]: e.currentTarget.value })}>
         {#each options as [value, name]}
@@ -26,19 +27,21 @@
   </label>
 {/snippet}
 
-<details class="shade-preferences">
+<details class="shade-preferences" bind:open={expanded}>
   <summary>Shade preferences</summary>
-  <div class="fields">
-    {@render field('UI font', 'uiFont', Object.entries(fonts))}
-    {@render field('Chat font', 'chatFont', Object.entries(fonts))}
-    {@render field('Accent', 'accent', accents.map(color => [color, color === 'theme' ? 'Default' : capitalize(color)]), !$shadePalette)}
-    {@render field('Text size', 'size', Object.entries(sizes))}
-    {@render field('Browser toolbar', 'toolbar', toolbarColors.map(color => [color, capitalize(color)]))}
-    <label class="home">
-      <input type="checkbox" checked={$preferences.home === 'on'} onchange={e => setPreferences({ home: e.currentTarget.checked ? 'on' : 'off' })} />
-      Show Shade home panel
-    </label>
-  </div>
+  {#if expanded}
+    <div class="fields">
+      {@render field('UI font', 'uiFont', Object.entries(fonts))}
+      {@render field('Chat font', 'chatFont', Object.entries(fonts))}
+      {@render field('Accent', 'accent', accents.map(color => [color, color === 'theme' ? 'Default' : capitalize(color)]), !$shadePalette)}
+      {@render field('Text size', 'size', Object.entries(sizes))}
+      {@render field('Browser toolbar', 'toolbar', toolbarColors.map(color => [color, capitalize(color)]))}
+      <label class="home">
+        <input type="checkbox" checked={$preferences.home === 'on'} onchange={e => setPreferences({ home: e.currentTarget.checked ? 'on' : 'off' })} />
+        Show Shade home panel
+      </label>
+    </div>
+  {/if}
 </details>
 
 <style>
