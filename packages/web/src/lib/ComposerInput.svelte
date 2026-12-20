@@ -49,7 +49,7 @@
   function paste(event: ClipboardEvent) {
     const files = Array.from(event.clipboardData?.files ?? []);
     if (!files.length || filesDisabled) return;
-    event.preventDefault();
+    if (!event.clipboardData?.types.includes('text/plain')) event.preventDefault();
     onfiles(files);
   }
   function resetSuggestions() {

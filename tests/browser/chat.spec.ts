@@ -769,6 +769,27 @@ test('keeps File: lines in ordinary message text', async ({page,harness}) => {
   await expect(page.locator('article.user .text-file')).toHaveCount(0);
 });
 
+test('keeps the instruction and image together when pasting over a selection', async ({page,harness,message}) => {
+  await openWorkspace(page, harness);
+  await page.context().grantPermissions(['clipboard-write']);
+  await message.fill('Compare [columns] in this chart.');
+  await message.evaluate(async field => {
+    (field as HTMLTextAreaElement).setSelectionRange(8, 17);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 12;
+    const png = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({'image/png':png, 'text/plain':'only 2025'})]);
+  });
+  await message.press('ControlOrMeta+v');
+  await expect(page.getByRole('list', {name:'Attached files'}).locator('img')).toHaveJSProperty('naturalWidth', 12);
+  await expect(message).toHaveValue('Compare only 2025 in this chart.');
+  const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
+  await page.getByRole('button', {name:'Send', exact:true}).click();
+  expect((await submitted).postDataJSON()).toMatchObject({
+    text:'Compare only 2025 in this chart.', attachmentIds:[expect.any(String)]
+  });
+});
+
 test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {
   const documentPage = await page.context().newPage();
   await documentPage.setContent('<h1>A report about pears</h1>');
