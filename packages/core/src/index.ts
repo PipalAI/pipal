@@ -534,10 +534,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const key = requests.size ? JSON.stringify([...requests]) : '';
           if (send || key !== shown) {
             shown = key;
-            // Read-only consumers can share the projection while Pi changes just the live generation.
-            if (previousEntries !== current.entries) {
-              previousEntries = current.entries;
-              transcript = messages(current.entries);
+            // Keep immutable rows on append so SSE skips projecting and comparing old tool arguments.
+            const { entries } = current;
+            if (entries !== previousEntries) {
+              if (transcript && previousEntries?.every((entry, i) => entries[i] === entry)) {
+                transcript = transcript.concat(messages(entries.slice(previousEntries.length)));
+              } else transcript = messages(entries);
+              previousEntries = entries;
             }
             yield await readSnapshot(conv, metadata, current, requests, transcript);
           }

@@ -422,6 +422,10 @@ it('keeps the run ID as sequential tools start and changes it between rounds', a
     gates[1].resolve();
     const replacement = await stream.until('next tool round', state =>
       state.liveTools.length === 1 && state.liveTools[0].status === 'running' ? state : undefined);
+    // Appending results and calls keeps the earlier projected rows for SSE.
+    const prior = first.messages.find(message => message.calls?.length);
+    expect(prior).toBeDefined();
+    expect(replacement.messages.find(message => message.id === prior!.id)).toBe(prior);
     expect(replacement.messages.flatMap(message => message.calls?.map(call => call.id) ?? []))
       .toEqual(['reused', 'second', 'reused']);
     expect(replacement.runId).toEqual(expect.any(String));
