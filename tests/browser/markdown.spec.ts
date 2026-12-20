@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
-import type {} from '../../packages/web/test/markdown-fixture.svelte.ts';
+import type {} from '../../packages/web/test/markdown-fixture.d.ts';
 
 const web = resolve('packages/web');
 const fixtureUrl = 'http://markdown.test/';
@@ -56,7 +56,7 @@ for (const [name, markdown] of Object.entries(cases)) {
 }
 
 for (const [name, chunks] of Object.entries({
-  'multiline reference title': ['[r]: / "a\n\nb\n', '"'],
+  'multiline reference title': ['[r]: / "a\nb\n', '"'],
   'multiline reference label': ['[\\\n\nx\n', ']: /']
 })) {
   test('keeps an unfinished ' + name + ' in the open tail', async ({ page }) => {
@@ -70,10 +70,19 @@ for (const [name, chunks] of Object.entries({
   });
 }
 
+test('keeps a blank line in a reference title as a paragraph break', async ({ page }) => {
+  const mismatch = await page.evaluate(() => {
+    const text = '[r]: / "a\n\nb\n"';
+    return window.markdownFixture.compareStream(text, [text.length - 1, text.length]);
+  });
+  expect(mismatch).toBeNull();
+  await expect(page.locator('.markdown p')).toHaveText(['[r]: / "a', 'b "']);
+});
+
 test('recognizes a multiline definition completed inside a nested quote', async ({ page }) => {
   const mismatch = await page.evaluate(() => {
     const lead = '[Read][r]\n\nAnother paragraph.\n';
-    const partial = lead + '\n- > [r]: /docs "a\n  >\n  > b\n';
+    const partial = lead + '\n- > [r]: /docs "a\n  > b\n';
     const complete = partial + '  > "';
     return window.markdownFixture.compareStream(complete, [lead.length, partial.length, complete.length]);
   });

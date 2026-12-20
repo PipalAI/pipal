@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
   "compilerOptions": {
     "module": "ESNext",
     "moduleResolution": "Bundler",

@@ -16,7 +16,7 @@ sudo apt-get update
 sudo apt-get install -y ca-certificates curl git libatomic1 xz-utils
 ```
 
-Install [Node.js 26.13.1](https://nodejs.org/en/download) system-wide, then run `sudo npm install --global pnpm@12.23.0`. The supplied unit uses `/usr/local/bin/node`. If you install Node elsewhere, set `ExecStart` to its absolute path on the server. Install [Caddy as a system service](https://caddyserver.com/docs/install#debian-ubuntu-raspbian).
+Install [Node.js 26.13.1](https://nodejs.org/en/download) system-wide, then run `sudo npm install --global pnpm@12.30.1`. The supplied unit uses `/usr/local/bin/node`. If you install Node elsewhere, set `ExecStart` to its absolute path on the server. Install [Caddy as a system service](https://caddyserver.com/docs/install#debian-ubuntu-raspbian).
 
 ## Build and configure Pipal
 

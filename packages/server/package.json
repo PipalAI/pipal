@@ -14,12 +14,12 @@
     "@earendil-works/pi-durable": "catalog:",
     "@earendil-works/pi-mcp": "catalog:",
     "@earendil-works/pi-schema": "catalog:",
-    "@hono/node-server": "2.1.11",
+    "@hono/node-server": "2.1.13",
     "@napi-rs/canvas": "1.2.1",
     "@pipal/core": "workspace:*",
-    "@simplewebauthn/server": "14.1.0",
-    "hono": "5.0.0",
-    "image-size": "2.2.0",
+    "@simplewebauthn/server": "14.2.1",
+    "hono": "5.0.3",
+    "image-size": "2.4.0",
     "pdfjs-dist": "6.5.438",
     "smol-toml": "1.9.1"
   }

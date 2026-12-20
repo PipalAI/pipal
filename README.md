@@ -14,7 +14,7 @@ One Node.js process runs [Hono](https://hono.dev/docs), which serves the API and
 
 ## Run locally
 
-Use Node.js 26.13.1 LTS and pnpm 12.23.0. From the repository root:
+Use Node.js 26.13.1 LTS and pnpm 12.30.1. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

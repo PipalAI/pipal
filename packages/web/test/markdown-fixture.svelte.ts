@@ -1,16 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import Markdown from '../src/lib/Markdown.svelte';
 
-declare global {
-  interface Window {
-    markdownFixture: {
-      update: (text: string) => void;
-      full: (text: string) => string;
-      compareStream: (text: string, offsets: number[]) => object | null;
-    };
-  }
-}
-
 const props = $state({ text: '' });
 mount(Markdown, { target: document.body, props });
 
