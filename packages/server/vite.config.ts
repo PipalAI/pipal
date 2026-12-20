@@ -15,7 +15,11 @@ export default defineConfig({
         '@napi-rs/canvas', /^pdfjs-dist(?:\/|$)/, 'smol-toml'
       ],
       // All entry points resolve ../src/ workers from the same depth as the source modules.
-      output: { entryFileNames: 'server.mjs', chunkFileNames: '[name]-[hash].mjs' }
+      output: {
+        entryFileNames: 'server.mjs', chunkFileNames: '[name]-[hash].mjs',
+        // One emoji in a comment can make V8 store the entire chunk as two-byte text.
+        charset: 'ascii', comments: { jsdoc: false }
+      }
     }
   }
 });
