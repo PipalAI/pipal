@@ -56,7 +56,7 @@ These findings come from the 2026-12-03 code review. The remaining items affect 
 
 - [x] **Bind creation retries to their original workspace.** Standalone projects can omit a location. Docker projects require a matching scope. Retrying an unfinished standalone creation after a switch to managed workspaces fails safely.
 
-- [ ] **Retire the obsolete search metadata reader.** `readSearchMetadata()` in `packages/core/src/search-metadata.ts` reads assistant messages with top-level searches and sources.
+- [x] **Retire the obsolete search metadata reader.** Hosted searches and sources use the versioned `pipal` field on assistant messages.
 
 - [x] **Remove obsolete server and browser formats.** The configuration loader rejects retired shell names. Each project location uses its own saved preference. Only structured attachments have file previews.
 

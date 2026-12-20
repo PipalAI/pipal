@@ -56,10 +56,15 @@ it('shows streamed DeepSeek searches and persists final calls and cited URLs', a
     } }
   ], request) });
   const liveStatuses = new Set<string>();
+  let citedText;
   for await (const event of stream) {
-    if ('partial' in event) for (const call of readSearchMetadata(event.partial).searches ?? []) liveStatuses.add(call.status);
+    if (!('partial' in event)) continue;
+    const { searches, sources } = readSearchMetadata(event.partial);
+    for (const call of searches ?? []) liveStatuses.add(call.status);
+    if (sources?.length) citedText = event.partial.content;
   }
   expect(liveStatuses).toContain('running');
+  expect(citedText).toMatchObject([{ type: 'text', text: 'I found Pipal.' }]);
   expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     tools: [{ type: 'deepseek_web_search' }, expect.objectContaining({
       type: 'function', function: expect.objectContaining({ name: 'read_url' })

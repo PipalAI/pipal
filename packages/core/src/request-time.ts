@@ -1,4 +1,4 @@
-import type { Message, UserMessage } from '@earendil-works/pi-ai';
+import type { UserMessage } from '@earendil-works/pi-ai';
 
 function requestTimeContext(timestamp: number) {
   if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return;
@@ -8,17 +8,14 @@ function requestTimeContext(timestamp: number) {
 }
 
 /** Request-only context: old messages retain their original, cache-stable time. */
-export function withRequestTimes(messages: readonly Message[]): Message[] {
-  return messages.map(message => {
-    if (message.role !== 'user') return message;
-    const context = requestTimeContext(message.timestamp);
-    if (!context) return message;
-    return {
-      ...message,
-      content: [{ type: 'text' as const, text: context }, ...(typeof message.content === 'string'
-        ? [{ type: 'text' as const, text: message.content }] : message.content)]
-    };
-  });
+export function withRequestTime(message: UserMessage): UserMessage {
+  const context = requestTimeContext(message.timestamp);
+  if (!context) return message;
+  return {
+    ...message,
+    content: [{ type: 'text', text: context }, ...(typeof message.content === 'string'
+      ? [{ type: 'text' as const, text: message.content }] : message.content)]
+  };
 }
 
 /** Local echo displays the user's text rather than request-only context. */

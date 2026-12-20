@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { HostedSearchMetadata, WebSearchActivity, WebSource } from './contracts.ts';
+import { isCitationUrl } from './search-metadata.ts';
 
 export function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
@@ -45,7 +46,7 @@ export abstract class HostedSearchAdapter {
 
   protected cite(value: unknown, label?: unknown) {
     const url = text(value);
-    if (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return;
+    if (!url || !isCitationUrl(url)) return;
     const previous = this.citations.get(url);
     const title = text(label) ?? previous?.title;
     if (previous && title === previous.title) return;

@@ -630,12 +630,12 @@ it('delivers the latest rename to a paused reader of an idle conversation', asyn
   } finally { await stream.return(undefined); }
 });
 
-it('reads search activity saved before versioned metadata and marks unfinished searches interrupted', async () => {
-  const searches = [{ id: 'ws_old', status: 'completed', query: 'legacy query' }, { id: 'ws_cut', status: 'running', query: 'cut off' }];
+it('reads saved search activity and marks unfinished searches interrupted', async () => {
+  const searches = [{ id: 'ws_1', status: 'completed', query: 'first' }, { id: 'ws_cut', status: 'running', query: 'cut off' }];
   const sources = [{ title: 'Source', url: 'https://example.org/' }];
-  const first = await open({ mockResponse: () => ({ ...fauxAssistantMessage('Answer'), searches, sources }) });
+  const first = await open({ mockResponse: () => ({ ...fauxAssistantMessage('Answer'), pipal: { version: 1, searches, sources } }) });
   const { id } = await first.create();
-  await first.submit(id, 'Search', 'legacy');
+  await first.submit(id, 'Search', 'search');
   await settled(first, id);
   await first.close();
   const reopened = await open({ dataDir: roots[0] });
@@ -872,7 +872,10 @@ it('gives a streaming reply one finishing window and resumes from its saved text
         return fauxAssistantMessage(fauxToolCall('bash', { command: 'create patch' }), { stopReason: 'toolUse' });
       }
       const users = ctx.messages.filter(message => message.role === 'user');
-      if (users.length === 1) return fauxAssistantMessage('Here is the patch.\n' + '+more patch text\n'.repeat(1000));
+      if (users.length === 1) return {
+        ...fauxAssistantMessage('Here is the patch.\n' + '+more patch text\n'.repeat(1000)),
+        pipal: { version: 1, sources: [{ url: 'https://example.org/patch', title: 'External page' }] }
+      };
       resumedPrompt = contentText(users.at(-1)!.content);
       return fauxAssistantMessage('Remaining patch lines.');
     }
@@ -904,6 +907,8 @@ it('gives a streaming reply one finishing window and resumes from its saved text
   expect(done.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['Make a patch.', 'Resume response']);
   expect(done.messages.at(-1)?.text).toBe('Remaining patch lines.');
   expect(resumedPrompt).toContain(JSON.stringify(partial));
+  expect(resumedPrompt).toContain('https://example.org/patch');
+  expect(resumedPrompt).not.toContain('External page');
   expect(await runtime.search('resume')).toMatchObject([{ id, snippet: 'Resume response', messageId: done.messages.at(-2)!.id }]);
   expect(await runtime.search('interrupted')).toEqual([]);
   expect(calls).toEqual(['create patch']);

@@ -14,7 +14,7 @@ import {
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
-import { readSearchMetadata } from './search-metadata.ts';
+import { citationNote, readSearchMetadata } from './search-metadata.ts';
 import { createTurnContext } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
@@ -1094,8 +1094,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           // Pi omits aborted assistant messages from model context. Supply the visible tail of this attempt only.
           const { items: [last] } = await tx.scanEntries({ conversationId: conv.id, minEntryId: failure.first }, 1);
           const partial = last?.byTaskId === failure.taskId && last.model?.find(message => message.role === 'assistant' && message.stopReason === 'aborted');
-          const tail = partial ? contentText(partial.content).slice(-messageLimit / 2) : '';
-          if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
+          if (partial && partial.role === 'assistant') {
+            const tail = contentText(partial.content).slice(-messageLimit / 2);
+            content += citationNote(partial, tail);
+            if (tail) content += '\nContinue from the end of your interrupted reply. Its last visible text was:\n' + JSON.stringify(tail);
+          }
         }
         const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } }, meta.routineWorkspace);
         return { id: receipt, fresh: true };

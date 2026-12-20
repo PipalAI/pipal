@@ -88,6 +88,12 @@ function streamWithSearch<T extends StreamOptions>(
   // It never enters a successful response or changes the provider's content indices.
   const publish = () => {
     if (!latest) return;
+    // Appending another text block after existing text would add a newline to an aborted reply.
+    const index = latest.content.findLastIndex(block => block.type === 'text');
+    if (index >= 0) {
+      output.push({ type: 'text_delta', contentIndex: index, delta: '', partial: withSearchMetadata(latest, search.metadata) });
+      return;
+    }
     const contentIndex = latest.content.length;
     const partial = withSearchMetadata({
       ...latest, content: [...latest.content, { type: 'text', text: '' }]
@@ -100,9 +106,10 @@ function streamWithSearch<T extends StreamOptions>(
     ...options,
     async onProviderStreamEvent(event, model) {
       if (options?.onProviderStreamEvent) await options.onProviderStreamEvent(event, model);
-      const previous = search.metadata.searches;
+      // An annotation can be the last event before Stop. Wake Pi even if no more text arrives.
+      const { searches, sources } = search.metadata;
       search.observe(event);
-      if (search.metadata.searches !== previous) publish();
+      if (search.metadata.searches !== searches || search.metadata.sources !== sources) publish();
     }
   } as T);
 
@@ -118,7 +125,7 @@ function streamWithSearch<T extends StreamOptions>(
         const partial = withSearchMetadata(latest, search.metadata);
         output.push(partial === latest ? event : { ...event, partial });
         // Lazy providers may have already delivered the first hosted event to the callback.
-        if (event.type === 'start' && search.metadata.searches?.length) publish();
+        if (event.type === 'start' && (search.metadata.searches?.length || search.metadata.sources?.length)) publish();
       }
     }
     output.end();

@@ -7,6 +7,7 @@ import {
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Chat, type Metadata } from './chat.ts';
 import { RuntimeError } from './errors.ts';
+import { citationNote } from './search-metadata.ts';
 import { messageLimit, timeLimitError, type Delegation, type WebArtifactRef } from './contracts.ts';
 import { approvalDetails } from './workspace-approval.ts';
 
@@ -117,7 +118,12 @@ export function createWorkers(options: {
     } else if (w.status === 'completed' && w.submission) {
       const rec = await tx.submission(w.submission);
       const msg = rec?.status === 'done' && rec.type === 'input' && (await tx.entry(AssistantEntry, rec.answer))?.model?.[0];
-      if (msg && msg.role === 'assistant') detail = contentText(msg.content);
+      if (msg && msg.role === 'assistant') {
+        detail = contentText(msg.content);
+        // Pi keeps the beginning of long tool results, including in summary prompts.
+        const links = citationNote(msg, detail);
+        if (links) detail = links.trimStart() + '\n' + detail;
+      }
     }
     if (w.artifacts?.length) detail += '\nPublished artifacts: ' + w.artifacts.map(ref => `${ref.id} (${ref.title})`).join(', ');
     return { output: [{ type: 'text' as const, text: `Task ${w.child} ${status}.${detail ? '\n' + detail : ''}` }],

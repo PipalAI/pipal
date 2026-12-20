@@ -3,7 +3,8 @@ import { AgentDoc, GenerationTask, LiveDoc, ToolTask, defineExtension, hook, sec
 import { Chat } from './chat.ts';
 import { workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
-import { withRequestTimes } from './request-time.ts';
+import { withRequestTime } from './request-time.ts';
+import { withCitations } from './search-metadata.ts';
 
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
@@ -48,7 +49,8 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
           return { available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);
-        const request = withRequestTimes(messages);
+        const request = messages.map(message => message.role === 'user' ? withRequestTime(message)
+          : message.role === 'assistant' ? withCitations(message) : message);
         if (modelId) {
           // Keep Pi's leading tool declarations and a stable prefix across turns. Only the request sees this section.
           const identity = `Pipal configured ${modelId} with thinking set to ${thinkingLevel ?? 'Auto'} for this request. The provider may resolve this ID to another model.`;

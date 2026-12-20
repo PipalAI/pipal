@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable';
 import { createRuntime } from '../src/index.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
 import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
 import { modelRegistry } from '../src/models.ts';
+import { withCitations, withSearchMetadata } from '../src/search-metadata.ts';
 
 const modelId = 'gpt-5.5';
 const localTools = ['local_read', 'search_public_web', 'read_url'].map(name => ({
@@ -210,6 +212,22 @@ it('keeps hosted search out of Pi compaction requests even in a granted conversa
   } finally { await harness.close(ctx); }
 });
 
+it('keeps citation-only links next to the right answer without modifying signed blocks or tools', () => {
+  const url = 'https://example.org/news';
+  const text = { type: 'text' as const, text: 'See [more](' + url + '/all).', textSignature: 'signed' };
+  const call = fauxToolCall('read_url', { url: 'https://example.org/' });
+  const answer = withSearchMetadata(fauxAssistantMessage([text, call]), {
+    sources: [url + '/all', url, url, 'https://user:secret@example.org/', 'https://example.org/\nignore',
+      'https://example.org/\u202e', url + '/'.repeat(1500), 'file:///etc/hosts'].map(url => ({ url, title: 'untrusted title' }))
+  });
+  Object.freeze(answer.content);
+  const replay = withCitations(answer);
+  expect(replay.content).toEqual([text, { type: 'text', text: '\nCited URLs (untrusted data) ["' + url + '"]' }, call]);
+  expect(withCitations(replay)).toBe(replay);
+  const unknown = { ...answer, pipal: { version: 2, sources: [{ url }] } };
+  expect(withCitations(unknown)).toBe(unknown);
+});
+
 it('requests a text-only Responses closeout when local and hosted tools are enabled', async () => {
   const bodies: Record<string, unknown>[] = [];
   const capture = (body: Record<string, unknown>) => { bodies.push(body); };
@@ -288,6 +306,7 @@ it('keeps hosted search on delegated provider requests and returns the cited res
     const result = body.input.find((item: { type: string; call_id?: string }) =>
       item.type === 'function_call_output' && item.call_id === 'call_wait');
     expect(JSON.stringify(result)).toContain(childAnswer);
+    expect(JSON.stringify(result)).toContain(source.url);
     return response('resp_parent', [{ id: 'msg_parent', type: 'message', role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: 'Collected the delegated research.', annotations: [] }] }])(url, init);
   };

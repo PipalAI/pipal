@@ -455,7 +455,9 @@ it('streams granted hosted search before any answer text and restores its activi
   await runtime.close();
   runtime = await createRuntime({ dataDir: dir, hostedSearchEnabled: false, agent });
   transport.mockImplementationOnce(async (_url, init) => {
-    expect(JSON.parse(String(init.body)).tools ?? []).not.toContainEqual({ type: 'web_search' });
+    const { input, tools } = JSON.parse(String(init.body));
+    expect(tools ?? []).not.toContainEqual({ type: 'web_search' });
+    expect(JSON.stringify(input)).toContain(citation.url);
     return new Response('data: ' + JSON.stringify({
       type: 'response.completed', response: { id: 'resp_2', status: 'completed', output: [] }
     }) + '\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
