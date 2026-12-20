@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getAbortSignal, onMount, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
+  import { innerHeight } from 'svelte/reactivity/window';
   import { conversationHeartbeatMs, searchQueryLimit } from '@pipal/core/contracts';
   import type { ConversationSearchResult, ConversationSummary } from '@pipal/core/contracts';
   import { getUnauthorizedHandler, request } from './api';
@@ -58,7 +59,12 @@
   const batchSize = 100;
   let limit = $state(0);
   $effect(() => {
-    if (!limit && (drawer || !mobile.current)) limit = batchSize;
+    if (mobile.current && !drawer) return;
+    // A viewport of 34px minimum-height links leaves the header and footer as a scroll buffer.
+    const screen = Math.max(20, Math.ceil((innerHeight.current ?? 0) / 34));
+    // Preserve the selected link within the first batch, even on a direct visit.
+    const activeEnd = selected ? visible.slice(0, batchSize).findIndex(row => row.id === selected) + 1 : 0;
+    limit = Math.max(limit, screen, archived || chatQuery ? batchSize : activeEnd);
   });
   function loadOnApproach({ currentTarget: nav }: { currentTarget: HTMLElement }) {
     if (limit < visible.length && nav.scrollHeight - nav.scrollTop - nav.clientHeight < 200) limit += batchSize;
