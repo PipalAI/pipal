@@ -99,7 +99,7 @@ it('reports the scheduled local time and offset across the spring clock change',
   expect(updated).toMatchObject({
     nextRunAt: Date.parse('2027-03-14T07:30Z'), nextRunLocal: '2027-03-14T03:30:00-04:00[America/New_York]'
   });
-  expect(await test.call('list_routines', {}, await test.invocation())).toEqual([updated]);
+  expect(await test.call('list_routines', {}, await test.invocation())).toEqual({ routines: [updated] });
   expect(await test.call('pause_routine', { id, paused: true, revision: updated.revision }, await test.invocation()))
     .toMatchObject({ nextRunAt: null, nextRunLocal: null });
   clock.mockReturnValue(Date.parse('2027-03-14T08:00Z'));
@@ -160,8 +160,41 @@ it('replays pause and delete without applying those changes a second time', asyn
 
 it('lists an empty chat without creating a routines document', async () => {
   const test = await open();
-  expect(await test.call('list_routines', {}, await test.invocation())).toEqual([]);
+  expect(await test.call('list_routines', {}, await test.invocation())).toEqual({ routines: [] });
   expect(await test.hasRoutines()).toBe(false);
+});
+
+it('keeps routine results below Pi’s output limit and pages long prompts without splitting characters', async () => {
+  const test = await open();
+  const chat = String(test.chat.id);
+  const prompt = 'a'.repeat(255) + '🌿'.repeat(5000) + '\u0001'.repeat(22000);
+  const created = await test.call('create_routine', { ...definition, prompt }, await test.invocation());
+  expect(created.promptPreview).toBe('a'.repeat(255));
+  expect(created).not.toHaveProperty('prompt');
+  const readPrompt = { id: created.id, revision: created.revision };
+  for (let i = 1; i <= 8; i++) await test.routines.create(chat, { ...definition, name: String(i), prompt });
+  const list = async (args: unknown) => {
+    const result = await test.call('list_routines', args, await test.invocation());
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(50 * 1024);
+    return result;
+  };
+  const page = await list({});
+  expect(page.routines).toHaveLength(8);
+  // An earlier item may disappear between pages.
+  await test.routines.remove(chat, page.routines[1].id);
+  expect(await list(page.next)).toEqual({ routines: [expect.objectContaining({ name: '8' })] });
+  let text = '';
+  let next = { readPrompt };
+  while (next) {
+    const part = await list(next);
+    expect(part.text.isWellFormed()).toBe(true);
+    text += part.text;
+    next = part.next;
+  }
+  expect(text).toBe(prompt);
+  await test.call('update_routine', { ...readPrompt, name: 'Renamed' }, await test.invocation());
+  expect((await test.list())[0].prompt).toBe(prompt);
+  await expect(list({ readPrompt })).rejects.toMatchObject({ code: 'routine_revision_conflict' });
 });
 
 it('rejects every routine tool when directly invoked by a delegated child', async () => {

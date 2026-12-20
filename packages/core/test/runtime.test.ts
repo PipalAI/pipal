@@ -1710,7 +1710,7 @@ it('creates and manages routines from chat without a workspace or enabled extens
   expect(new Date(saved.nextRunAt!).toISOString()).toMatch(/T01:30:00.000Z$/);
   expect(nextRunLocal).toContain('T07:00:00+05:30[Asia/Kolkata]');
   expect(await runtime.routines.list(id)).toEqual([saved]);
-  expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual([{ ...saved, nextRunLocal }]);
+  expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual({ routines: [{ ...saved, nextRunLocal }] });
 
   const paused = await routineCall(runtime, id, 'pause_routine', { id: saved.id, revision: saved.revision, paused: true });
   expect(JSON.parse(paused.text)).toMatchObject({ state: 'paused', revision: 2, nextRunAt: null });
@@ -1780,7 +1780,7 @@ it('rejects invalid schedules and keeps routine tools scoped to the calling chat
   const runtime = await open({ mockResponse: routineScript });
   const owner = await runtime.create(), stranger = await runtime.create();
   const saved = await runtime.routines.create(owner.id, morningRoutine);
-  expect(JSON.parse((await routineCall(runtime, stranger.id, 'list_routines')).text)).toEqual([]);
+  expect(JSON.parse((await routineCall(runtime, stranger.id, 'list_routines')).text)).toEqual({ routines: [] });
   for (const [name, args] of [
     ['update_routine', { ...morningRoutine, id: saved.id, revision: saved.revision }],
     ['pause_routine', { id: saved.id, revision: saved.revision, paused: true }],
@@ -1821,7 +1821,7 @@ it('offers manual scheduling when disabled and restores native scheduling on res
     prompt = getCurrentSystemPrompt(ctx.messages);
     const last = ctx.messages.at(-1);
     if (last?.role !== 'toolResult') return fauxAssistantMessage(fauxToolCall('list_routines', {}), { stopReason: 'toolUse' });
-    if (last.toolName === 'list_routines' && contentText(last.content) === '[]') {
+    if (last.toolName === 'list_routines' && JSON.parse(contentText(last.content)).routines.length === 0) {
       return fauxAssistantMessage(fauxToolCall('create_routine', morningRoutine), { stopReason: 'toolUse' });
     }
     return fauxAssistantMessage('Scheduled.');

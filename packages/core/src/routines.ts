@@ -60,10 +60,12 @@ const withCondition = obj({ ...patchFields, condition: opt(union([serviceConditi
 type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
-function toolRoutine(routine: Routine) {
+// Tool results must stay valid JSON under Pi's 50 KiB limit, even with escaped Unicode.
+function toolRoutine({ prompt, ...routine }: Routine) {
   const nextRunLocal = routine.nextRunAt === null ? null
     : Temporal.Instant.fromEpochMilliseconds(routine.nextRunAt).toZonedDateTimeISO(routine.schedule.timezone).toString();
-  return { ...routine, nextRunLocal };
+  const text = prompt.length <= 256 ? { prompt } : { promptPreview: prompt.slice(0, 256).replace(/[\uD800-\uDBFF]$/, '') };
+  return { ...routine, ...text, nextRunLocal };
 }
 
 function earliest(state: RoutineState) {
@@ -408,14 +410,28 @@ export function createRoutines(options: {
       parameters: options.checkService ? obj({ ...definitionFields, condition: opt(serviceCondition) }) : obj(definitionFields),
       execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
-      description: 'List routines in this chat before edits. Returns IDs, revisions, schedules, states, nextRunLocal and last results.',
-      parameters: obj({}), async execute(_input, api, ctx) {
-        const state = await api.snapshot(Routines, api.conversationId, ctx);
+      description: 'List routines in this chat. For a full prompt pass readPrompt with id and revision. Pass next back as arguments to continue either result.',
+      parameters: obj({ after: opt(reference.id), readPrompt: opt(obj({
+        ...reference, offset: opt(num({ minimum: 0, maximum: messageLimit, multipleOf: 1 }))
+      })) }),
+      async execute({ readPrompt, after }, api, ctx) {
+        const state = await api.snapshot(Routines, api.conversationId, ctx) ?? { items: [] };
         return api.commit(async tx => {
           await authorize(tx, api.conversationId);
-          if (!state?.items.length) return output('[]');
-          const routines = await Promise.all(state.items.map(item => present(tx, api.conversationId, item)));
-          return output(JSON.stringify(routines.map(toolRoutine)));
+          if (readPrompt) {
+            const { id, revision, offset = 0 } = readPrompt;
+            const { prompt } = find(state, id, revision);
+            const chars = Array.from(prompt);
+            const end = offset + 4096;
+            const next = end < chars.length ? { readPrompt: { id, revision, offset: end } } : undefined;
+            return output(JSON.stringify({ text: chars.slice(offset, end).join(''), next }));
+          }
+          const { items } = state;
+          const start = after ? items.indexOf(find(state, after)) + 1 : 0;
+          const end = start + 8;
+          const page = await Promise.all(items.slice(start, end).map(item => present(tx, api.conversationId, item)));
+          const next = end < items.length ? { after: items[end - 1].id } : undefined;
+          return output(JSON.stringify({ routines: page.map(toolRoutine), next }));
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],

@@ -226,6 +226,8 @@ The default `pipal.routines` extension lets the main chat manage its own routine
 
 Use `create_routine` with a name, self-contained prompt and schedule. Before changing a routine, take its ID and current revision from `list_routines`. Pass both to `update_routine`, `pause_routine` or `delete_routine`. The update tool accepts just the fields to change and keeps the rest. On hosts with service checks, set `condition` to `false` to remove a check. To resume a routine, call `pause_routine` with `paused` set to `false`.
 
+The list tool returns up to eight routines at once. Tool results show a `promptPreview` for prompts longer than 256 characters. To read the stored text, call `list_routines` with `readPrompt` containing the routine’s ID and revision. If either operation returns `next`, use that object as the arguments for the next call. An edit between prompt pages invalidates the old revision. The web app and HTTP API still receive the full definitions.
+
 Tool results include the next run in local time with its UTC offset and time zone (`nextRunLocal`), or `null` when no run is scheduled. Mutations record their result atomically with the routine and alarm, so recovering an interrupted tool call cannot create a duplicate or reapply a change.
 
 A scheduled prompt keeps its original location and project, including when you later edit the schedule. After a workspace switch, these runs require manual approval for edits and commands. Approval cards identify the destination. If that workspace is unavailable, the run fails instead of using the new location. To move a schedule, pause it and create a replacement in the desired workspace.
