@@ -41,7 +41,8 @@
   --pipal-accent:var(--palette-accent);
   --pipal-font:"Instrument Sans", system-ui, sans-serif;
   --pipal-font-chat:"Instrument Sans", system-ui, sans-serif;
-  --pipal-font-mono:"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --system-mono:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --pipal-font-mono:"JetBrains Mono", var(--system-mono);
   --line:color-mix(in srgb, var(--palette-fg) 18%, var(--palette-bg));
   --surface:color-mix(in srgb, var(--palette-fg) 2%, var(--palette-bg));
   --sidebar:color-mix(in srgb, var(--palette-fg) 3%, var(--palette-bg));

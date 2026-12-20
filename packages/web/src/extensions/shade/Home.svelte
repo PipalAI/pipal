@@ -48,6 +48,7 @@
   let model = $derived(context.modelInfo);
   let host = $derived(context.hostExtensions);
   const featuresId = $props.id();
+  let featuresOpen = $state(false);
 
   const interfaceFeatures = new Map([
     ['prompt-starters', 'Prompt starters'],
@@ -88,10 +89,6 @@
   {/if}
 {/snippet}
 
-{#snippet key(label: string)}
-  <dt><span class="branch" aria-hidden="true"></span>{label}</dt>
-{/snippet}
-
 {#if $preferences.home === 'on'}
   <section class="shade-home" aria-label="New chat">
     <div class="readout">
@@ -101,10 +98,10 @@
           <h2>runtime</h2>
           <dl>
             {#if model}
-              <div class="row">{@render key('provider')}<dd>{model.provider === 'faux' ? 'local' : model.provider}</dd></div>
+              <div class="row"><dt>provider</dt><dd>{model.provider === 'faux' ? 'local' : model.provider}</dd></div>
             {/if}
             <div class="row">
-              {@render key('model')}
+              <dt>model</dt>
               <dd>{model?.name ?? context.model}
                 {#if model?.reasoning && model.thinkingLevels.length}
                   <span class="muted" title="Thinking level">· {thinking}</span>
@@ -116,30 +113,30 @@
         <section class="workspace">
           <h2>workspace
             {#if $shadePalette}
-              <span class="palette" aria-hidden="true">{#each ['fg', 'cyan', 'magenta', 'blue', 'yellow', 'green', 'red', 'accent'] as color}<i style:background={'var(--palette-' + color + ')'}></i>{/each}</span>
+              <span class="palette" aria-hidden="true">{#each ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'magenta', 'fg'] as color}<i style:background={'var(--palette-' + color + ')'}></i>{/each}</span>
             {/if}
           </h2>
           <dl>
             <div class="row">
-              {@render key('theme')}
+              <dt>theme</dt>
               <dd>{theme} <span class="muted">· {$appearance.scheme}</span></dd>
             </div>
             <div class="row">
-              {@render key('accent')}
+              <dt>accent</dt>
               <dd>
                 <i class="swatch" aria-hidden="true"></i>{accent === 'theme' ? 'Theme default' : accent}
                 {#if accentHex}<span class="muted">{accentHex}</span>{/if}
               </dd>
             </div>
             {#if $preferences.uiFont === $preferences.chatFont}
-              <div class="row">{@render key('font')}<dd>{fonts[$preferences.uiFont]}</dd></div>
+              <div class="row"><dt>font</dt><dd>{fonts[$preferences.uiFont]}</dd></div>
             {:else}
-              <div class="row">{@render key('ui font')}<dd>{fonts[$preferences.uiFont]}</dd></div>
-              <div class="row">{@render key('chat font')}<dd>{fonts[$preferences.chatFont]}</dd></div>
+              <div class="row"><dt>ui font</dt><dd>{fonts[$preferences.uiFont]}</dd></div>
+              <div class="row"><dt>chat font</dt><dd>{fonts[$preferences.chatFont]}</dd></div>
             {/if}
-            <div class="row">{@render key('layout')}<dd>{sizes[$preferences.size]} <span class="muted">· {$appearance.corners}</span></dd></div>
+            <div class="row"><dt>layout</dt><dd>{sizes[$preferences.size]} <span class="muted">· {$appearance.corners}</span></dd></div>
             <div class="row">
-              {@render key('features')}
+              <dt>features</dt>
               <dd>
                 <button class="features" aria-label="Enabled features" aria-haspopup="dialog" popovertarget={featuresId}>
                   {context.uiExtensions?.length ?? '—'} interface <span class="muted">·</span>
@@ -153,28 +150,33 @@
       </div>
     </div>
     <div id={featuresId} popover="auto" role="dialog" aria-label="Enabled features" class="inventory"
-      ontoggle={event => { if (event.newState === 'open') void context.refreshHostExtensions?.(); }}>
-      <header>
-        <h2>Enabled features</h2>
-        <button aria-label="Close features" popovertarget={featuresId} popovertargetaction="hide"><Icon name="close"/></button>
-      </header>
-      <section class="runtime">
-        <h3>Chat interface</h3>
-        {@render inventory(context.uiExtensions, interfaceFeatures)}
-      </section>
-      <section class="workspace">
-        <h3>Pipal server</h3>
-        {@render inventory(host, serverFeatures)}
-      </section>
-      {#if host?.length}
-        <p>
-          Tool access depends on enabled extensions and the workspace.
-          {#if host.includes('pipal.routines')}
-            Routines stay in their original workspace when you switch.
-            {#if host.includes('pipal.system-diagnostics')}On supported hosts, service changes can trigger routines.{/if}
-          {/if}
-          {#if host.some(id => id.startsWith('mcp.'))}Pipal may load MCP tools on demand.{/if}
-        </p>
+      onbeforetoggle={event => {
+        featuresOpen = event.newState === 'open';
+        if (featuresOpen) void context.refreshHostExtensions?.();
+      }}>
+      {#if featuresOpen}
+        <header>
+          <h2>Enabled features</h2>
+          <button aria-label="Close features" popovertarget={featuresId} popovertargetaction="hide"><Icon name="close"/></button>
+        </header>
+        <section class="runtime">
+          <h3>Chat interface</h3>
+          {@render inventory(context.uiExtensions, interfaceFeatures)}
+        </section>
+        <section class="workspace">
+          <h3>Pipal server</h3>
+          {@render inventory(host, serverFeatures)}
+        </section>
+        {#if host?.length}
+          <p>
+            Tool access depends on enabled extensions and the workspace.
+            {#if host.includes('pipal.routines')}
+              Routines stay in their original workspace when you switch.
+              {#if host.includes('pipal.system-diagnostics')}On supported hosts, service changes can trigger routines.{/if}
+            {/if}
+            {#if host.some(id => id.startsWith('mcp.'))}Pipal may load MCP tools on demand.{/if}
+          </p>
+        {/if}
       {/if}
     </div>
     <h1><span class="caret" aria-hidden="true">❯</span> What are we working on?<span class="cursor" aria-hidden="true"></span></h1>
@@ -190,34 +192,37 @@
     min-width:0;
     padding-block:.5rem;
     color:var(--pipal-foreground);
-    font-family:var(--pipal-font-mono,monospace);
+    font-family:var(--system-mono,monospace);
   }
   .readout {
     display:grid;
-    grid-template-columns:auto minmax(0,48ch);
+    grid-template-columns:auto minmax(0,46ch);
     align-items:center;
     justify-content:center;
-    gap:clamp(1.5rem,4cqi,2.5rem);
+    gap:clamp(1.5rem,6cqi,3rem);
     font-size:var(--shade-ui,.8125rem);
-    line-height:1.6;
+    line-height:1.7;
   }
   .peepal {
-    --wood:color-mix(in oklab,var(--palette-green) 45%,var(--pipal-foreground));
     display:grid;
     justify-self:center;
     white-space:pre;
     direction:ltr;
     user-select:none;
     font:clamp(.6rem,1.75cqi,.72rem)/1.04 monospace;
-    color:var(--wood);
+    color:var(--palette-green);
     -webkit-text-stroke:.012em;
   }
   .peepal span { grid-area:1/1; }
-  .wood { mask-image:linear-gradient(#000 65%,rgb(0 0 0 / 70%)); }
-  .leaves { color:color-mix(in oklab,var(--palette-green) 70%,var(--wood)); }
+  .wood {
+    background:linear-gradient(var(--palette-green) 19%,var(--pipal-foreground) 52%,var(--ink) 85%);
+    background-clip:text;
+    color:transparent;
+  }
+  @media (forced-colors:active) { .wood { color:CanvasText; } }
   .status { display:grid; gap:1.1em; min-width:0; }
   .runtime { --tone:var(--palette-green); }
-  .workspace { --tone:var(--palette-blue); }
+  .workspace { --tone:var(--pipal-accent); }
   .shade-home section {
     min-width:0;
     --heading-ink:light-dark(oklch(from var(--tone) min(l, .45) c h), oklch(from var(--tone) max(l, .75) c h));
@@ -242,14 +247,13 @@
     white-space:nowrap;
     color:var(--shade-subtle,var(--muted));
   }
-  .branch { white-space:pre; color:var(--heading-ink); }
-  .branch::before { content:"├─ "; }
-  .row:last-child .branch::before { content:"└─ "; }
+  dt::before { content:"├─ " / ""; white-space:pre; color:var(--heading-ink); }
+  .row:last-child dt::before { content:"└─ " / ""; }
   dd { min-width:0; overflow-wrap:anywhere; }
   .muted, .inventory p { color:var(--shade-subtle,var(--muted)); }
-  .palette { display:flex; gap:.28em; order:1; }
-  .palette i, .swatch { display:inline-block; width:.64em; height:.64em; border-radius:50%; }
-  .swatch { margin-inline-end:.55ch; background:var(--pipal-accent); }
+  .palette { display:flex; order:1; gap:1px; }
+  .palette i { width:.74em; height:.85em; }
+  .swatch { display:inline-block; width:.64em; height:.64em; border-radius:50%; margin-inline-end:.55ch; background:var(--pipal-accent); }
   .features {
     display:inline-flex;
     align-items:center;
@@ -300,30 +304,43 @@
     margin:clamp(1rem,3vh,1.8rem) 0 0;
     text-align:center;
     font-family:var(--pipal-font);
-    font-size:clamp(1rem,3cqi,1.25rem);
+    font-size:clamp(1.125rem,3.6cqi,1.5rem);
     font-weight:600;
     line-height:1.4;
-    letter-spacing:0;
+    letter-spacing:-.02em;
     text-wrap:balance;
   }
   .caret { color:var(--ink); }
   .cursor {
     display:inline-block;
-    width:.54em;
-    height:1em;
+    width:.43em;
+    height:.9em;
     margin-inline-start:.23ch;
-    vertical-align:-.12em;
-    background:var(--ink);
+    vertical-align:-.09em;
+    background:var(--shade-bright,var(--ink));
   }
   @media (prefers-reduced-motion:no-preference) {
     .cursor { animation:blink 1.15s step-end 3; }
     @keyframes blink { 50% { opacity:0; } }
   }
-  @container (max-width:35rem) {
+  @container (max-width:33rem) {
     .readout { grid-template-columns:minmax(0,48ch); row-gap:1rem; }
     .peepal { font-size:.4rem; }
-    @media (max-height:46rem) {
+    @media (max-height:49rem) {
       .peepal { display:none; }
+    }
+  }
+  @media (max-height:38rem) {
+    .shade-home { padding-block:0; }
+    .readout { font-size:var(--shade-meta); line-height:1.36; }
+    .status { gap:.45rem; }
+    h1 { margin-top:.38rem; }
+  }
+  @media (max-height:30rem) {
+    @container (min-width:29rem) {
+      .readout { grid-template-columns:1fr; }
+      .peepal { display:none; }
+      .status { grid-template-columns:minmax(0,2fr) minmax(0,3fr); column-gap:1rem; }
     }
   }
 </style>

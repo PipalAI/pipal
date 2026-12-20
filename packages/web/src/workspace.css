@@ -33,6 +33,7 @@ h1,h2,p { margin:0; }
 .unlock input { padding:.75rem; width:100%; }
 .unlock button { width:100%; margin:1rem 0 1.4rem; padding:.8rem 1rem; display:flex; align-items:center; justify-content:space-between; }
 .token-help { border-top:1px solid var(--line); padding-top:1.1rem; font-size:.82rem; }
+.token-help code { font-family:var(--system-mono); }
 .shell { display:grid; grid-template-columns:var(--sidebar-width) minmax(0,1fr); grid-template-rows:minmax(0,1fr); height:100dvh; }
 .shell > aside {
   --sidebar-fill:color-mix(in srgb,var(--pipal-foreground) 5%,var(--sidebar));

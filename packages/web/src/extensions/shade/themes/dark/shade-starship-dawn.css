@@ -1,0 +1,49 @@
+/* Theme: Starship Dawn */
+/* Preferred theme */
+[data-scheme="dark"][data-palette="shade-starship-dawn"] {
+  --palette-bg: #1e282b;
+  --palette-fg: #e2dac1;
+  --palette-accent: #ffab73;
+  --palette-on: var(--palette-bg);
+  --palette-selection: #486356;
+  --palette-gold: #e6bf7c;
+  --sidebar: #172023;
+  --palette-red: #fb948e;
+  --palette-orange: #f39c5d;
+  --palette-yellow: var(--palette-gold);
+  --palette-green: #a7c489;
+  --palette-cyan: #80c1b2;
+  --palette-blue: #8fb4df;
+  --palette-magenta: #d6a1c7;
+  --shade-on-red: var(--palette-bg);
+  --shade-on-orange: var(--palette-bg);
+  --shade-on-yellow: var(--palette-bg);
+  --shade-on-green: var(--palette-bg);
+  --shade-on-cyan: var(--palette-bg);
+  --shade-on-blue: var(--palette-bg);
+  --shade-on-magenta: var(--palette-bg);
+}
+
+html:root[data-scheme="dark"][data-palette="shade-starship-dawn"] {
+  --surface: #2b383b;
+  --muted: #a3b5a9;
+  --sidebar-text: #c3cbb9;
+  --shade-subtle: var(--muted);
+  --syntax-green: var(--palette-green);
+  --danger: var(--palette-red);
+  --control-line: #536961;
+  --shade-bright: #fff1d8;
+
+  &::selection {
+    color: var(--shade-bright);
+    background: var(--palette-selection);
+  }
+  .transcript :is(.plain,.markdown) { color: var(--palette-fg); }
+  .markdown h1 { --heading-color: var(--pipal-accent); }
+  [data-pipal-region="composer"] { border-color: #536961aa; }
+  [data-pipal-region="composer"]:focus-within {
+    border-color: transparent;
+    background: linear-gradient(var(--surface) 0 0) padding-box,
+                linear-gradient(#e7a0afee, #ffab73ee) border-box;
+  }
+}

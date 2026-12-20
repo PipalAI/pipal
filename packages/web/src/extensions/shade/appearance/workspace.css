@@ -54,7 +54,7 @@ html:root[data-shade-accent] {
     color:light-dark(var(--pipal-foreground),color-mix(in srgb,var(--pipal-foreground) 85%,white));
   }
   .brand, [data-pipal-region="header"] h1, .markdown :is(p,li) > strong {
-    color:light-dark(color-mix(in srgb,var(--pipal-foreground) 85%,black),color-mix(in srgb,var(--pipal-foreground) 65%,white));
+    color:light-dark(color-mix(in srgb,var(--pipal-foreground) 85%,black),var(--shade-bright,color-mix(in srgb,var(--pipal-foreground) 65%,white)));
   }
 }
 html:root[data-shade-accent="red"] { --palette-accent:var(--palette-red); --palette-on:var(--shade-on-red); }
@@ -146,6 +146,13 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   :root[data-shade-size] :is(.workspace-chip + .workspace-dialog .close,.runtime-panel .panel-heading button) { min-width:44px; min-height:44px; }
 }
 .work.new-conversation:has(.shade-home) [data-pipal-region="transcript"] { scrollbar-gutter:stable both-edges; }
+@media (max-height:36rem) {
+  .work.new-conversation:has(.shade-home) {
+    .welcome { padding-bottom:0; }
+    .dock { padding-top:6px; }
+    .composer textarea { min-height:44px; }
+  }
+}
 /* Share the free space above and below the welcome and composer. */
 @media (width > 760px) {
   .work.new-conversation:has(.shade-home) {
@@ -172,5 +179,6 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   .work.new-conversation:has(.shade-home) {
     grid-template-rows:auto minmax(0,1fr) auto;
   }
+  .new-conversation .welcome:has(.shade-home) { justify-content:safe center; }
   :root[data-shade-size] :is(input:not([type="checkbox"], [type="radio"]), textarea, select) { font-size:max(1rem,16px); }
 }
