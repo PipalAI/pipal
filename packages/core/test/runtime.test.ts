@@ -1661,11 +1661,12 @@ it('creates and manages routines from chat without a workspace or enabled extens
   const { id } = await runtime.create({ location: 'none' });
   const created = await routineCall(runtime, id, 'create_routine', morningRoutine);
   expect(created.failed).toBe(false);
-  const saved = JSON.parse(created.text) as Routine;
+  const { nextRunLocal, ...saved } = JSON.parse(created.text) as Routine & { nextRunLocal: string };
   expect(saved).toMatchObject({ ...morningRoutine, state: 'active', revision: 1, lastRun: null });
   expect(new Date(saved.nextRunAt!).toISOString()).toMatch(/T01:30:00.000Z$/);
+  expect(nextRunLocal).toContain('T07:00:00+05:30[Asia/Kolkata]');
   expect(await runtime.routines.list(id)).toEqual([saved]);
-  expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual([saved]);
+  expect(JSON.parse((await routineCall(runtime, id, 'list_routines')).text)).toEqual([{ ...saved, nextRunLocal }]);
 
   const paused = await routineCall(runtime, id, 'pause_routine', { id: saved.id, paused: true });
   expect(JSON.parse(paused.text)).toMatchObject({ state: 'paused', revision: 2, nextRunAt: null });
@@ -1689,7 +1690,9 @@ it('adds routine tools to saved chats on their next message and supports one-off
   const definition = { ...morningRoutine, schedule: { kind: 'once', localTime: '2099-06-04T07:00', timezone: 'Asia/Kolkata' } };
   const result = await routineCall(runtime, id, 'create_routine', definition);
   expect(result.failed).toBe(false);
-  expect(JSON.parse(result.text)).toMatchObject({ ...definition, nextRunAt: Date.parse('2099-06-04T01:30:00Z') });
+  expect(JSON.parse(result.text)).toMatchObject({
+    ...definition, nextRunAt: Date.parse('2099-06-04T01:30:00Z'), nextRunLocal: '2099-06-04T07:00:00+05:30[Asia/Kolkata]'
+  });
 });
 
 it('rejects invalid schedules and keeps routine tools scoped to the calling chat', async () => {

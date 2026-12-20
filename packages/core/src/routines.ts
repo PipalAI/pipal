@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import { randomUUID } from 'node:crypto';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
@@ -57,6 +58,12 @@ const definitionFields = {
 const handle = str({ format: 'uuid' });
 type Change = (state: RoutineState, archived: boolean, workspace: WorkspacePin) => StoredRoutine | undefined;
 const output = (text: string) => ({ output: [{ type: 'text' as const, text }] });
+
+function toolRoutine(routine: Routine) {
+  const nextRunLocal = routine.nextRunAt === null ? null
+    : Temporal.Instant.fromEpochMilliseconds(routine.nextRunAt).toZonedDateTimeISO(routine.schedule.timezone).toString();
+  return { ...routine, nextRunLocal };
+}
 
 function earliest(state: RoutineState) {
   let first: StoredRoutine | undefined;
@@ -388,22 +395,23 @@ export function createRoutines(options: {
       const receipt = await tx.doc(ToolResult, api.taskId);
       if (receipt.text !== undefined) return output(receipt.text);
       const result = await changeIn(tx, api.conversationId, apply, true);
-      receipt.text = JSON.stringify(result ?? { ok: true, id: removed });
+      receipt.text = JSON.stringify(result ? toolRoutine(result) : { ok: true, id: removed });
       return output(receipt.text);
     }, ctx);
   }
   const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
-      description: 'Schedule a prompt in this chat even with the browser closed. Uses the current model and keeps the original workspace. Switching workspaces resets automatic approvals. Confirm only on success with nextRunAt (Unix ms).',
+      description: 'Schedule a prompt in this chat even with the browser closed. Uses the current model and keeps the original workspace. Switching workspaces resets automatic approvals. Confirm only on success using nextRunLocal.',
       parameters: obj(definitionFields), execute: (input, api, ctx) => mutate(api, ctx, createChange(input)) }),
     defineTool({ name: 'list_routines', replay: 'safe', callers: ['model'],
-      description: 'List routines in this chat before edits. Includes IDs, revisions, schedules, states, nextRunAt (Unix ms) and last results.',
+      description: 'List routines in this chat before edits. Returns IDs, revisions, schedules, states, nextRunLocal and last results.',
       parameters: obj({}), async execute(_input, api, ctx) {
         const state = await api.snapshot(Routines, api.conversationId, ctx);
         return api.commit(async tx => {
           await authorize(tx, api.conversationId);
           if (!state?.items.length) return output('[]');
-          return output(JSON.stringify(await Promise.all(state.items.map(item => present(tx, api.conversationId, item)))));
+          const routines = await Promise.all(state.items.map(item => present(tx, api.conversationId, item)));
+          return output(JSON.stringify(routines.map(toolRoutine)));
         }, ctx);
       } }),
     defineTool({ name: 'update_routine', replay: 'safe', callers: ['model'],

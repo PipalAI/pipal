@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -82,14 +82,41 @@ const definition: RoutineInput = {
   schedule: { kind: 'cron', expression: '0 7 * * *', timezone: 'Asia/Kolkata' }
 };
 
+it('reports the scheduled local time and offset across the spring clock change', async () => {
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-03-13T17:00Z'));
+  const test = await open();
+  const schedule = { kind: 'cron', expression: '0 18 * * *', timezone: 'America/New_York' };
+  const created = await test.call('create_routine', { ...definition, schedule }, await test.invocation());
+  expect(created).toMatchObject({
+    nextRunAt: Date.parse('2027-03-13T23:00Z'), nextRunLocal: '2027-03-13T18:00:00-05:00[America/New_York]'
+  });
+
+  // The next 02:30 falls in the gap. The scheduler runs it at 03:30 under the new offset.
+  const { id, revision } = created;
+  const updated = await test.call('update_routine', {
+    ...definition, id, revision, schedule: { ...schedule, expression: '30 2 * * *' }
+  }, await test.invocation());
+  expect(updated).toMatchObject({
+    nextRunAt: Date.parse('2027-03-14T07:30Z'), nextRunLocal: '2027-03-14T03:30:00-04:00[America/New_York]'
+  });
+  expect(await test.call('list_routines', {}, await test.invocation())).toEqual([updated]);
+  expect(await test.call('pause_routine', { id, paused: true }, await test.invocation()))
+    .toMatchObject({ nextRunAt: null, nextRunLocal: null });
+  clock.mockReturnValue(Date.parse('2027-03-14T08:00Z'));
+  expect(await test.call('pause_routine', { id, paused: false }, await test.invocation()))
+    .toMatchObject({ nextRunAt: Date.parse('2027-03-15T06:30Z'), nextRunLocal: '2027-03-15T02:30:00-04:00[America/New_York]' });
+});
+
 it('replays creation after reopening without duplicating or resurrecting a deleted routine', async () => {
   const test = await open();
   const api = await test.invocation();
-  const created: Routine = await test.call('create_routine', definition, api);
+  const created: Routine & { nextRunLocal: string } = await test.call('create_routine', definition, api);
   expect(created).toMatchObject({ ...definition, state: 'active', revision: 1 });
   await test.reopen();
   expect(await test.call('create_routine', definition, api)).toEqual(created);
-  expect(await test.list()).toEqual([created]);
+  const { nextRunLocal, ...routine } = created;
+  expect(nextRunLocal).toContain('+05:30[Asia/Kolkata]');
+  expect(await test.list()).toEqual([routine]);
   await test.routines.remove(String(test.chat.id), created.id);
   await test.reopen();
   expect(await test.call('create_routine', definition, api)).toEqual(created);
