@@ -129,9 +129,9 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] .runtime-panel :is(select,input) { font-size:var(--shade-ui); min-height:var(--shade-control); }
 
 @media (hover:hover) and (pointer:fine) {
-  :root[data-shade-size] [data-pipal-region="transcript"] article:has(~ article) > .actions { opacity:0; }
-  :root[data-shade-size] [data-pipal-region="transcript"] article:is(:hover,:focus-within):has(~ article) > .actions,
-  :root[data-shade-size] [data-pipal-region="transcript"] article:has(~ article) > .actions:has(.copied,[role="status"]:not(.visually-hidden),:popover-open) { opacity:1; }
+  :root[data-shade-size] [data-pipal-region="transcript"] article:not(:last-of-type) > .actions { opacity:0; }
+  :root[data-shade-size] [data-pipal-region="transcript"] article:is(:hover,:focus-within):not(:last-of-type) > .actions,
+  :root[data-shade-size] [data-pipal-region="transcript"] article:not(:last-of-type) > .actions:has(.copied,[role="status"]:not(.visually-hidden),:popover-open) { opacity:1; }
 }
 @media (prefers-reduced-motion:no-preference) {
   :root[data-shade-size] :is(.chat-row,.runtime-chip,.workspace-chip,.sidebar-new,[data-pipal-region="transcript"] .actions) {

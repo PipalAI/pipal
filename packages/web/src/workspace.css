@@ -129,7 +129,6 @@ h1,h2,p { margin:0; }
 @container (min-width:calc(48rem + 152px)) {
   .jump { position:absolute; inset-inline-start:calc(50% + var(--thread-width) / 2 + 14px); bottom:12px; width:var(--composer-control); padding:0; }
   .jump span { display:none; }
-  .thread > article:has(> .assistant-name) { position:relative; }
   .thread > article > .assistant-name { position:absolute; inset-inline-end:calc(100% + 12px); top:2px; }
   .thread > article > .assistant-name .name { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 }
@@ -144,8 +143,9 @@ h1,h2,p { margin:0; }
   .work.new-conversation { grid-template-rows:auto minmax(0,1fr) auto minmax(0,.95fr); }
 }
 .thread { padding-top:28px; padding-bottom:15px; }
-.transcript-flow { --entry-gap:1.5rem; --activity-gap:.5rem; display:grid; grid-template-columns:minmax(0,1fr); align-content:start; }
-.transcript-flow > button { justify-self:start; }
+.transcript-flow { --entry-gap:1.5rem; --activity-gap:.5rem; display:flow-root; }
+.transcript-flow > article { display:flow-root; position:relative; }
+.transcript-flow > button { display:block; width:fit-content; }
 .transcript article { font-size:1rem; line-height:1.65; overflow-wrap:anywhere; }
 .transcript :is(.plain,.markdown) { font-family:var(--pipal-font-chat); }
 .speaker { display:flex; align-items:center; gap:6px; margin-bottom:.45rem; color:var(--pipal-accent); font-size:.78rem; font-weight:650; }
@@ -188,7 +188,7 @@ h1,h2,p { margin:0; }
 details,.delegation { margin:.45rem 0; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); }
 details { padding:.55rem .8rem; font-size:.78rem; }
 .transcript .transcript-flow > * { margin-block:0; }
-.transcript .transcript-flow > * + * { margin-block-start:var(--entry-gap); }
+.transcript .transcript-flow > :where(:not(:first-child)) { margin-block-start:var(--entry-gap); }
 .transcript .transcript-flow > :is(.tool-activity,.tool-group,.delegation) + :is(.tool-activity,.tool-group,.delegation) { margin-block-start:var(--activity-gap); }
 .thread details { padding:0; }
 .thread summary { padding:.45rem .7rem; color:var(--muted); }
