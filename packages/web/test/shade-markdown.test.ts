@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { highlight, renderMarkdown, toMarkdown, toggleTask, toggleTaskAt } from '../src/extensions/shade/notes/markdown.js';
+import { editorBlocks, highlight, renderMarkdown, toMarkdown, toggleTask, toggleTaskAt } from '../src/extensions/shade/notes/markdown.js';
 
 interface FixtureElement {
   nodeName: string;
@@ -123,6 +123,18 @@ test('uses matching code fences in the preview and highlighter', () => {
   assert.equal(highlight(markdown).split('\n').at(-1), 'after');
   assert.equal(renderMarkdown('```js\nlet a = 1;\n```\nafter'),
     '<pre><code class="language-js">let a = 1;</code></pre><p>after</p>');
+});
+
+test('reuses unchanged lines after an edit unless their code fence changes', () => {
+  const note = '~~~md\n' + '\n'.repeat(64) + '**literal**\n~~~\n**bold**\n';
+  const blocks = editorBlocks(note);
+  assert.ok(blocks.length > 1);
+  const inserted = editorBlocks('Title\n' + note, blocks);
+  assert.equal(inserted.at(-1), blocks.at(-1));
+  const changed = note.replace('~~~md', 'Title');
+  const updated = editorBlocks(changed, inserted);
+  assert.notEqual(updated.at(-1), inserted.at(-1));
+  assert.equal(updated.map(({ text, fence }) => highlight(text, fence)).join(''), highlight(changed));
 });
 
 test('preview and keyboard edits target the same task in a nested quote', () => {

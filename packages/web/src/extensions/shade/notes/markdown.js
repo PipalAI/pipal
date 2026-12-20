@@ -51,19 +51,55 @@ function inlineMarks(text) {
 
 const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(\[[ xX]\](?=\s|$))?(.*)$/;
 
-export function highlight(src) {
+function nextFence(line, fence) {
+  if (fence) return closesFence(line, fence) ? null : fence;
+  return line.match(OPEN_FENCE)?.[1] ?? null;
+}
+
+// Keep whole lines together. Reuse the blocks on both sides of an edit, even when
+// Enter or Backspace changes the line numbers of everything below the cursor.
+export function editorBlocks(src, previous = []) {
+  let start = 0, end = src.length;
+  let first = 0, last = previous.length;
+  while (first + 1 < last && src.startsWith(previous[first].text, start)) {
+    start += previous[first++].text.length;
+  }
+  while (first + 1 < last) {
+    const { text } = previous[last - 1];
+    const at = end - text.length;
+    if (at <= start || src[at - 1] !== "\n" || !src.endsWith(text, end)) break;
+    end = at;
+    last--;
+  }
+
+  const blocks = previous.slice(0, first);
+  let fence = previous[first]?.fence ?? null;
+  function append(text) {
+    blocks.push({ text, fence });
+    for (const line of text.split("\n")) fence = nextFence(line, fence);
+  }
+  const lines = src.slice(start, end).split("\n");
+  if (end < src.length) lines.pop();
+  // Leave room for a few more lines before splitting an edited block.
+  for (let i = 0; i < lines.length;) {
+    const next = i + 48 < lines.length ? i + 32 : lines.length;
+    append(lines.slice(i, next).join("\n") + (next < lines.length || end < src.length ? "\n" : ""));
+    i = next;
+  }
+  // A changed fence can affect the following blocks until the next matching boundary.
+  while (last < previous.length && previous[last].fence !== fence) {
+    append(previous[last++].text);
+  }
+  return blocks.concat(previous.slice(last));
+}
+
+export function highlight(src, fence = null) {
   const out = [];
-  let fence = null;
   for (const line of String(src ?? "").split("\n")) {
-    if (fence) {
-      if (closesFence(line, fence)) fence = null;
-      out.push(span(fence ? "codeblock" : "fence", line));
-      continue;
-    }
-    const open = line.match(OPEN_FENCE);
-    if (open) {
-      fence = open[1];
-      out.push(span("fence", line));
+    const before = fence;
+    fence = nextFence(line, fence);
+    if (before || fence) {
+      out.push(span(before && fence ? "codeblock" : "fence", line));
       continue;
     }
     let m = line.match(/^(\s{0,3})(#{1,6})(\s.*)?$/);

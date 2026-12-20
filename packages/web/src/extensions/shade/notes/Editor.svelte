@@ -1,10 +1,16 @@
 <script>
   import { tick } from 'svelte';
-  import { highlight, renderMarkdown, toggleTask, toggleTaskAt, wrapSelection, continueList, shiftLines, isListLine } from './markdown.js';
+  import { highlight, editorBlocks, renderMarkdown, toggleTask, toggleTaskAt, wrapSelection, continueList, shiftLines, isListLine } from './markdown.js';
 
   let { draft, preview, wrapCode, changed, save, busy = false } = $props();
   let textarea = $state();
   let composing = $state(false);
+  let previous = [];
+
+  function blocks(text) {
+    previous = editorBlocks(text, previous);
+    return previous;
+  }
 
   export function focus() { textarea?.focus({ preventScroll: true }); }
 
@@ -63,7 +69,11 @@
     </div>
   {:else}
     <div class="editor" class:composing>
-      <div aria-hidden="true" class="paint">{@html highlight(draft.body) + ' '}</div>
+      <div aria-hidden="true" class="paint">
+        {#each blocks(draft.body) as block (block)}
+          <div>{@html highlight(block.text, block.fence)}</div>
+        {/each}
+      </div>
       <textarea aria-label="Note" placeholder="Title on the first line, then your notes…" readonly={busy}
         spellcheck="true" bind:this={textarea} value={draft.body}
         oninput={e => { draft.body = e.currentTarget.value; changed(); }}
@@ -80,6 +90,7 @@
     letter-spacing:0; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:4; font-variant-ligatures:none;
     font-feature-settings:"liga" 0,"calt" 0; }
   .paint { pointer-events:none; }
+  .paint > div:last-child::after { content:" "; } /* Keep the caret line after a final newline. */
   textarea { position:absolute; inset:0; width:100%; height:100%; resize:none; overflow:hidden;
     color:transparent; background:transparent; caret-color:var(--pipal-accent); outline:0; }
   textarea::selection { background:color-mix(in srgb,var(--pipal-accent) 30%,transparent); }
