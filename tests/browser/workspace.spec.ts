@@ -976,6 +976,11 @@ test('recovers an SSH draft and its lost create reply after the default changes'
     const original: ConversationSnapshot = await created.json();
     const chatApi = host.url + 'api/v1/conversations/' + original.id;
     await expect(await page.request.patch(chatApi, { headers, data: { yolo: true } })).toBeOK();
+    const stale = await page.request.post(host.url + 'api/v1/conversations', {
+      headers, data: { ...attempt, yolo: false, firstMessage: { text: attempt.title } }
+    });
+    expect(stale.status()).toBe(409);
+    expect((await (await page.request.get(chatApi)).json()).messages).toEqual([]);
     await expect(await page.request.put(host.url + 'api/v1/settings/workspace', {
       headers, data: { revision: prefs.revision, enabled: prefs.enabled, defaultLocation: 'local' }
     })).toBeOK();

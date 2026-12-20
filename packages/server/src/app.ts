@@ -64,7 +64,10 @@ const conversationFields = {
   title: opt(name), project: opt(name), location: opt(oneOf([...workspaceLocations, 'none'] as const)),
   model: opt(name), thinkingLevel: opt(nullable(oneOf(thinkingLevels))), yolo: opt(bool())
 };
-const conversation = compileRequest(obj({ ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid) }));
+const conversation = compileRequest(obj({
+  ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid),
+  firstMessage: opt(obj({ text: str(), timezone: opt(timezone) }))
+}));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
   workspaceRevision, steerId: opt(taskId),
@@ -174,8 +177,11 @@ export function createApp(options: {
   api.get('/conversations', compress(), async c => jsonBody(c, await runtime.list(c.req.raw.signal)));
   api.get('/conversations/awaiting-approval', async c => c.json(await runtime.waitingForApproval()));
   api.post('/conversations', async c => {
-    const { requestId, ...input } = await body(c, conversation);
-    return c.json(await runtime.create(trimConversation(input), requestId), 201);
+    const { requestId, firstMessage, ...input } = await body(c, conversation);
+    trimConversation(input);
+    if (!firstMessage) return c.json(await runtime.create(input, requestId), 201);
+    if (!requestId) throw new RuntimeError(400, 'Supply a request ID for the first message.');
+    return c.json(await runtime.submit(input, firstMessage.text, requestId.toLowerCase(), undefined, undefined, firstMessage.timezone), 201);
   });
   api.get('/conversations/search', compress(), async c => {
     const query = c.req.query('q') ?? '';

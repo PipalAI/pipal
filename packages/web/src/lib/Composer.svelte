@@ -156,7 +156,9 @@
       <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
     {/if}
   </div>
-  {#if !busy && !error && draft.attempt}<p role="status">Delivery is unconfirmed. Check this chat before retrying.</p>{/if}
+  {#if !busy && draft.attempt && (!error || !selected)}
+    <p role="status">Delivery is unconfirmed. Check {selected ? 'this chat' : 'recent chats'} before retrying.</p>
+  {/if}
   {#if runtime.unsaved}<p role="status">This browser could not save your draft for reload.</p>{/if}
   {#if messageLength > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
   {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}

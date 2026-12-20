@@ -21,21 +21,48 @@ async function sendRequest<T>(ms: number, timeoutMessage: string, request: (sign
 export async function createConversation(drafts: Drafts, draft: Draft, settings: DraftSettings & { yolo: boolean },
   workspaceRevision?: number) {
   if (drafts.get('') !== draft) return;
-  const title = (draft.text.trim() || draft.attachments[0].name).split(/\r?\n/, 1)[0].slice(0, 72);
+  const text = draft.text.trim();
+  const title = (text || draft.attachments[0].name).split(/\r?\n/, 1)[0].slice(0, 72);
   const attempt = draft.creation;
   const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
   const creation = sameBinding ? attempt : { ...settings, title, autoTitle: true, requestId: crypto.randomUUID() };
-  const pending = { ...draft, creation };
+  const changed = creation.model !== settings.model || creation.thinkingLevel !== settings.thinkingLevel
+    || !!creation.yolo !== settings.yolo;
+  // Text-only first sends can start generation on the create round trip. Save the
+  // same key, digest and timezone before dispatch so a lost response is replayable.
+  const direct = !draft.attachments.length && !changed && creation.yolo !== undefined;
+  const digest = direct ? await messageDigest({ text }) : undefined;
+  if (drafts.get('') !== draft) return;
+  const reset = () => drafts.set('', { ...draft, creation: undefined, attempt: undefined });
+  if (draft.attempt && (!sameBinding || draft.attempt.digest !== digest)) {
+    // Even an empty recovered snapshot can race the original admission.
+    reset();
+    throw new Error('The original message may have been sent. Check recent chats or send again to start a new chat.');
+  }
+  const first = digest ? draft.attempt ?? { digest, requestId: creation.requestId, timezone: browserTimezone() } : undefined;
+  const pending = { ...draft, creation, attempt: first };
   drafts.set('', pending);
+  function conflictWith(chat: ConversationSnapshot) {
+    if (chat.workspaceRevision) return 'changed workspaces';
+    if (drafts.has(chat.id)) return 'already has a draft';
+    if (chat.messages.length) return 'has messages';
+  }
   let snapshot: ConversationSnapshot | undefined;
   try {
+    if (first) {
+      const receipt = await sendRequest(sendTimeout, 'Send timed out. Check your chats before retrying.', signal =>
+        api<{ snapshot: ConversationSnapshot; requestId: string; messageId?: string }>('conversations', 'POST',
+          { ...creation, firstMessage: { text, timezone: first.timezone } }, signal));
+      if (drafts.get('') !== pending) return;
+      if (!receipt.snapshot?.id || receipt.requestId !== creation.requestId) throw new Error('Missing first message receipt.');
+      drafts.delete('');
+      return { snapshot: receipt.snapshot, receipt };
+    }
     snapshot = await sendRequest(sendTimeout, setupTimeoutMessage, signal =>
       api<ConversationSnapshot>('conversations', 'POST', creation, signal));
     if (drafts.get('') !== pending) return;
     // Apply any model or approval changes made before retrying to the recovered chat.
-    const changed = creation.model !== settings.model || creation.thinkingLevel !== settings.thinkingLevel
-      || !!creation.yolo !== settings.yolo;
-    if (!snapshot.workspaceRevision && !drafts.has(snapshot.id) && (changed || (snapshot.yolo && !settings.yolo))) {
+    if ((changed || snapshot.yolo && !settings.yolo) && !conflictWith(snapshot)) {
       const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
         : { yolo: false };
       const path = 'conversations/' + snapshot.id;
@@ -46,13 +73,17 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   } catch (error) {
     if (drafts.get('') !== pending) return;
     // A failed PATCH still needs the original creation key to recover the same chat.
-    if (!snapshot && error instanceof ApiError && error.status === 400) drafts.set('', { ...pending, creation: undefined });
+    if (!snapshot && error instanceof ApiError) {
+      if (error.status === 400 || error.status === 409) reset();
+      else if (first && error.status === 429) drafts.set('', { ...pending, attempt: undefined });
+      if (error.status === 409) throw new ApiError(409, error.message + ' Check recent chats or send again to start a new chat.');
+    }
     throw error;
   }
-  if (snapshot.workspaceRevision || drafts.has(snapshot.id)) {
-    drafts.set('', { ...pending, creation: undefined });
-    const reason = snapshot.workspaceRevision ? 'changed workspaces' : 'already has a draft';
-    return { snapshot, error: `The original chat ${reason}. Review it in the sidebar or send again to start a new chat.` };
+  const conflict = conflictWith(snapshot);
+  if (conflict) {
+    reset();
+    return { snapshot, error: `The original chat ${conflict}. Review it in the sidebar or send again to start a new chat.` };
   }
   const moved = { text: draft.text, attachments: draft.attachments };
   drafts.set(snapshot.id, moved);

@@ -282,26 +282,29 @@ export class ChatWorkspace {
     this.#outbox.set(id, pending);
     this.error = '';
     try {
+      let receipt: { messageId?: string } | undefined;
       if (!id) {
         const created = await createConversation(this.drafts, draft, this.runtime.creationSettings, workspaceRevision);
         if (!created || this.#outbox.get(id) !== pending) return;
-        if (!created.draft) {
+        if (created.error) {
           this.remember(created.snapshot);
           throw new Error(created.error);
         }
         this.#outbox.delete(id);
         id = created.snapshot.id;
-        this.#outbox.set(id, pending);
-        draft = created.draft;
+        // A recovered receipt can belong to a chat with another send in flight.
+        if (!this.#outbox.has(id)) this.#outbox.set(id, pending);
+        if (created.draft) draft = created.draft;
+        receipt = created.receipt;
         if (owner === this.active) {
-          this.archived = false;
+          this.archived = created.snapshot.archived;
           this.#write(id, true);
           this.#select(id, created.snapshot);
           owner = this.active;
         } else this.remember(created.snapshot);
       }
       pending.uploading = draft.attachments.some(file => file.kind === 'upload' && !file.uploadId);
-      const receipt = await postMessage(this.drafts, id, draft, {
+      receipt ??= await postMessage(this.drafts, id, draft, {
         workspaceRevision, steerId,
         onUploaded() { pending.uploading = false; },
         onEditedRetry() { pending.preview = input; }

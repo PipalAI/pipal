@@ -44,7 +44,7 @@ function conversationPosts(page: Page) {
 
 // Let the server accept the first POST but drop its reply, then capture every retry.
 async function loseFirstReply(page: Page, url: string, status: number) {
-  const bodies: { requestId: string; timezone?: string }[] = [];
+  const bodies: { requestId: string; timezone?: string; firstMessage?: { timezone?: string } }[] = [];
   await page.route(url, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     bodies.push(route.request().postDataJSON());
@@ -385,9 +385,8 @@ test('shows a pending first send immediately and restores the draft on rejection
   await page.route('**/api/v1/conversations', async route => {
     if (route.request().method() !== 'POST') return route.continue();
     await create.promise;
-    await route.continue();
+    await route.fulfill({ status: 429, json: { error: 'Try again later.' } });
   });
-  await page.route('**/conversations/*/messages', route => route.fulfill({ status: 429, json: { error: 'Try again later.' } }));
   const text = 'First question';
   await sendMessage(page, text);
   const bubble = page.locator('article.user');
@@ -602,11 +601,11 @@ test('sends the browser timezone and preserves it across lost-reply retries afte
   });
   await openWorkspace(page, harness);
   const send = page.getByRole('button', {name:'Send', exact:true});
-  const posted = await loseFirstReply(page, '**/conversations/*/messages', 202);
+  const posted = await loseFirstReply(page, harness.url + '/api/v1/conversations', 201);
   await message.fill('Every morning at 9 AM.');
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('Could not reach Pipal.');
-  expect(posted[0].timezone).toBe('Asia/Kolkata');
+  expect(posted[0].firstMessage?.timezone).toBe('Asia/Kolkata');
   await page.evaluate(() => sessionStorage.setItem('test-timezone', 'America/New_York'));
   await page.reload();
   await expect(page.getByText(/Delivery is unconfirmed/)).toBeVisible();
@@ -614,11 +613,42 @@ test('sends the browser timezone and preserves it across lost-reply retries afte
   await expect(message).toHaveValue('');
   expect(posted).toEqual([posted[0], posted[0]]);
   await expect(page.locator('article.user')).toHaveCount(1);
+  const next = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
   await message.fill('What time is it here?');
   await send.click();
-  await expect(message).toHaveValue('');
-  expect(posted[2].timezone).toBe('America/New_York');
-  expect(posted[2].requestId).not.toBe(posted[0].requestId);
+  const sent = (await next).postDataJSON();
+  expect(sent.timezone).toBe('America/New_York');
+  expect(sent.requestId).not.toBe(posted[0].requestId);
+});
+
+test('keeps an in-flight follow-up locked while recovering a first receipt', async ({page,harness,isMobile,message}) => {
+  await openWorkspace(page, harness);
+  const title = 'First question';
+  const posted = await loseFirstReply(page, harness.url + '/api/v1/conversations', 201);
+  await sendMessage(page, title);
+  await expect(page.getByText('Delivery is unconfirmed. Check recent chats before retrying.')).toBeVisible();
+  await page.reload();
+  if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+  await page.getByRole('link', {name:title, exact:true}).click();
+  await expect(page.locator('.markdown')).toHaveText('Local echo: ' + title);
+  const reply = Promise.withResolvers<void>();
+  await page.route('**/conversations/*/messages', async route => {
+    await reply.promise;
+    await route.fulfill({status:429, json:{error:'Try later.'}});
+  });
+  try {
+    const request = page.waitForRequest('**/conversations/*/messages');
+    await sendMessage(page, 'Follow-up');
+    await request;
+    await page.goBack();
+    await expect(message).toHaveValue(title);
+    await page.getByRole('button', {name:'Send', exact:true}).click();
+    await expect(page.locator('.markdown')).toHaveText('Local echo: ' + title);
+    expect(posted).toHaveLength(2);
+    await expect(message).not.toBeEditable();
+  } finally { reply.resolve(); }
+  await expect(page.getByRole('alert')).toHaveText('Try later.');
+  await expect(message).toHaveValue('Follow-up');
 });
 
 test('omits the browser timezone when detection is unavailable', async ({page,harness}) => {
@@ -626,9 +656,9 @@ test('omits the browser timezone when detection is unavailable', async ({page,ha
     Intl.DateTimeFormat.prototype.resolvedOptions = () => { throw new Error('Timezone unavailable'); };
   });
   await openWorkspace(page, harness);
-  const request = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/messages'));
+  const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/conversations'));
   await sendMessage(page, 'Hello.');
-  expect((await request).postDataJSON()).not.toHaveProperty('timezone');
+  expect((await request).postDataJSON().firstMessage).not.toHaveProperty('timezone');
   await expect(page.locator('.markdown')).toHaveText('Local echo: Hello.');
 });
 
@@ -2262,7 +2292,7 @@ test('/session opens session info without adding a conversation or message', asy
   await expect(messages.locator('dd').first()).toHaveText('3');
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
-  expect(posts).toHaveLength(2);
+  expect(posts).toEqual([harness.url + '/api/v1/conversations']);
 });
 
 test('only a current session info request can lock the workspace', async ({page,harness,message}) => {

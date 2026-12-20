@@ -279,6 +279,55 @@ async function snapshots(path: string) {
   };
 }
 
+it('accepts one first text message across concurrent creation, lost replies and restart', async () => {
+  const requestId = crypto.randomUUID();
+  const firstMessage = { text: 'Hello', timezone: 'Asia/Kolkata' };
+  const body = { requestId, firstMessage, title: 'Opening', model: 'faux/faux-1', thinkingLevel: null, yolo: false };
+  const create = (data: unknown) => request('POST', '/conversations', data);
+  for (const data of [{ requestId: undefined }, { yolo: undefined }, { thinkingLevel: undefined }, { model: undefined },
+    { firstMessage: { text: ' ' } }, { firstMessage: { ...firstMessage, timezone: 'invalid' } }]) {
+    expect((await create({ ...body, ...data })).status).toBe(400);
+  }
+  expect(await runtime.list()).toEqual([]);
+  const [a, b] = await Promise.all([create(body), create({ ...body, requestId: requestId.toUpperCase() })]);
+  expect([a.status, b.status]).toEqual([201, 201]);
+  const { snapshot: { id }, messageId } = await a.json();
+  expect(messageId).toEqual(expect.any(String));
+  const match = { snapshot: { id }, requestId, messageId };
+  expect(await b.json()).toMatchObject(match);
+  expect((await create({ ...body, firstMessage: { text: 'Changed' } })).status).toBe(409);
+  await restart({});
+  const replay = await create(body);
+  expect(replay.status).toBe(201);
+  expect(await replay.json()).toMatchObject(match);
+  expect(await runtime.list()).toHaveLength(1);
+  const user = (await runtime.get(id)).messages.filter(m => m.role === 'user');
+  expect(user).toMatchObject([{ id: messageId, text: 'Hello' }]);
+});
+
+it('keeps a rejected first send bound to the empty chat and its settings', async () => {
+  const gate = Promise.withResolvers<void>();
+  await restart({ maxConcurrentRuns: 1, mockResponse: async () => { await gate.promise; return fauxAssistantMessage('Done'); } });
+  const busy = await runtime.create();
+  const start = { model: busy.model, thinkingLevel: busy.thinkingLevel, yolo: false, firstMessage: { text: 'Start' } };
+  const waiting = { ...start, requestId: crypto.randomUUID() };
+  const other = { ...start, requestId: crypto.randomUUID() };
+  try {
+    await runtime.submit(busy.id, 'Wait', 'waiting');
+    for (const body of [waiting, other]) expect((await request('POST', '/conversations', body)).status).toBe(429);
+  } finally { gate.resolve(); }
+  await vi.waitFor(async () => expect((await runtime.get(busy.id)).status).toBe('idle'));
+  const empty = await runtime.create(start, waiting.requestId);
+  const changed = await runtime.create(start, other.requestId);
+  await runtime.submit(changed.id, 'Another tab', 'new');
+  await vi.waitFor(async () => expect((await runtime.get(changed.id)).status).toBe('idle'));
+  expect((await request('POST', '/conversations', other)).status).toBe(409);
+  const sent = await request('POST', '/conversations', waiting);
+  expect(sent.status).toBe(201);
+  expect((await sent.json()).snapshot.id).toBe(empty.id);
+  expect(await runtime.list()).toHaveLength(3);
+});
+
 it('resynchronizes mid-run, preserves committed messages and handles repeat submissions', async () => {
   const created = await request('POST', '/conversations', { title: 'Test chat' });
   expect(created.status).toBe(201);

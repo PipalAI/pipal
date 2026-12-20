@@ -1005,7 +1005,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
       return id;
     }
-    return { model, meta, live, place };
+    return { model, meta, agent, live, place };
   }
   async function prepareRoutineAdmission(conv: Conversation) {
     if (closed) return null;
@@ -1024,7 +1024,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }, previousWorkspace);
     };
   }
-  async function submit(id: string, text: string, requestId: string, attachments?: AttachmentBatch, textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number, steerId?: string) {
+  async function submit(target: string | ConversationInput, text: string, requestId: string, attachments?: AttachmentBatch,
+    textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number, steerId?: string) {
     validateRequestId(requestId);
     const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
     const attachmentIds = attachments?.ids ?? [];
@@ -1035,11 +1036,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (requestId.startsWith('routine:')) throw new RuntimeError(400, 'Request IDs that start with routine: belong to scheduled prompts.');
     if (requestId.startsWith('resume:')) throw new RuntimeError(400, 'Request IDs that start with resume: belong to resumed responses.');
     if (steerId !== undefined && (attachments || textFiles.length)) throw new RuntimeError(400, 'Steering accepts text only.');
+    // The first send uses one UUID in two independent receipt scopes. Require explicit
+    // settings so a creation retry cannot inherit a later model or permission change.
+    if (typeof target !== 'string' && (!target.model || target.thinkingLevel === undefined || target.yolo === undefined)) {
+      throw new RuntimeError(400, 'Select a model, thinking level and approval mode for the first message.');
+    }
+    const chat = typeof target === 'string' ? target : await createConversation(target, requestId);
+    const snapshot = typeof chat === 'string' ? undefined : await currentSnapshot(chat);
     let files: readonly PreparedAttachment[] = [];
     let preparedFor: boolean | undefined;
     async function admit() {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
-      const conv = await writable(id);
+      const conv = typeof chat === 'string' ? await writable(chat) : chat;
       const pending = steerId === undefined ? (await harness.inspect(context)).submissions : [];
       const result = await conv.commit(async tx => {
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
@@ -1056,8 +1064,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           return { id, fresh: true };
         }
 
-        const { model, meta, place } = await admission(tx, conv, pending);
-        checkWorkspaceRevision(meta, workspaceRevision);
+        const { model, meta, agent, place } = await admission(tx, conv, pending);
+        checkWorkspaceRevision(meta, typeof target === 'string' ? workspaceRevision : 0);
+        if (typeof target !== 'string') {
+          // A lost create reply may resolve to a chat another tab has already changed.
+          const row = summary(conv.id, meta, agent, workspaceStatus(meta));
+          if (meta.interactive !== undefined || row.workspaceUnavailable || target.model !== row.model
+            || target.thinkingLevel !== row.thinkingLevel || target.yolo !== !!row.yolo) {
+            throw new RuntimeError(409, 'The chat changed. Review it before sending again.');
+          }
+        }
         const supportsImages = model.input.includes('image');
         if (attachments && preparedFor !== supportsImages) {
           return { supportsImages, prepare: () => attachments.prepare(supportsImages) };
@@ -1087,7 +1103,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = await exclusive(admit);
       if (result.id !== undefined) {
         // A steer can acquire an entry later. Keep its original receipt stable across retries.
-        return { id: String(result.id), requestId, ...(steerId === undefined && result.entry && { messageId: result.entry + '.0' }) };
+        return { id: String(result.id), requestId, ...(snapshot && { snapshot }), ...(steerId === undefined && result.entry && { messageId: result.entry + '.0' }) };
       }
       // PDF extraction and rendering run outside the store transaction and the workspace admission lock.
       preparedFor = result.supportsImages;
