@@ -13,9 +13,9 @@ const added = { type: 'response.output_item.added', output_index: 1, item: { ...
 const delta = { type: 'response.output_text.delta', output_index: 1, delta: 'The limit is 3' };
 const done = { type: 'response.output_item.done', output_index: 1, item: answer };
 
-function reply(events: unknown[], output: unknown[], keepOpen = false) {
+function reply(events: unknown[], output: unknown[], keepOpen = false, late: unknown[] = []) {
   const terminal = { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output } };
-  const body = [...events, terminal].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+  const body = [...events, terminal, ...late].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
   const wire = keepOpen ? new ReadableStream<Uint8Array>({
     start(controller) { controller.enqueue(new TextEncoder().encode(body)); }
   }) : body;
@@ -79,6 +79,17 @@ it('finishes a settled answer while the server still holds the response open', a
   const result = await reply([added, delta, done], [answer], true);
   expect(result.stopReason).toBe('stop');
   expect(result.content).toMatchObject([{ text: answer.content[0].text }]);
+});
+
+it('waits for late output items and finishes as soon as the last one closes', async () => {
+  const item = { type: 'reasoning', id: 'rs_1', summary: [] };
+  const opened = { type: 'response.output_item.added', output_index: 0, item };
+  const closed = { type: 'response.output_item.done', output_index: 0, item };
+  // Only the late message supplies the suffix and citation. The connection stays open.
+  const result = await reply([opened, added, delta], [], true, [closed, done]);
+  expect(result.stopReason).toBe('stop');
+  expect(result.content).toMatchObject([{ type: 'thinking' }, { type: 'text', text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
 });
 
 it('rejects an unfinished tool call even when a final answer follows', async () => {

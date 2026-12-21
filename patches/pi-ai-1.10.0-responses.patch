@@ -40,24 +40,30 @@ diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-sha
                  slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
                  stream.push({
                      type: "text_end",
-@@ -709,7 +716,16 @@
+@@ -709,7 +716,11 @@
              }
          }
          else if (event.type === "response.completed" || event.type === "response.incomplete") {
 +            const complete = messageSlots && event.type === "response.completed" && event.response.status === "completed" &&
 +                (!output.responseId || !event.response.id || output.responseId === event.response.id);
              finalizeResponse(event.response);
-+            if (complete) {
-+                completedOutput = event.response.output;
-+                // A settled answer can precede EOF by hundreds of milliseconds.
-+                // Wait for late deltas only while a streamed item remains open.
-+                if (!outputSlots.size && !unfinishedToolCalls.size)
-+                    break;
-+            }
++            if (complete)
++                completedOutput = event.response.output ?? [];
          }
          else if (event.type === "error") {
              throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
-@@ -738,6 +754,40 @@
+@@ -726,6 +737,10 @@
+                     : "Unknown error (no error details in response)";
+             throw new Error(msg);
+         }
++        // The last output_item.done can follow response.completed. Keep reading
++        // until both arrive, then finish without waiting for EOF.
++        if (completedOutput && !outputSlots.size && !unfinishedToolCalls.size)
++            break;
+     }
+     if (!sawTerminalResponseEvent) {
+         throw new Error("OpenAI Responses stream ended before a terminal response event");
+@@ -738,6 +753,40 @@
              throw new Error(`OpenAI Responses stream completed with an unfinished tool call: ${toolCall.name} (${toolCall.id})`);
          }
      }
