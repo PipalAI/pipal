@@ -36,6 +36,7 @@ import { createSessionInfoReader } from './session-info.ts';
 import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
+import { modelFailure } from './model-failure.ts';
 import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type RoutineServiceCheck } from './routines.ts';
 import { routineDeadline, type RoutineNotifier } from './routine-notifications.ts';
@@ -406,6 +407,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         maxRetries: 2, baseDelayMs: 250, maxAgentDelayMs: 5_000,
         preventsReplay(event) {
           if (event.type === 'done') return false;
+          if (event.type === 'error') {
+            // Pi can mistake a gateway's "Provider returned error" or a token count of 500 for a transient failure.
+            const { reason } = modelFailure(event.error.errorMessage);
+            if (reason === 'authentication' || reason === 'quota' || reason === 'request_rejected') return true;
+          }
           // Pi may already have revised the shared partial by the time we read a queued delta.
           if (event.type === 'text_delta' && event.delta.length > 0) return true;
           if (event.type === 'text_end' && event.content.length > 0) return true;

@@ -62,3 +62,29 @@ it.each([
   vi.stubEnv(name, value);
   await expect(apiProviders([id])).rejects.toThrow(message);
 });
+
+it.each([
+  [gemini, 400, { code: 400, status: 'INVALID_ARGUMENT', message: 'API key not valid.', details: [{ reason: 'API_KEY_INVALID' }] }, 'authentication', 1],
+  [gemini, 429, { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota, check your billing details.' }, 'quota', 1],
+  [gemini, 429, { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Resource has been exhausted.' }, 'rate_limit', 3],
+  [claude, 400, { type: 'invalid_request_error', message: 'Set max_tokens above 500.' }, 'request_rejected', 1],
+  [claude, 400, { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }, 'quota', 1],
+  [routed, 402, { code: 402, message: 'This request requires more credits. You requested up to 500 tokens.' }, 'quota', 1],
+  ['openrouter/openai/gpt-5.4', 403, { code: 403, message: 'Provider returned error', metadata: { raw: 'Access denied' } }, 'request_rejected', 1],
+  [routed, 404, { code: 404, message: 'No endpoints found matching your data policy.' }, 'request_rejected', 1],
+  [routed, 429, { code: 429, message: 'Rate limit exceeded: free-models-per-day.' }, 'quota', 1]
+] as const)('handles %s HTTP %i (%j) without exposing the provider response', async (model, status, error, reason, attempts) => {
+  using post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+    error: { ...error, message: error.message + ' SECRET_MARKER' }
+  }, { status }));
+  using log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const runtime = await open({ apiModels: [model] });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Hello', 'one');
+  await vi.waitFor(async () => expect((await runtime.get(id)).status).toBe('failed'), { timeout: 4000 });
+  const chat = await runtime.get(id);
+  expect(JSON.stringify([chat, log.mock.calls])).not.toContain('SECRET_MARKER');
+  expect.soft(post).toHaveBeenCalledTimes(attempts);
+  expect.soft(chat).toMatchObject({ error: 'model error', failureReason: reason });
+  expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ event: 'model_request_failed', status, reason });
+});
