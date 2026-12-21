@@ -997,6 +997,38 @@ for (const operation of ['messages', 'history']) {
   });
 }
 
+test('reads a live delegated transcript from one stream and checks the session when it fails', async ({page,harness}) => {
+  const [parent, child] = await seedChats(page.request, harness, ['Review a patch', 'Check caching']);
+  parent.delegations = [{conversationId:child.id, assignmentId:'97', title:child.title, status:'running'}];
+  const path = harness.url + '/api/v1/conversations/' + child.id;
+  await expect(await page.request.post(path + '/messages', {
+    headers:{Origin:harness.origin}, data:{requestId:'cache', text:'Check the new cache.'}
+  })).toBeOK();
+  const stream = path + '/events?delta=1';
+  const requests: string[] = [];
+  let expired = false;
+  await page.route(url => url.href === path || url.href === stream, route => {
+    requests.push(route.request().url());
+    return expired ? route.fulfill({status:401, json:{error:'Session expired.'}}) : route.continue();
+  });
+  await openSnapshot(page, harness, parent);
+  const toggle = page.getByRole('button', {name:/Check caching transcript/});
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(requests).toEqual([]);
+  await toggle.click();
+  await expect(page.getByText('Check the new cache.', {exact:true})).toBeVisible();
+  expect(requests).toEqual([stream]);
+  const closed = page.waitForEvent('requestfailed', req => req.url() === stream);
+  await toggle.click();
+  expect((await closed).failure()?.errorText).toMatch(/abort/i);
+
+  expired = true;
+  await toggle.click();
+  await expect(page.getByLabel('Access token')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Session expired.');
+  expect(requests.filter(url => url === path)).toHaveLength(1);
+});
+
 test('opens a live delegated transcript and keeps it readable after completion and reload', async ({page,harness}) => {
   const [parent] = await seedChats(page.request, harness, ['Review a patch']);
   const delegation = {conversationId:'98765', assignmentId:'97', title:'Review the patch', status:'running' as const};
@@ -1011,6 +1043,8 @@ test('opens a live delegated transcript and keeps it readable after completion a
   let loadFailure = true;
   await streamSnapshot(page, parent);
   await streamSnapshot(page, child);
+  await page.route('**/conversations/' + child.id + '/events?delta=1', route =>
+    loadFailure ? route.fulfill({status:503, body:'Restarting'}) : route.fallback());
   await page.route('**/conversations/' + child.id, route => {
     reads++;
     return loadFailure
@@ -1024,6 +1058,7 @@ test('opens a live delegated transcript and keeps it readable after completion a
   expect(reads).toBe(0);
   await toggle.click();
   await expect(transcript.getByRole('alert')).toContainText('Transcript temporarily unavailable.');
+  expect(reads).toBe(1);
   loadFailure = false;
   await transcript.getByRole('button', {name:'Retry'}).click();
   await expect(transcript.getByText('Reading the patch.')).toBeVisible();

@@ -14,6 +14,7 @@
   let error = $state('');
   let paging = $state(false);
   let retry = $state(0);
+  let reconnecting = $state(false);
   let mounted = true;
   onDestroy(() => { mounted = false; });
 
@@ -21,27 +22,27 @@
     if (!handleUnauthorized(cause)) error = cause instanceof Error ? cause.message : 'Could not load the transcript.';
   }
   $effect(() => {
-    const path = 'conversations/' + id;
-    const subscribe = live;
+    void retry;
+    error = '';
+    reconnecting = false;
+    if (!live) return;
+    return watchConversation(id, next => {
+      reconnecting = false;
+      error = '';
+      transcript.apply(next);
+    }, () => { reconnecting = true; error = 'Reconnecting to the transcript…'; },
+    () => { reconnecting = false; error = 'Reload to use this server version.'; });
+  });
+
+  // The stream starts with a full snapshot. On a sustained failure, a GET also
+  // exposes HTTP errors (including 401) that EventSource hides.
+  $effect(() => {
+    if (live && !reconnecting) return;
     void retry;
     const signal = getAbortSignal();
-    let stopWatching: (() => void) | undefined;
-    error = '';
-    async function load() {
-      try {
-        const first = await request<ConversationSnapshot>(path, { signal });
-        if (signal.aborted) return;
-        transcript.apply(first);
-        if (!subscribe) return;
-        stopWatching = watchConversation(id, next => {
-          error = '';
-          transcript.apply(next);
-        }, () => { error = 'Reconnecting to the transcript…'; },
-        () => { error = 'Reload to use this server version.'; });
-      } catch (cause) { if (!signal.aborted) report(cause); }
-    }
-    void load();
-    return () => stopWatching?.();
+    request<ConversationSnapshot>('conversations/' + id, { signal }).then(next => {
+      if (!signal.aborted) transcript.apply(next);
+    }).catch(cause => { if (!signal.aborted) report(cause); });
   });
 
   async function loadEarlier() {
