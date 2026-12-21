@@ -148,7 +148,7 @@ it('matches equivalent one-off times on retry without rounding or bypassing vali
   const later = await create(':00.1');
   expect(later.nextRunAt).toBe(first.nextRunAt + 100);
   expect(await create(':00.100')).toEqual(later);
-  await expect(create(':00.0000')).rejects.toThrow(/unambiguous/);
+  await expect(create(':00.0000')).rejects.toThrow(/valid local date and time/);
   expect(await test.list()).toHaveLength(2);
 });
 

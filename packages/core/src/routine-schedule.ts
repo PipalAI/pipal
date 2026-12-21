@@ -23,11 +23,22 @@ export function validateTimezone(timezone: string) {
 export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
   validateTimezone(schedule.timezone);
   if (schedule.kind === 'once') {
+    const { localTime, timezone } = schedule;
+    let local: Temporal.PlainDateTime | undefined;
     let at: number;
     try {
-      if (!localTimePattern.test(schedule.localTime)) throw new RangeError();
-      at = Temporal.PlainDateTime.from(schedule.localTime).toZonedDateTime(schedule.timezone, { disambiguation: 'reject' }).epochMilliseconds;
-    } catch { throw new RuntimeError(400, 'Choose an unambiguous local date and time in this timezone.'); }
+      if (!localTimePattern.test(localTime)) throw new RangeError();
+      local = Temporal.PlainDateTime.from(localTime);
+      at = local.toZonedDateTime(timezone, { disambiguation: 'reject' }).epochMilliseconds;
+    } catch {
+      if (!local) throw new RuntimeError(400, 'Enter a valid local date and time (YYYY-MM-DDTHH:mm) without a UTC offset.');
+      const earlier = local.toZonedDateTime(timezone, { disambiguation: 'earlier' });
+      if (!earlier.toPlainDateTime().equals(local)) {
+        throw new RuntimeError(400, `This local time does not exist in ${timezone}. Choose a different time.`);
+      }
+      const later = local.toZonedDateTime(timezone, { disambiguation: 'later' });
+      throw new RuntimeError(400, `This local time occurs twice in ${timezone}. Switch to UTC to choose between ${earlier.toInstant()} and ${later.toInstant()}.`);
+    }
     if (at <= now) throw new RuntimeError(400, 'Choose a time in the future.');
     return at;
   }

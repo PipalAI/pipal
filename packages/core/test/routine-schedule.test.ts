@@ -9,8 +9,12 @@ it('resolves one-off local times and rejects missing or ambiguous daylight-savin
   expect(next('2027-03-15T09:00')).toBe(at('2027-03-15T13:00:00Z'));
   expect(next('2027-03-15T09:00', 'Asia/Kolkata')).toBe(at('2027-03-15T03:30:00Z'));
   expect(next('2027-03-15T09:00:59.999')).toBe(at('2027-03-15T13:00:59.999Z'));
-  for (const time of ['2027-03-14T02:30', '2027-11-07T01:30', '2027-02-31T12:00', '2027-05-04T12:00Z', '2027-03-15T09:00:60']) {
-    expect(() => next(time)).toThrow(/unambiguous/);
+  expect(() => next('2027-03-14T02:30')).toThrow(/does not exist in America\/New_York/);
+  expect(() => next('2027-11-07T01:30')).toThrow(/occurs twice.*2027-11-07T05:30:00Z.*2027-11-07T06:30:00Z/);
+  expect(() => next('2027-04-04T01:45', 'Australia/Lord_Howe')).toThrow(/2027-04-03T14:45:00Z.*2027-04-03T15:15:00Z/);
+  expect(() => next('2027-10-03T02:15', 'Australia/Lord_Howe')).toThrow(/does not exist/);
+  for (const time of ['2027-02-31T12:00', '2027-05-04T12:00Z', '2027-03-15T09:00:60']) {
+    expect(() => next(time)).toThrow(/valid local date and time/);
   }
   expect(() => next('2026-01-01T00:00')).toThrow(/future/);
   expect(() => next('2027-03-15T09:00', 'Mars/Olympus')).toThrow(/timezone/);
