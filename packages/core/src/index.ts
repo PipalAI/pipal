@@ -749,8 +749,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const current = selectedModel(agent, patch.expectedModel);
           const modelId = patch.model ?? current;
           modelChanged = modelId !== current;
-          if (modelChanged && activeDelegations(meta).length) {
-            throw new RuntimeError(409, 'Finish or cancel all delegated tasks before switching models.');
+          if (modelChanged) {
+            if (activeDelegations(meta).length) throw new RuntimeError(409, 'Finish or cancel all delegated tasks before switching models.');
+            // Pi can still retry a summary after the reply or a delegated task has finished.
+            for (const chat of [conv.id, ...(meta.delegations ?? []).map(task => task.child)]) {
+              if ((await tx.doc(LiveDoc, chat)).compactions?.length) {
+                throw new RuntimeError(409, 'Wait for earlier messages to finish summarizing before switching models.');
+              }
+            }
           }
           await configure(tx, conv.id, modelSettings(modelId, patch.thinkingLevel, agent.thinkingLevel));
         }

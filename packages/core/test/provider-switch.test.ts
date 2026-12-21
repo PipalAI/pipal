@@ -1,7 +1,8 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { getCurrentSystemPrompt } from '@earendil-works/pi-ai/utils/transcript';
+import { configure, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import * as api from '../src/api-models.ts';
 import { runtimeFixture } from './runtime-fixture.ts';
@@ -112,4 +113,59 @@ it('does not dispatch a title to the old provider when its auth finishes after a
   }
   await vi.waitFor(async () => expect((await runtime.get(id)).title).toBe('Fifth turn title'));
   expect([a.state.callCount, b.state.callCount]).toEqual([1, 5]);
+});
+
+it.each(['chat', 'completed delegate'])('waits for a background summary in the %s before switching providers', async where => {
+  const { a, b } = providers();
+  const setup = defineExtension({ name: 'test.summary', tools: [defineTool({
+    name: 'prepare_summary', description: 'Make a short fixture eligible for compaction.', parameters: obj({}),
+    async execute(_args, api, ctx) {
+      await api.commit(tx => configure(tx, api.conversationId, {
+        compaction: { keepRecentTokens: 1, backgroundTokens: 128000 }
+      }), ctx);
+      return {};
+    }
+  })] });
+  const release = Promise.withResolvers<void>();
+  let summaries = 0;
+  const step: FauxResponseFactory = async ({ messages }) => {
+    if (getCurrentSystemPrompt(messages).includes('context summarization assistant')) {
+      if (++summaries === 1) return fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503: Service unavailable' });
+      await release.promise;
+      return done('Saved summary.');
+    }
+    return messages.some(m => m.role === 'toolResult') ? done() : tool('prepare_summary', {});
+  };
+  const child = where === 'completed delegate';
+  a.setResponses([...(child ? [tool('delegate', { task: 'review' })] : []), step, step, step, step, step]);
+  const runtime = await open({ extensions: [setup] });
+  const { id } = await runtime.create({ title: 'Original' });
+  const change = () => runtime.configure(id, { model: second, expectedModel: first, title: 'Updated' });
+  await runtime.submit(id, 'start', 'one');
+  let chat: string;
+  try {
+    chat = await vi.waitFor(async () => {
+      const parent = await runtime.get(id);
+      expect(parent.status).toBe('idle');
+      if (child) expect(parent.delegations?.[0].status).toBe('completed');
+      const chat = child ? parent.delegations![0].conversationId : id;
+      expect((await runtime.get(chat)).compactions?.[0]).toMatchObject({ blocking: false, attempt: 2 });
+      return chat;
+    }, { timeout: 3000 });
+    await expect(change()).rejects.toMatchObject({ status: 409 });
+    expect(await runtime.configure(id, { model: first, thinkingLevel: 'high' })).toMatchObject({ model: first, title: 'Original' });
+  } finally { release.resolve(); }
+  await vi.waitFor(async () => expect((await runtime.get(chat)).messages.some(m => m.text.includes('Saved summary.'))).toBe(true));
+  expect(summaries).toBe(2);
+  expect(await change()).toMatchObject({ model: second, title: 'Updated' });
+  // The new provider can receive its own summary as well as the next request.
+  b.setResponses([done(), done()]);
+  const before = a.state.callCount;
+  await runtime.submit(id, 'new context', 'two', { expectedModel: second });
+  await vi.waitFor(async () => {
+    const state = await runtime.get(id);
+    expect(state.status).toBe('idle');
+    expect(state.compactions).toBeUndefined();
+  });
+  expect(a.state.callCount).toBe(before);
 });
