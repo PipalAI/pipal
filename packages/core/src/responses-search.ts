@@ -59,7 +59,7 @@ export class ResponsesSearch extends HostedSearchAdapter {
 
   // Read provider events before Pi normalizes them to text, reasoning and local tool calls.
   // Some deployments include action details or citations only in the terminal response.
-  observe(value: unknown): void {
+  protected onEvent(value: unknown): void {
     const event = record(value);
     switch (event.type) {
       case 'response.created':

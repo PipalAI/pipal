@@ -107,9 +107,7 @@ function streamWithSearch<T extends StreamOptions>(
     async onProviderStreamEvent(event, model) {
       if (options?.onProviderStreamEvent) await options.onProviderStreamEvent(event, model);
       // An annotation can be the last event before Stop. Wake Pi even if no more text arrives.
-      const { searches, sources } = search.metadata;
-      search.observe(event);
-      if (search.metadata.searches !== searches || search.metadata.sources !== sources) publish();
+      if (search.observe(event)) publish();
     }
   } as T);
 

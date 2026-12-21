@@ -29,7 +29,7 @@ export class DeepSeekSearch extends HostedSearchAdapter {
     this.setCall(index, search);
   }
 
-  observe(chunk: unknown): void {
+  protected onEvent(chunk: unknown): void {
     const { choices } = record(chunk);
     if (!Array.isArray(choices)) return;
     const choice = record(choices[0]);

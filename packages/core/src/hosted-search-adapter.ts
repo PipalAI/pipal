@@ -28,10 +28,21 @@ export function searchAction(value: unknown) {
 export abstract class HostedSearchAdapter {
   /** Preserve any existing search settings. Return undefined when this request cannot use hosted search. */
   abstract toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]): readonly unknown[] | undefined;
-  abstract observe(event: unknown): void;
+  protected abstract onEvent(event: unknown): void;
 
   readonly metadata: HostedSearchMetadata = {};
-  private citations = new Map<string, WebSource>();
+  private citations?: Map<string, WebSource>;
+  private sourcesChanged = false;
+
+  // Publish at most one list per event, even for a snapshot with hundreds of links.
+  observe(event: unknown) {
+    const previous = this.metadata.searches;
+    this.onEvent(event);
+    if (!this.sourcesChanged) return previous !== this.metadata.searches;
+    this.sourcesChanged = false;
+    this.metadata.sources = [...this.citations!.values()];
+    return true;
+  }
 
   protected setCall(index: number, call: WebSearchActivity) {
     const calls = this.metadata.searches ?? [];
@@ -45,11 +56,11 @@ export abstract class HostedSearchAdapter {
 
   protected cite(value: unknown, label?: unknown) {
     const url = text(value);
-    if (!url || !isCitationUrl(url)) return;
-    const previous = this.citations.get(url);
-    const title = text(label) ?? previous?.title;
-    if (previous && title === previous.title) return;
-    this.citations.set(url, { url, ...(title && { title }) });
-    this.metadata.sources = [...this.citations.values()];
+    if (!url) return;
+    const previous = this.citations?.get(url);
+    const title = text(label);
+    if (previous ? !title || previous.title === title : !isCitationUrl(url)) return;
+    (this.citations ??= new Map()).set(url, { url, ...(title && { title }) });
+    this.sourcesChanged = true;
   }
 }
