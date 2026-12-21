@@ -1,11 +1,11 @@
 const region = '[data-pipal-region="transcript"]';
 const skip = '.speaker,.actions,.code-bar,.visually-hidden,[aria-hidden="true"],.delegate-transcript,.sent-files img,.sent-files small';
 const rows = 'article[data-message-id], details.tool-activity, details.tool-group';
-const mainFlow = transcript => transcript?.querySelector(':scope > .transcript-flow');
+const hasArea = rect => rect.width && rect.height;
 
 function closedDetailsBody(node) {
   const parent = node.parentElement;
-  return parent?.matches('details:not([open])') && node !== parent.querySelector(':scope > summary');
+  return parent?.localName === 'details' && !parent.open && node !== parent.querySelector(':scope > summary');
 }
 
 function speaker(row) {
@@ -30,23 +30,33 @@ export function captureSelection(conversationId) {
   if (!selection?.rangeCount || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
   const transcript = document.querySelector(region);
-  if (!transcript || !transcript.contains(range.startContainer) || !transcript.contains(range.endContainer)) return null;
-  const flow = mainFlow(transcript);
+  if (!transcript?.contains(range.commonAncestorContainer)) return null;
+  const flow = transcript.querySelector(':scope > .transcript-flow');
   if (!flow) return null;
+  // Walk just the selected siblings, even when the range spans several messages.
+  let row = range.startContainer;
+  if (!flow.contains(row)) row = flow.firstChild;
+  else if (row === flow) row = flow.childNodes[range.startOffset];
+  while (row && row.parentNode !== flow) row = row.parentNode;
   const parts = [];
-  let gap = 0;
-  // A selection within one message needs only its top-level row, even in a long chat.
-  const common = range.commonAncestorContainer;
-  const single = (common.nodeType === 1 ? common : common.parentElement)?.closest('.transcript-flow > *');
-  for (const row of single?.parentElement === flow ? [single] : flow.children) {
+  let gap = 0, first, last;
+  for (; row && range.intersectsNode(row); row = row.nextSibling) {
+    if (row.nodeType !== 1) continue;
     if (row.classList.contains('history-gap')) gap = parts.length;
-    if (!row.matches(rows) || !range.intersectsNode(row)) continue;
+    if (!row.matches(rows)) continue;
+    if (!last) {
+      // A scroll can move the selection out of view. Check before converting it.
+      const rects = range.getClientRects();
+      last = Array.prototype.findLast.call(rects, hasArea);
+      if (!last || last.bottom < 0 || last.top > innerHeight) return null;
+      first = Array.prototype.find.call(rects, hasArea);
+    }
     // Touching a row at a range endpoint can leave Markdown structure (such
     // as an empty table cell) even when none of its content was selected.
     let hasContent = false;
     const text = toMarkdown(row, {
       skip: node => {
-        if (!range.intersectsNode(node) || node.matches(skip) || closedDetailsBody(node)) return true;
+        if ((node !== row && !range.intersectsNode(node)) || node.matches(skip) || closedDetailsBody(node)) return true;
         const { display, visibility } = getComputedStyle(node);
         if (display === 'none' || visibility !== 'visible') return true;
         if (node.matches('img,hr')) hasContent = true;
@@ -69,9 +79,6 @@ export function captureSelection(conversationId) {
   const anchored = parts.find(part => part.id);
   source.hash = anchored ? 'message-' + anchored.id : '';
   const title = document.querySelector('[data-pipal-region="header"] h1')?.textContent || 'Conversation';
-  const rects = [...range.getClientRects()].filter(rect => rect.width && rect.height);
-  const first = rects[0], last = rects.at(-1);
-  if (!last || last.bottom < 0 || last.top > innerHeight) return null;
   return {
     conversationId,
     body: parts.map(p => parts.length > 1 && p.name ? '**' + p.name + ':**\n' + p.text : p.text).join('\n\n'),
@@ -100,10 +107,8 @@ const BLOCK = new Set([
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 // Spaces around emphasis go outside its markers: "a<b> b </b>c" is "a **b** c".
-const wrapIn = (text, mark, end = mark) => {
-  const [, lead, inner, trail] = text.match(/^(\s*)([\s\S]*?)(\s*)$/);
-  return inner ? `${lead}${mark}${inner}${end}${trail}` : text;
-};
+const innerText = /\S(?:.*\S)?/s;
+const wrapIn = (text, mark, end = mark) => text.replace(innerText, (inner) => mark + inner + end);
 function backticks(text, minimum) {
   let size = minimum;
   for (const [run] of text.matchAll(/`+/g)) size = Math.max(size, run.length + 1);
@@ -116,7 +121,7 @@ const codeSpan = (text) => {
   return ticks.length > 1 ? `${ticks} ${t} ${ticks}` : `${ticks}${t}${ticks}`;
 };
 // A paragraph's lines, each with its spaces evened out.
-const tidy = (text) => text.split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").replace(/^\n+|\n+$/g, "");
+const tidy = (text) => text.split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").trim();
 
 /**
  * Serialize a selected transcript block. Keep the original ancestors for partial selections.
@@ -156,9 +161,8 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       case "A": {
         const label = contents(n);
         const to = linkTarget(n, "href");
-        if (!to || !label.trim()) return label;
-        const [, lead, words, trail] = label.match(/^(\s*)([\s\S]*?)(\s*)$/);
-        return `${lead}${words === to ? to : `[${words.replace(/\n/g, " ")}](${to})`}${trail}`;
+        if (!to) return label;
+        return label.replace(innerText, (inner) => inner === to ? to : `[${inner.replace(/\n/g, " ")}](${to})`);
       }
       case "IMG": {
         const alt = oneLine((n.getAttribute("alt") ?? "").replace(/[[\]]/g, ""));
@@ -174,8 +178,8 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
     const out = [];
     let para = "";
     const flush = () => {
-      const p = tidy(para);
-      if (p.trim()) out.push(p);
+      const p = para && tidy(para);
+      if (p) out.push(p);
       para = "";
     };
     for (const c of n.childNodes) {
@@ -214,13 +218,13 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
   }
 
   function codeBlock(pre) {
+    const body = contents(pre, true).replace(/^\n+/, "").trimEnd();
+    if (!body) return [];
     const code = Array.from(pre.childNodes).find((c) => c.nodeType === 1 && tag(c) === "CODE");
     const classes = `${(code ?? pre).getAttribute("class") ?? ""} ${pre.getAttribute("class") ?? ""}`;
     const toolbar = pre.previousElementSibling;
     const pipalLanguage = toolbar?.classList.contains("code-bar") ? toolbar.firstElementChild?.textContent : "";
     const lang = classes.match(/(?:^|\s)lang(?:uage)?-([\w+#.-]+)/)?.[1] || pre.getAttribute("data-lang") || pipalLanguage || "";
-    const body = contents(pre, true).replace(/^\n+/, "").replace(/\s+$/, "");
-    if (!body.trim()) return [];
     const fence = backticks(body, 3);
     return [`${fence}${lang}\n${body}\n${fence}`];
   }
@@ -302,10 +306,9 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       }
     };
     collect(n);
-    const width = Math.max(0, ...rows.map((r) => r.length));
-    if (!width) return [];
+    if (!rows.length) return [];
     const line = (cells, fallback = "") => {
-      const columns = Array.from({ length: width - firstColumn }, (_, i) => cells[firstColumn + i] ?? fallback);
+      const columns = Array.from({ length: separator.length - firstColumn }, (_, i) => cells[firstColumn + i] ?? fallback);
       return `| ${columns.join(" | ")} |`;
     };
     const lines = rows.map((row) => line(row));

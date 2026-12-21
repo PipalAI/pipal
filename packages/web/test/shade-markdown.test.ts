@@ -33,6 +33,16 @@ test('visits each element once while keeping literal code and choosing longer de
   assert.equal(markdown, 'See `` a`b ``\n\n````js\n   ```\nliteral \nend\n````');
 });
 
+test('keeps whitespace outside marks and links while preserving deep code indentation', () => {
+  const indent = ' '.repeat(8192);
+  const row = element('article', [
+    element('p', ['See', element('strong', [' x ']),
+      element('a', ['a', element('br', []), 'b '], { href: 'https://example.com/doc' }), 'here']),
+    element('pre', ['\n' + indent + 'value  \n'])
+  ]);
+  assert.equal(toMarkdown(row), 'See **x** [a b](https://example.com/doc) here\n\n```\n' + indent + 'value\n```');
+});
+
 test('retains exponents and subscripts when quoting a numbered step', () => {
   const step = element('li', ['2', element('sup', ['10']), ' and H', element('sub', ['2']), 'O']);
   assert.equal(toMarkdown(element('ol', [step], { start: '3' })), '3. 2<sup>10</sup> and H<sub>2</sub>O');

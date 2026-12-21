@@ -78,6 +78,34 @@ test('marks an unloaded interval when a note spans a message link and the latest
   expect((await clip(page, 'to', 0, 'to', 5)).body).toBe('Later');
 });
 
+test('bounds capture to selected rows when the range starts between messages', async ({ page }) => {
+  await fixture(page, `
+    <article data-message-id="1">One</article>
+    <article data-message-id="2">Two</article><!-- separator -->
+    <article data-message-id="3">Three</article>
+    <article data-message-id="4">Four</article>`, '');
+  const bodies = await page.evaluate(async () => {
+    const { captureSelection } = await import(new URL('/notes/capture.js', location.href).href);
+    const flow = document.querySelector<HTMLElement>('.transcript-flow')!;
+    const range = new Range();
+    range.setStartBefore(flow.children[1]);
+    range.setEndAfter(flow.children[2]);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const middle = captureSelection().body;
+    range.selectNode(flow);
+    const all = captureSelection().body;
+    flow.style.transform = 'translateY(200vh)';
+    return [middle, all, captureSelection()];
+  });
+  expect(bodies).toEqual([
+    '**Message:**\nTwo\n\n**Message:**\nThree',
+    ['One', 'Two', 'Three', 'Four'].map(text => '**Message:**\n' + text).join('\n\n'),
+    null
+  ]);
+});
+
 test('captures a workspace switch and a routine in its original workspace', async ({ page }) => {
   const change = 'Workspace changed from Docker to This machine · My project.';
   await fixture(page, `
