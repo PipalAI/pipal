@@ -77,19 +77,24 @@ async function pageText(page: PDFPageProxy, remaining: number) {
   return text.trim();
 }
 
-function matchingNeighbours(canvas: Canvas) {
+function preferPng(canvas: Canvas) {
   const { width, height } = canvas;
-  if (width < 2) return 1;
+  if (width < 2) return true;
   const ctx = canvas.getContext('2d');
-  let matches = 0;
+  const pairs = (width - 1) * Math.ceil(height / 8);
+  let matches = 0, remaining = pairs;
   for (let y = 0; y < height; y += 8) {
     const { data } = ctx.getImageData(0, y, width, 1);
     const pixels = new Uint32Array(data.buffer, data.byteOffset, width);
     for (let x = 1; x < width; x++) {
       if (pixels[x] === pixels[x - 1]) matches++;
     }
+    // Stop once the remaining rows cannot change the decision.
+    remaining -= width - 1;
+    if (matches / pairs >= minMatchingNeighbours) return true;
+    if ((matches + remaining) / pairs < minMatchingNeighbours) break;
   }
-  return matches / ((width - 1) * Math.ceil(height / 8));
+  return false;
 }
 
 function pngChunk(type: string, data: Buffer = Buffer.alloc(0)) {
@@ -145,7 +150,7 @@ async function renderPage(page: PDFPageProxy): Promise<Extract<PdfPart, { type: 
   const canvas = createCanvas(Math.max(1, Math.round(viewport.width)), Math.max(1, Math.round(viewport.height)));
   // PDF.js types describe the browser canvas. The Node build uses this same native canvas implementation.
   await page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport }).promise;
-  const png = matchingNeighbours(canvas) >= minMatchingNeighbours ? encodePng(canvas) : undefined;
+  const png = preferPng(canvas) ? encodePng(canvas) : undefined;
   const keepPng = png !== undefined && png.length <= maxPngBytes;
   const mimeType = keepPng ? 'image/png' : 'image/jpeg';
   const bytes = keepPng ? png : canvas.encodeSync('jpeg', 85);
