@@ -260,7 +260,7 @@ The response gives the routine's `revision`, `state`, `nextRunAt` in Unix millis
 
 ### Service-change routines
 
-The **When a local service changes state** option uses `pipal.system-diagnostics` on Linux with systemd or macOS with launchd. Choose one service on the Pipal host and the **System** or **User** scope. System is the default. Send a `condition` with `create_routine`, `update_routine`, or the routine API. The existing cron schedule sets how often to check. This example checks every five minutes.
+The **On service state change** option uses `pipal.system-diagnostics` on Linux with systemd or macOS with launchd. Choose one service on the Pipal host and the **System** or **User** scope. System is the default. Send a `condition` with `create_routine`, `update_routine`, or the routine API. The existing cron schedule sets how often to check. This example checks every five minutes.
 
 ```json
 {
