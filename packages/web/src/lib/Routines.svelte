@@ -1,28 +1,29 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import type { Routine, RoutineGroup, RoutineInput } from '@pipal/core/contracts';
+  import type { Draft } from './attachments';
   import { api, ApiError, getUnauthorizedHandler, request } from './api';
   import Icon from './Icon.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, documentVisible, workspace, once, draft, serviceChecks, close, manageChat, openChat, scheduled }: {
+  let { id, title, archived, documentVisible, workspace, draft, serviceChecks, close, manageChat, openChat, scheduled }: {
     id: string; title: string; archived: boolean; documentVisible: boolean;
-    workspace?: { revision: number; name: string }; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
+    workspace?: { revision: number; name: string }; draft?: Draft; serviceChecks: boolean; close: () => void;
     manageChat: (group: RoutineGroup) => void;
     openChat: (group: RoutineGroup, messageId?: string) => void;
-    scheduled: (id: string, prompt: string) => void;
+    scheduled: (id: string, draft: Draft) => void;
   } = $props();
   const handleUnauthorized = getUnauthorizedHandler();
   let dialog: HTMLDialogElement;
   let heading: HTMLHeadingElement;
   // Keep the ID and workspace revision across retries, even if the chat stream reports a switch.
-  type Editor = { id: string; initial?: Routine; once?: boolean; workspaceRevision?: number };
-  function newRoutine(once = false): Editor {
-    return { id: crypto.randomUUID(), once, workspaceRevision: workspace?.revision };
+  type Editor = { id: string; initial?: Routine; draft?: Draft; workspaceRevision?: number };
+  function newRoutine(draft?: Draft): Editor {
+    return { id: crypto.randomUUID(), draft, workspaceRevision: workspace?.revision };
   }
-  let editor = $state.raw<Editor | undefined>(untrack(() => once ? newRoutine(true) : undefined));
+  let editor = $state.raw<Editor | undefined>(untrack(() => draft ? newRoutine(draft) : undefined));
   let groups = $state.raw<RoutineGroup[]>();
   let deleting = $state.raw<Routine>();
   let busy = $state(false);
@@ -87,6 +88,7 @@
     error = undefined; deleting = undefined;
   }
   async function cancelEdit() {
+    if (editor?.draft) return dialog.close();
     const routine = editor?.initial?.id;
     error = undefined; editor = undefined;
     await tick();
@@ -127,13 +129,12 @@
   }
   async function save(input: RoutineInput) {
     if (!editor) return;
-    const { id: routine, initial, once, workspaceRevision } = editor;
+    const { id: routine, initial, draft, workspaceRevision } = editor;
     const chat = id;
     const saved = await mutate(routine, () => initial
       ? api<Routine>(path + '/' + routine, 'PUT', { ...input, revision: initial.revision })
       : api<Routine>(path, 'POST', { ...input, id: routine, workspaceRevision }));
-    // Schedule message takes the composer's text, so sending it again would repeat it.
-    if (saved && once) scheduled(chat, input.prompt);
+    if (saved && draft) scheduled(chat, draft);
   }
   // After a conflicting change the editor keeps what was typed until the user reloads the routine as it is now.
   async function reload() {
@@ -158,7 +159,7 @@
   oncancel={event => { if (editor && dirty) event.preventDefault(); }}
   onclose={event => { if (event.currentTarget.isConnected && !event.currentTarget.open) close(); }}>
   <div class="heading"><span class="heading-icon"><Icon name="calendar"/></span><div class="heading-text">
-    <h2 id="routines-title" tabindex="-1" bind:this={heading}>{!editor ? (id ? 'Routines' : 'All routines') : editor.initial ? 'Edit routine' : editor.once ? 'Schedule message' : 'New routine'}</h2>
+    <h2 id="routines-title" tabindex="-1" bind:this={heading}>{!editor ? (id ? 'Routines' : 'All routines') : editor.initial ? 'Edit routine' : editor.draft ? 'Schedule message' : 'New routine'}</h2>
     {#if id}<p class="chat-title" title={title}>{title}</p>{/if}
   </div>
     <button class="dialog-close" aria-label="Close routines" onclick={() => { dialog.close(); close(); }}><Icon name="close"/></button>
@@ -179,7 +180,7 @@
   {#if editor}
     <!-- A reloaded routine starts a new editor, which compares its input with the routine as it is now. -->
     {#key editor.initial}
-      <RoutineEditor initial={editor.initial} once={!!editor.once} draft={editor.once ? draft : ''} {serviceChecks} {busy} bind:dirty {save} cancel={cancelEdit}/>
+      <RoutineEditor initial={editor.initial} draft={editor.draft} {serviceChecks} {busy} bind:dirty {save} cancel={cancelEdit}/>
     {/key}
   {:else}
     {#if !groups && !stale}<p role="status">Loading routines…</p>

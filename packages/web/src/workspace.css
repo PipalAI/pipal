@@ -259,6 +259,8 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .extension-actions:empty { display:none; }
 .send-controls { margin-inline-start:auto; flex:none; }
 .send { height:var(--composer-control); width:var(--composer-control); flex:none; padding:0; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
+.send.schedule { border:0; background:transparent; color:var(--muted); }
+.send.schedule:hover { background:var(--tint); color:var(--pipal-foreground); }
 .primary.send:disabled { background:color-mix(in srgb,var(--pipal-accent) 40%,var(--pipal-background)); color:var(--pipal-background); }
 .steer,.stop { width:auto; padding:0 10px; font:600 .75rem var(--pipal-font); }
 @container (max-width:23rem) {

@@ -2,7 +2,7 @@ import type { AttachmentInput, ConversationSnapshot } from '@pipal/core/contract
 import { api, ApiError } from './api';
 import { uploadAttachment, type Draft, type DraftSettings } from './attachments';
 import { browserTimezone } from './dates';
-import { messageDigest, type Drafts } from './drafts';
+import { draftTitle, messageDigest, type Drafts } from './drafts';
 
 const sendTimeout = 30_000;
 const setupTimeoutMessage = 'Chat setup timed out. Try sending again.';
@@ -35,7 +35,7 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   workspaceRevision?: number) {
   if (drafts.get('') !== draft) return;
   const text = draft.text.trim();
-  const title = (text || draft.attachments[0].name).split(/\r?\n/, 1)[0].slice(0, 72);
+  const title = draftTitle(text || draft.attachments[0].name);
   const attempt = draft.creation;
   const sameBinding = attempt && attempt.project === settings.project && attempt.location === settings.location;
   const creation = sameBinding ? attempt : { ...settings, title, autoTitle: true, requestId: crypto.randomUUID() };

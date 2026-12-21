@@ -232,10 +232,9 @@
     workspace.choose({ id: conversationId, archived }, messageId ? '#message-' + messageId : '');
     if (!messageId) workspace.jumpTo('approval');
   }
-  // Schedule message takes the composer's text, which should then not be sent as well.
-  function clearScheduledDraft(id: string, text: string) {
-    const saved = drafts.get(id);
-    if (saved?.text === text) drafts.set(id, { ...saved, text: '' });
+  // The editor may have changed the prompt. Only consume the original text-only draft.
+  function clearScheduledDraft(id: string, source: typeof draft) {
+    if (!source.attachments.length && drafts.get(id) === source) drafts.delete(id);
   }
 </script>
 
@@ -339,7 +338,7 @@
           workspace={runtime.managed ? { revision: selectedRow?.workspaceRevision ?? 0, name: workspaceLabel(workspaceChoice ?? 'none', project) } : undefined}
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={openRoutineRun}
-          once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
+          draft={panel === 'schedule' ? draft : undefined} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
           close={() => panel = null}/>
       {:catch}{@render dialogLoadError()}{/await}
     {/key}

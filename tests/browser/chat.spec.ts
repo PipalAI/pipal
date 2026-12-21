@@ -3040,6 +3040,37 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(composer).toHaveValue('Unsent in the other chat');
 });
 
+test('schedules draft text directly without losing attached files or sending the draft', async ({ page, harness, message }) => {
+  const [chat] = await seedChats(page.request, harness, ['Operations']);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  const schedule = page.getByRole('button', { name: 'Schedule message', exact: true });
+  await expect(message).toBeVisible();
+  await expect(schedule).toHaveCount(0);
+  const draft = 'Review deployment status\nFocus on the latest rollout.';
+  await message.fill(draft);
+  await schedule.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Review deployment status');
+  await expect(dialog.getByLabel('Local date and time')).toBeFocused();
+  await expect(dialog.getByLabel('Prompt', { exact: true })).toHaveValue(draft);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(message).toHaveValue(draft);
+  await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
+    name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('Private notes')
+  });
+  await expect(page.getByRole('button', { name: 'Remove unsent.txt' })).toBeVisible();
+  await schedule.click();
+  await expect(dialog.getByText(/Only the text will be scheduled/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Schedule message' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Review deployment status' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close routines' }).click();
+  await expect(message).toHaveValue(draft);
+  await expect(page.getByRole('button', { name: 'Remove unsent.txt' })).toBeVisible();
+  const list = await page.request.get(harness.url + '/api/v1/conversations/' + chat.id + '/routines');
+  expect(await list.json()).toMatchObject([{ prompt: draft }]);
+});
+
 test('schedules the composer draft from the quick switcher and clears it from the composer', async ({ page, harness, message }) => {
   const [chat] = await seedChats(page.request, harness, ['Key rotation']);
   await page.goto(harness.url + '/chats/' + chat.id);
@@ -3061,6 +3092,7 @@ test('schedules the composer draft from the quick switcher and clears it from th
   await dialog.getByLabel('Name', { exact: true }).press('Escape');
   await expect(date).toBeVisible();
   await dialog.getByLabel('Name', { exact: true }).fill('Rotate keys');
+  await dialog.getByLabel('Prompt', { exact: true }).fill('Rotate the expired keys only.');
   await dialog.getByLabel('Timezone').fill('UTC');
   const saved = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

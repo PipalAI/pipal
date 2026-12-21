@@ -6,7 +6,7 @@
   import { api, ApiError } from './api';
   import { onMissingUpdate } from './watch-conversation';
   import { addAttachment, readAttachment } from './attachments';
-  import { slashCommands, type Action } from './commands';
+  import { slashCommands, slashPrefix, type Action } from './commands';
   import { describeRunError, describeStoppedResponse } from './status-text';
   import { workspaceLabel } from './workspace-choice';
   import ChatGPTUsage from './ChatGPTUsage.svelte';
@@ -36,6 +36,7 @@
   let usingChatGPTPlan = $derived(provider.connected && activeModel?.provider === 'openai');
   let steering = $derived(current?.steering);
   let commands = $derived(slashCommands(actions, executeCommand));
+  let schedule = $derived(actions.find(item => item.command === '/schedule' && item.available));
   let attachments = $derived(draft.attachments);
   let hasBinary = $derived(attachments.some(file => file.kind === 'upload'));
   let needsVision = $derived(!activeModel?.supportsImages && attachments.some(file =>
@@ -224,6 +225,10 @@
         {/if}
         {#if current?.contextWindow}
           <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
+        {/if}
+        {#if schedule && prompt && !running && !busy && !loadingFiles && !slashPrefix.test(prompt)}
+          <button class="send schedule" type="button" title={schedule.label} aria-label={schedule.label}
+            aria-haspopup="dialog" onclick={schedule.run}><Icon name="calendar"/></button>
         {/if}
         {#key current?.runId}
           {#if steering}

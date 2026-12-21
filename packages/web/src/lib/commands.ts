@@ -4,6 +4,8 @@ import { chatDate } from './dates';
 
 export type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
 
+export const slashPrefix = /^\/[^\s/]*$/u;
+
 export function slashCommands(actions: Action[], execute: (action: Action) => void) {
   return actions.flatMap(action => action.command && action.available !== false
     ? [{ command: action.command, label: action.label, run: () => execute(action) }] : [])

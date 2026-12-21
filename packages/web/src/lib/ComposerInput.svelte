@@ -3,6 +3,7 @@
   import type { Draft } from './attachments';
   import { getAbortSignal, tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import { slashPrefix } from './commands';
   import { apiPath } from './api';
 
   let {
@@ -33,7 +34,7 @@
   let showSuggestions = $state(false);
   let composing = $state(false);
   let highlighted = $state('');
-  let matches = $derived(showSuggestions && !filesDisabled && !attachments.length && !composing && /^\/[^\s/]*$/u.test(value)
+  let matches = $derived(showSuggestions && !filesDisabled && !attachments.length && !composing && slashPrefix.test(value)
     ? commands.filter(item => item.command.startsWith(value.toLowerCase())) : []);
   let first = $derived(matches[0]);
   // Archiving pauses routines. Never preselect it for an incomplete command.

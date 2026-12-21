@@ -2,16 +2,19 @@
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
+  import type { Draft } from './attachments';
+  import { draftTitle } from './drafts';
   import { browserTimezone } from './dates';
   import Icon from './Icon.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
 
   const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
   let nameInput: HTMLInputElement;
-  onMount(() => { void tick().then(() => nameInput?.focus()); });
+  let dateInput = $state<HTMLInputElement>();
+  onMount(() => { void tick().then(() => (source && initialName ? dateInput : nameInput)?.focus()); });
 
-  let { initial, once, draft, serviceChecks, busy, dirty = $bindable(false), save, cancel }: {
-    initial?: Routine; once: boolean; draft: string; serviceChecks: boolean; busy: boolean; dirty?: boolean; save: (input: RoutineInput) => Promise<void>;
+  let { initial, draft, serviceChecks, busy, dirty = $bindable(false), save, cancel }: {
+    initial?: Routine; draft?: Draft; serviceChecks: boolean; busy: boolean; dirty?: boolean; save: (input: RoutineInput) => Promise<void>;
     cancel: () => void;
   } = $props();
   const handleUnauthorized = getUnauthorizedHandler();
@@ -19,10 +22,12 @@
   const preset = frequencyOf(original?.schedule);
   const later = new Date(Date.now() + 3600_000);
   const localDefault = new Date(later.getTime() - later.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-  const initialPrompt = original?.prompt ?? untrack(() => draft);
-  let name = $state(original?.name ?? '');
+  const source = untrack(() => draft);
+  const initialPrompt = original?.prompt ?? source?.text ?? '';
+  const initialName = original?.name ?? draftTitle(initialPrompt);
+  let name = $state(initialName);
   let prompt = $state(initialPrompt);
-  let frequency = $state<Frequency>(untrack(() => once) ? 'once' : preset.frequency);
+  let frequency = $state<Frequency>(source ? 'once' : preset.frequency);
   let timezone = $state(original?.schedule.timezone ?? browserTimezone() ?? '');
   let localTime = $state(original?.schedule.kind === 'once' ? original.schedule.localTime : localDefault);
   let expression = $state(preset.frequency === 'cron' && original?.schedule.kind === 'cron' ? original.schedule.expression : '');
@@ -71,7 +76,7 @@
   let serviceIssue = $derived(condition && !serviceNamePattern.test(condition.name));
   let canSave = $derived(!!name.trim() && !!prompt.trim() && !!(preview || unchanged) && !serviceIssue);
   $effect(() => {
-    dirty = name !== (original?.name ?? '') || prompt !== initialPrompt || scheduleChanged
+    dirty = name !== initialName || prompt !== initialPrompt || scheduleChanged
       || !sameRoutineCondition(original?.condition, condition);
   });
   $effect(() => {
@@ -104,6 +109,9 @@
   <fieldset disabled={busy}>
     <label>Name<input bind:this={nameInput} required maxlength="160" bind:value={name} placeholder="Morning system report"/></label>
     <label>Prompt<textarea rows="3" required maxlength={messageLimit} bind:value={prompt} placeholder="What should Pipal do?"></textarea></label>
+    {#if source?.attachments.length}
+      <p class="preview">Only the text will be scheduled. Your draft and files will stay in the composer.</p>
+    {/if}
     <div class="timing">
     <div class="fields">
       <label>Schedule<span class="select-wrap"><select bind:value={() => frequency, chooseFrequency}>
@@ -111,7 +119,7 @@
         <option value="weekly">Weekly</option><option value="cron">Custom cron</option>
       </select></span></label>
       {#if frequency === 'once'}
-        <label>Local date and time<input type="datetime-local" step="any" required bind:value={localTime}/></label>
+        <label>Local date and time<input bind:this={dateInput} type="datetime-local" step="any" required bind:value={localTime}/></label>
       {:else if frequency === 'cron'}
         <label>Cron expression<input required maxlength="128" bind:value={expression} placeholder="0 9 * * 1-5"/></label>
       {:else}
@@ -186,11 +194,16 @@
   .preview [role=status] { display:flex; flex:1; align-items:start; flex-wrap:wrap; column-gap:.5rem; row-gap:.25rem; }
   .preview [role=status] > span { display:flex; align-items:center; gap:.5rem; }
   .preview :global(svg) { color:var(--pipal-accent); width:.95rem; }
-  .preview span,p.preview { color:var(--muted); }
+  .preview span,p.preview { margin:0; color:var(--muted); }
   .preview time { display:block; font-weight:550; }
   .preview time span { display:block; font-weight:400; }
   .preview time + time { margin-top:.4rem; }
   .preview button { color:var(--pipal-accent); background:transparent; border:0; padding:.35rem; margin:-.35rem; }
+  @media(max-width:28rem) {
+    .preview:has(button) { display:grid; grid-template-columns:1fr auto; }
+    .preview [role=status] { grid-area:1 / 1 / 2 / -1; display:grid; }
+    .preview button { grid-area:1 / 2; }
+  }
   @media(pointer:coarse) { .preview button { min-height:44px; margin-block:-.75rem; } }
   .error { margin:0; }
   .buttons { display:flex; justify-content:flex-end; gap:.5rem; padding-top:.9rem; border-top:1px solid var(--line); }

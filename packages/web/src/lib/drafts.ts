@@ -3,6 +3,10 @@ import type { Draft, DraftAttachment } from './attachments';
 
 const prefix = 'pipal.draft:v2:' + import.meta.env.BASE_URL + ':';
 
+export function draftTitle(text: string) {
+  return text.trim().slice(0, 72).split(/\r?\n/, 1)[0].replace(/[\uD800-\uDBFF]$/, '');
+}
+
 // Keep file contents out of tab storage. An acknowledged upload already has an immutable server reference.
 function savedFile(file: DraftAttachment): DraftAttachment {
   if (file.kind === 'upload' && typeof file.uploadId === 'string' && file.uploadId &&
