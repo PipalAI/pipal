@@ -59,6 +59,42 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+it('checks OpenCode Go usage only on request and keeps provider failures separate from Pipal sessions', async () => {
+  const path = '/providers/opencode-go/usage';
+  using usage = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected call'));
+  expect((await request('GET', path)).status).toBe(404);
+  vi.stubEnv('OPENCODE_API_KEY', 'mock-go-key');
+  try { await restart({ apiModels: ['opencode-go/kimi-k3'] }); }
+  finally { vi.unstubAllEnvs(); }
+  expect((await app.request(prefix + path)).status).toBe(401);
+  expect(usage).not.toHaveBeenCalled();
+  const check = () => request('GET', path);
+  const meter = { status: 'ok', percent: 29, resetsAt: '2027-01-01T05:10:00Z', private: 'secret' };
+  const data = { rolling: meter, weekly: { ...meter, status: 'rate-limited', percent: 100 }, monthly: meter };
+  const pending = Promise.withResolvers<Response>();
+  usage.mockReturnValueOnce(pending.promise);
+  const pair = Promise.all([check(), check()]);
+  await vi.waitFor(() => expect(usage).toHaveBeenCalledOnce());
+  pending.resolve(Response.json({ usage: data }));
+  const [response, other] = await pair;
+  expect(other.status).toBe(200);
+  expect(usage).toHaveBeenCalledOnce();
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  const window = { percent: 29, limited: false, resetsAt: Date.parse(meter.resetsAt) };
+  expect(await response.json()).toEqual({ rolling: window, weekly: { ...window, percent: 100, limited: true }, monthly: window });
+  expect(usage).toHaveBeenCalledWith('https://opencode.ai/inference/go/v1/usage', expect.objectContaining({
+    headers: expect.objectContaining({ Authorization: 'Bearer mock-go-key' }), redirect: 'error', signal: expect.any(AbortSignal)
+  }));
+  for (const status of [401, 403, 500, 200]) {
+    usage.mockResolvedValueOnce(Response.json({ usage: { ...data, weekly: { ...meter, percent: 120 } }, error: 'secret' }, { status }));
+    const failure = await check();
+    expect(failure.status).toBe(503);
+    expect(await failure.text()).not.toContain('secret');
+  }
+  expect((await request('GET', '/models')).status).toBe(200);
+});
+
 it.each(['', '/ai'])('serves chat deep links and caches assets at base path %j', async basePath => {
   const webRoot = join(dir, 'web');
   await mkdir(join(webRoot, 'assets'), { recursive: true });

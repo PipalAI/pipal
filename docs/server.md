@@ -119,7 +119,7 @@ api_models = [
 
 Restart Pipal and open **Runtime** in the composer. Startup checks the IDs against the installed Pi catalog and requires each selected provider’s key. The provider verifies access when you send a request. A key alone never enables a model. Keep client subscription tokens out of these settings.
 
-Select [OpenCode Go](https://opencode.ai/docs/console/go/) in **Runtime** for a chat you start yourself. Use it only with your own account. Pause active routines before switching. Go chats use local titles and exclude scheduling, delegation and automated Telegram replies. If the server restarts during a reply, choose **Resume** to continue it. Turn off **Use balance** in OpenCode Console to prevent charges beyond your allowance.
+Select [OpenCode Go](https://opencode.ai/docs/console/go/) in **Runtime** for a chat you start yourself. Use it only with your own account. Choose **Check usage** for [plan limits and local reset times](https://opencode.ai/docs/console/go/#usage). Pause active routines before switching. Go chats use local titles and exclude scheduling, delegation and automated Telegram replies. If the server restarts during a reply, choose **Resume** to continue it. Turn off **Use balance** in OpenCode Console to prevent charges beyond your allowance.
 
 For Gemini, follow the [Gemini API terms](https://aistudio.google.com/docs/terms) for adult professional or business use in supported regions. Serving users in the EEA, Switzerland or the UK requires paid services. Keep sensitive, personal and confidential data out of unpaid requests.
 
@@ -353,6 +353,7 @@ In the web sidebar, open **Telegram** to see your questions and full answers, ch
 | POST | `/providers/openai/login/:id/callback` | Submit `{callback}` with the complete redirect URL for a pending sign-in |
 | DELETE | `/providers/openai/login/:id` | Cancel the current session’s pending sign-in |
 | DELETE | `/providers/openai/connection` | Remove the saved ChatGPT connection |
+| GET | `/providers/opencode-go/usage` | Check the configured Go plan’s five-hour, weekly and monthly limits on demand. Returns percentages used and reset times in Unix milliseconds. |
 | GET | `/models`, `/agent` | Model catalog and resolved single-agent defaults. Models list `supportsImages` and `thinkingLevels`. Agent metadata includes workspace availability, `locations`, `defaultLocation`, and `defaultYolo` when enabled. Each location reports projects, creation support, or temporary unavailability. |
 | GET | `/extensions` | Enabled server extension names. Project extension names appear when a configured location is ready. |
 | GET, POST, PATCH, DELETE | `/extensions/shade/notes`, `/extensions/shade/notes/:id`, `/extensions/shade/notes/:id/restore` | List, search, create, read, edit, delete and restore [Shade notes](../packages/server/src/extensions/shade/notes.mjs) when enabled. |

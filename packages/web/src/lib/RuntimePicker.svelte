@@ -216,7 +216,14 @@
   {#if activeModel?.provider === 'openai' && chatGPT}
     <p class="plan-usage">Using ChatGPT plan · <ChatGPTUsage/></p>
   {:else if activeModel?.provider === 'opencode-go'}
-    <p class="plan-usage">{@render goNotice()}</p>
+    <div class="plan-usage">
+      {#await import('./OpenCodeUsage.svelte') then { default: OpenCodeUsage }}
+        <OpenCodeUsage/>
+      {:catch}
+        <p>Reload Pipal to check usage.</p>
+      {/await}
+      {@render goNotice()}
+    </div>
   {:else if activeModel && activeModel.provider !== 'faux'}
     <p class="plan-usage">{account(activeModel.provider)} billing</p>
   {/if}

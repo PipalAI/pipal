@@ -1,5 +1,7 @@
 import type { Api, Model, ProviderHeaders } from '@earendil-works/pi-ai';
-import type { Provider } from '@earendil-works/pi-ai/models';
+import type { Models, Provider } from '@earendil-works/pi-ai/models';
+import type { GoUsage } from './contracts.ts';
+import { RuntimeError } from './errors.ts';
 
 // Keep optional catalogs off the startup path. Configuration can select an ID, never a module or endpoint.
 const sources = new Map<string, [string, () => Promise<Provider>]>([
@@ -61,4 +63,31 @@ export async function apiProviders(ids: readonly string[]) {
     });
   }
   return providers;
+}
+
+export async function readGoUsage(models: Models, userAgent: string, signal: AbortSignal): Promise<GoUsage> {
+  try {
+    const key = (await models.getAuth('opencode-go', { signal }))?.auth.apiKey;
+    if (!key) throw new RuntimeError(404, 'OpenCode Go is not configured.');
+    const response = await fetch('https://opencode.ai/inference/go/v1/usage', {
+      headers: { Authorization: 'Bearer ' + key, 'User-Agent': userAgent }, redirect: 'error', signal
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new RuntimeError(503, 'Check the OpenCode API key on the server.');
+      if (response.status === 403) throw new RuntimeError(503, 'This key has no access to an OpenCode Go plan.');
+      throw new Error();
+    }
+    const { usage } = await response.json();
+    function meter(name: keyof GoUsage) {
+      const { percent, status, resetsAt } = usage[name];
+      if (!Number.isInteger(percent) || percent < 0 || percent > 100 || typeof resetsAt !== 'string'
+        || (status !== 'ok' && status !== 'rate-limited')) throw new Error();
+      return { percent, limited: status === 'rate-limited', resetsAt: Temporal.Instant.from(resetsAt).epochMilliseconds };
+    }
+    return { rolling: meter('rolling'), weekly: meter('weekly'), monthly: meter('monthly') };
+  } catch (error) {
+    if (error instanceof RuntimeError) throw error;
+    throw new RuntimeError(503, 'Could not check OpenCode Go usage. Try again.');
+  }
 }

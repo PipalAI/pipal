@@ -5,6 +5,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { fauxAssistantMessage, fauxProvider, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+import { readGoUsage } from './api-models.ts';
 import { withHostedSearch } from './hosted-search.ts';
 import { withoutRequestTime } from './request-time.ts';
 import { requiresInteractiveSession, type ModelInfo } from './contracts.ts';
@@ -224,6 +225,11 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
       await loggingOut;
     }
   };
+  let checking: ReturnType<typeof readGoUsage> | undefined;
+  function goUsage() {
+    return checking ??= readGoUsage(models, clientIdentity.userAgent.custom, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]))
+      .finally(() => { checking = undefined; });
+  }
   async function close() {
     lifetime.abort();
     cancelCatalogRefresh();
@@ -257,5 +263,5 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     const first = extra.find(provider => !requiresInteractiveSession(provider.id))?.getModels()[0];
     return first ? `${first.provider}/${first.id}` : 'faux/faux-1';
   }
-  return { models, catalog, defaultModel, recordedModel, generateTitle, chatgpt, close };
+  return { models, catalog, defaultModel, recordedModel, generateTitle, chatgpt, goUsage, close };
 }

@@ -1386,7 +1386,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   let dmChat: Promise<Conversation> | undefined;
   return {
-    get models() { return providers.catalog(); }, chatgpt: providers.chatgpt,
+    get models() { return providers.catalog(); }, chatgpt: providers.chatgpt, goUsage: providers.goUsage,
     async receiveDirectMessage(messageId: number, text: string) {
       const destination = options.directMessenger?.destination;
       if (!destination) throw new RuntimeError(400, 'Direct messages are disabled.');

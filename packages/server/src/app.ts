@@ -121,6 +121,7 @@ export function createApp(options: {
     deleteCookie(c, cookieName, cookieOptions);
     return c.json({ ok: true });
   });
+  api.get('/providers/opencode-go/usage', async c => c.json(await runtime.goUsage()));
   const provider = api.basePath('/providers/openai');
   provider.get('/status', c => c.json(login.status(session(c))));
   provider.post('/login', async c => {

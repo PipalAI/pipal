@@ -115,6 +115,8 @@ export function requiresInteractiveSession(provider?: string) {
   return provider === 'opencode-go';
 }
 
+export type GoUsage = Record<'rolling' | 'weekly' | 'monthly', { percent: number; limited: boolean; resetsAt: number }>;
+
 export interface ModelInfo {
   id: string;
   name: string;

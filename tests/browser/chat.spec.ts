@@ -2809,6 +2809,12 @@ test.describe('conversation settings', () => {
   test.use({runtime:'openai_model = "gpt-5.4"\napi_models = ["opencode-go/kimi-k3"]'});
 
   test('shows Go billing and keeps scheduling out of user-started Go chats', async ({page,harness,message,isMobile}) => {
+    let checks = 0;
+    await page.route('**/providers/opencode-go/usage', route => {
+      checks++;
+      const window = { percent: 20, limited: false, resetsAt: Date.now() + 3_600_000 };
+      return route.fulfill({ json: { rolling: window, weekly: { ...window, percent: 100, limited: true }, monthly: window } });
+    });
     const [chat] = await seedChats(page.request, harness, ['Review code']);
     await page.goto(harness.url + '/chats/' + chat.id);
     const trigger = page.getByRole('button', {name:/Runtime settings/});
@@ -2821,6 +2827,13 @@ test.describe('conversation settings', () => {
     await panel.getByRole('button', {name:'Switch to OpenCode Go'}).click();
     await expect(model).toHaveValue('opencode-go/kimi-k3');
     await expect(panel).toContainText('overage charges');
+    const check = panel.getByRole('button', {name:'Check usage'});
+    await expect(check).toBeVisible();
+    expect(checks).toBe(0);
+    await check.click();
+    await expect(panel.getByRole('row', {name:/Weekly/})).toContainText('100%');
+    await expect(panel.locator('time')).toHaveCount(3);
+    expect(checks).toBe(1);
     await page.keyboard.press('Escape');
     await message.fill('Review the change.');
     await expect(page.getByRole('button', {name:'Schedule message'})).toHaveCount(0);
