@@ -104,7 +104,7 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     reset();
     return { snapshot, error: `The original chat ${conflict}. Review it in the sidebar or send again to start a new chat.` };
   }
-  const moved = { text: draft.text, attachments: draft.attachments };
+  const moved = { text: draft.text, attachments: draft.attachments, settings };
   drafts.set(snapshot.id, moved);
   drafts.delete('');
   return { snapshot, draft: moved };
@@ -143,13 +143,14 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     // Keep the original target and timezone across retries, even after a reload.
     let attempt = draft.attempt?.digest === digest ? draft.attempt
       : { digest, requestId: crypto.randomUUID(), expectedModel, workspaceRevision, timezone: browserTimezone(), steerId };
+    attempt.expectedModel ??= expectedModel;
     if (attempt.rejected) attempt = { ...attempt, rejected: undefined, timezone: browserTimezone() };
     if (draft.attempt && draft.attempt !== attempt && !attempt.steerId) options.onEditedRetry();
     pending = { ...draft, attempt };
     drafts.set(id, pending);
     // Without a known revision, admit a fresh managed send only before the first switch.
     const revision = attempt.workspaceRevision ?? (workspaceRevision === undefined ? undefined : 0);
-    const body = { ...message, expectedModel: attempt.expectedModel ?? expectedModel, workspaceRevision: revision,
+    const body = { ...message, expectedModel: attempt.expectedModel, workspaceRevision: revision,
       requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
     // Admission can process four PDFs sequentially, up to 20 seconds each.
     const receipt = await sendRequest(sendTimeout + uploads * 20_000, 'Send timed out. Check this chat before retrying.',

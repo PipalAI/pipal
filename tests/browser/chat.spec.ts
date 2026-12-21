@@ -2771,6 +2771,7 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   await page.keyboard.press('Escape');
   expect(posts).toHaveLength(0);
   await expect(message).toHaveValue('');
+  await message.fill('Keep this draft on ChatGPT.');
   if (isMobile) await page.getByRole('button',{name:'Open navigation'}).click();
   await page.getByRole('button',{name:'Settings',exact:true}).click();
   const settings = page.getByRole('dialog',{name:'Settings',exact:true});
@@ -2793,10 +2794,38 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   await expect(dialog.getByRole('button',{name:'Continue with ChatGPT'})).toBeVisible();
   await dialog.getByRole('button',{name:'Close connection dialog'}).click();
   await expect(settings.getByRole('button',{name:'Connect ChatGPT'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  if (isMobile) await page.getByRole('button', {name:'Close navigation'}).click();
+  await expect(message).toHaveValue('Keep this draft on ChatGPT.');
+  await expect(page.getByRole('button', {name:'Send', exact:true})).toBeDisabled();
+  await page.getByRole('button', {name:'Choose a model', exact:true}).click();
+  await expect(selectedModel).toHaveValue(model);
+  await selectedModel.selectOption({label:'Local echo'});
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', {name:'Send', exact:true})).toBeEnabled();
 });
 
 test.describe('conversation settings', () => {
   test.use({apiKeyModel:'gpt-5.4'});
+
+  test('keeps an unsent draft on its original model when another tab changes the chat', async ({page,harness,message}) => {
+    const [chat] = await seedChats(page.request, harness, ['Pinned draft']);
+    await page.goto(harness.url + '/chats/' + chat.id);
+    await message.fill('Stay here.');
+    await expect(await page.request.patch(harness.url + '/api/v1/conversations/' + chat.id, {
+      headers: { Origin: harness.origin }, data: { model: 'faux/faux-1' }
+    })).toBeOK();
+    const confirm = page.getByRole('button', {name:'Use Local echo'});
+    await expect(confirm).toBeVisible();
+    await page.reload();
+    await expect(confirm).toBeVisible();
+    await expect(page.getByRole('button', {name:'Send', exact:true})).toBeDisabled();
+    await message.press('Control+Enter');
+    await expect(message).toHaveValue('Stay here.');
+    await confirm.click();
+    await message.press('Control+Enter');
+    await expect(page.locator('.markdown')).toHaveText('Local echo: Stay here.');
+  });
 
   test('changes model and thinking level on an existing conversation', async ({page,harness}) => {
     await openWorkspace(page, harness);

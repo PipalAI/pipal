@@ -248,6 +248,10 @@ export class ChatWorkspace {
       const result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
       if (session !== this.#session) return false;
       if (id !== this.active.id || this.active.current === before || patch.location !== undefined) this.remember(result);
+      if (patch.model) {
+        const draft = this.drafts.get(id);
+        if (draft) this.drafts.set(id, { ...draft, settings: { model: result.model, thinkingLevel: result.thinkingLevel } });
+      }
       if (patch.location !== undefined) this.runtime.rememberProject(result.project, result.location);
       if (owner === this.active && id === owner.id && patch.archived !== undefined) {
         this.archived = result.archived;
@@ -265,7 +269,7 @@ export class ChatWorkspace {
   async send() {
     let owner = this.active;
     let id = owner.id;
-    if (this.busy) return;
+    if (this.busy || this.runtime.draftModelChanged) return;
     let draft = this.runtime.draft;
     const expectedModel = this.runtime.model;
     const workspaceRevision = this.runtime.managed ? this.runtime.row?.workspaceRevision ?? 0 : undefined;

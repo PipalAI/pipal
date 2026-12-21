@@ -32,7 +32,7 @@
   let { active, runtime, pending, busy, composingDisabled, controlsDisabled, report, change, error } = $derived(workspace);
   let { id: selected, current, running, archived: chatArchived, connection, delegations, loadingFiles } = $derived(active);
   let { draft, agent, models: catalog, model, thinkingLevel, activeModel, provider, location: workspaceChoice,
-    locations, project, yolo, unavailableReason, invalidProject } = $derived(runtime);
+    locations, project, yolo, unavailableReason, invalidProject, draftModelChanged } = $derived(runtime);
   let usingChatGPTPlan = $derived(provider.connected && activeModel?.provider === 'openai');
   let steering = $derived(current?.steering);
   let commands = $derived(slashCommands(actions, executeCommand));
@@ -52,7 +52,7 @@
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');
   let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
-  let canSend = $derived(!composingDisabled && (!running || (!!steering && !attachments.length)) && !chatArchived
+  let canSend = $derived(!!activeModel && !draftModelChanged && !composingDisabled && (!running || (!!steering && !attachments.length)) && !chatArchived
     && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason)
     && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
 
@@ -135,7 +135,7 @@
   }
   async function resume() {
     const runId = current?.resumableRunId;
-    if (!runId || controlsDisabled || chatArchived) return;
+    if (!runId || !activeModel || controlsDisabled || chatArchived) return;
     const owner = active;
     owner.busy = true;
     await runControl(async () => {
@@ -168,7 +168,7 @@
       </p>
     {/if}
     {#if current?.resumableRunId && !chatArchived}
-      <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
+      <button type="button" disabled={controlsDisabled || !activeModel} onclick={resume}>Resume response</button>
     {/if}
   </div>
   {#if !busy && draft.attempt && !draft.attempt.rejected && (!error || !selected)}
@@ -176,7 +176,17 @@
   {/if}
   {#if runtime.unsaved}<p role="status">This browser could not save your draft for reload.</p>{/if}
   {#if messageLength > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
-  {#if needsVision}<p role="status" class="error">Choose an image-capable model or remove the image to send.</p>{/if}
+  {#if !chatArchived && !busy && model && !activeModel}
+    <p role="status" class="error">{model} is unavailable.
+      <button type="button" disabled={controlsDisabled} onclick={() => openRuntime('model')}>Choose a model</button>
+    </p>
+  {:else if !chatArchived && !busy && draftModelChanged && activeModel}
+    <p role="status">Confirm the model for this draft.
+      <button type="button" disabled={controlsDisabled} onclick={() => runtime.updateDraft({ ...draft, settings: undefined })}>Use {activeModel.name}</button>
+    </p>
+  {:else if needsVision}
+    <p role="status" class="error">Choose an image-capable model or remove the image to send.</p>
+  {/if}
   {#if unavailableReason && workspaceChoice}
     <p class="error" role="status">{workspaceLabel(workspaceChoice)} is {unavailableReason}.
       {#if selected}Restore access in Settings or switch workspaces beside the chat title.{:else if locations.length}Choose an available location in Runtime.{/if}
@@ -226,7 +236,7 @@
         {#if current?.contextWindow}
           <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
         {/if}
-        {#if schedule && prompt && !running && !busy && !loadingFiles && !slashPrefix.test(prompt)}
+        {#if schedule && prompt && activeModel && !draftModelChanged && !running && !busy && !loadingFiles && !slashPrefix.test(prompt)}
           <button class="send schedule" type="button" title={schedule.label} aria-label={schedule.label}
             aria-haspopup="dialog" onclick={schedule.run}><Icon name="calendar"/></button>
         {/if}

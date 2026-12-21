@@ -13,6 +13,7 @@ export class ChatRuntime {
   agent = $state.raw<AgentInfo>();
   provider = $state.raw<ProviderStatus>({ enabled: false, connected: false });
   #settings = $state<DraftSettings>({ model: '', thinkingLevel: null });
+  #pickedModel = false;
   #catalogRequest = 0;
   #agentRequest = 0;
   #workspace: ChatWorkspace;
@@ -50,9 +51,12 @@ export class ChatRuntime {
   unsaved = $derived.by(() => this.#workspace.drafts.unsaved.has(this.#id));
   draft: Draft = $derived.by(() => this.#workspace.drafts.get(this.#id) ?? { text: '', attachments: [] });
 
+  draftModelChanged = $derived.by(() => !!this.#id && this.#workspace.drafts.has(this.#id) && this.draft.settings?.model !== this.model);
+
   updateDraft(next: Draft) {
     const id = this.#id;
-    this.#workspace.drafts.set(id, id ? next : { ...next, settings: { ...this.#settings } });
+    const settings = id ? next.settings ?? { model: this.model, thinkingLevel: this.thinkingLevel } : { ...this.#settings };
+    this.#workspace.drafts.set(id, { ...next, settings });
   }
 
   clearCommand(command?: string) {
@@ -67,6 +71,7 @@ export class ChatRuntime {
 
   openDraft() {
     const saved = this.#workspace.drafts.get('')?.settings;
+    this.#pickedModel = !!saved;
     const model = this.agent?.model ?? '';
     const settings = saved ?? { model, thinkingLevel: this.#compatibleLevel(model, this.agent?.thinkingLevel) };
     const location = settings.location ?? this.#defaultLocation;
@@ -83,6 +88,7 @@ export class ChatRuntime {
         project: patch.project ?? preferredProject(this.agent, patch.location),
         yolo: this.#settings.yolo === false ? false : undefined };
     } else if (patch.model) {
+      this.#pickedModel = true;
       this.#settings.thinkingLevel = this.#compatibleLevel(patch.model, this.thinkingLevel);
       this.#settings.model = patch.model;
     } else if (patch.thinkingLevel !== undefined) this.#settings.thinkingLevel = patch.thinkingLevel;
@@ -106,11 +112,13 @@ export class ChatRuntime {
       api<ModelInfo[]>('models'), api<AgentInfo>('agent'), next ?? api<ProviderStatus>('providers/openai/status')
     ]).catch(error => { if (request === this.#catalogRequest) throw error; });
     if (!result || request !== this.#catalogRequest) return;
-    const wasDefault = this.model === (this.agent?.model ?? '');
     [this.models, , this.provider] = result;
     if (metadata === this.#agentRequest) this.agent = result[1];
     if (this.#id) return;
-    const model = wasDefault || !this.activeModel ? (this.agent?.model ?? '') : this.model;
+    // A connection change may alter both the default and the set of billable providers.
+    const keep = this.#pickedModel || !!this.draft.text || !!this.draft.attachments.length;
+    if (keep && !this.activeModel) return;
+    const model = keep ? this.model : (this.agent?.model ?? '');
     const thinkingLevel = this.#compatibleLevel(model, this.thinkingLevel);
     if (model !== this.model || thinkingLevel !== this.thinkingLevel) {
       this.#settings = { ...this.#settings, model, thinkingLevel };

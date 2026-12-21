@@ -79,7 +79,7 @@
     { label: 'Open appearance', run: () => appearancePicker?.open() },
     { label: 'Focus message box', available: !chatArchived && !busy, run: () => composer?.focus() },
     { label: 'Choose model', command: '/model', available: !controlsDisabled, run: () => composer?.openRuntime('model') },
-    { label: 'Choose reasoning effort', command: '/effort', available: !!activeModel?.reasoning && !controlsDisabled, run: () => composer?.openRuntime('thinking') },
+    { label: 'Choose reasoning effort', command: '/effort', available: !!activeModel?.thinkingLevels.length && activeModel.reasoning && !controlsDisabled, run: () => composer?.openRuntime('thinking') },
     { label: 'Show session info', command: '/session', run: () => { panel = 'session'; } },
     { label: 'Manage routines', command: '/routines', available: hasConversation, run: () => { panel = 'routines'; } },
     { label: 'Schedule message', command: '/schedule', available: hasConversation && !chatArchived, run: () => { panel = 'schedule'; } },
