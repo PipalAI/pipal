@@ -38,4 +38,8 @@ it('groups by the strongest match and preserves ties, substrings and subsequence
   expect(search('plan').map(item => item.label)).toEqual([
     'Plan', 'Open plan', 'Plan launch', 'Plan review', 'Begin plan', 'P-l-a-n'
   ]);
+  expect(search('pl').map(item => item.label)).toEqual([
+    'Plan launch', 'Plan review', 'Begin plan', 'P-l-a-n', 'Plan', 'Open plan'
+  ]);
+  expect(search('🪴')).toEqual([]);
 });
