@@ -6,6 +6,7 @@
   import type { ConversationSearchResult, ConversationSummary } from '@pipal/core/contracts';
   import { getUnauthorizedHandler, request } from './api';
   import { chatPath, type ChatWorkspace } from './chat-workspace.svelte';
+  import { chatDate, gregorian } from './dates';
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import SidebarChatActions from './SidebarChatActions.svelte';
@@ -29,8 +30,6 @@
   const handleUnauthorized = getUnauthorizedHandler();
   const mobile = new MediaQuery('(max-width: 760px)');
   const chatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
-  const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-  const gregorian = day.resolvedOptions().calendar === 'gregory';
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
   const seconds = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
   const dayAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
@@ -97,9 +96,9 @@
       const groups = Map.groupBy(chats, row => {
         const date = new Date(row.createdAt);
         if (sameDay) return date.getHours() * 60 + date.getMinutes();
-        return gregorian ? date.getMonth() * 100 + date.getDate() : day.format(date);
+        return gregorian ? date.getMonth() * 100 + date.getDate() : chatDate.format(date);
       });
-      const short = sameDay ? clock : day;
+      const short = sameDay ? clock : chatDate;
       for (const matches of groups.values()) {
         const format = matches.length === 1 ? short : sameDay ? seconds : dayAndTime;
         for (const row of matches) formats.set(row.id, format);

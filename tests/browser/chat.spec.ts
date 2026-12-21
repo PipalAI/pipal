@@ -680,7 +680,7 @@ test('keeps an in-flight follow-up locked while recovering a first receipt', asy
   await expect(message).toHaveValue('Follow-up');
 });
 
-test('omits the browser timezone when detection is unavailable', async ({page,harness}) => {
+test('omits the browser timezone when detection is unavailable', async ({page,harness,message}) => {
   await page.addInitScript(() => {
     Intl.DateTimeFormat.prototype.resolvedOptions = () => { throw new Error('Timezone unavailable'); };
   });
@@ -689,6 +689,15 @@ test('omits the browser timezone when detection is unavailable', async ({page,ha
   await sendMessage(page, 'Hello.');
   expect((await request).postDataJSON().firstMessage).not.toHaveProperty('timezone');
   await expect(page.locator('.markdown')).toHaveText('Local echo: Hello.');
+
+  await message.fill('/schedule');
+  await page.getByRole('option', { name: /\/schedule/ }).click();
+  const zone = page.getByLabel('Timezone');
+  await expect(zone).toHaveValue('');
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Choose a timezone.');
+  await page.getByLabel('Local date and time').fill(new Date(Date.now() + 3600_000).toISOString().slice(0, 16));
+  await zone.fill('UTC');
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText('Next');
 });
 
 test('can send a draft when tab storage is full', async ({page,harness,message}) => {

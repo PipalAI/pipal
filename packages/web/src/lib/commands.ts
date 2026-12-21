@@ -1,5 +1,6 @@
 import type { ConversationSummary } from '@pipal/core/contracts';
 import type { SwitcherItem } from './CommandSwitcher.svelte';
+import { chatDate } from './dates';
 
 export type Action = { label: string; command?: string; available?: boolean; run: () => void | Promise<void> };
 
@@ -8,8 +9,6 @@ export function slashCommands(actions: Action[], execute: (action: Action) => vo
     ? [{ command: action.command, label: action.label, run: () => execute(action) }] : [])
     .sort((a, b) => a.command.localeCompare(b.command));
 }
-
-const chatDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
 // Exact names and prefixes lead. Initials and other subsequences still find longer titles.
 function match(query: string, value: string) {

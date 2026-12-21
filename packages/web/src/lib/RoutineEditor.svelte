@@ -2,6 +2,7 @@
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
+  import { browserTimezone } from './dates';
   import Icon from './Icon.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
 
@@ -22,7 +23,7 @@
   let name = $state(original?.name ?? '');
   let prompt = $state(initialPrompt);
   let frequency = $state<Frequency>(untrack(() => once) ? 'once' : preset.frequency);
-  let timezone = $state(original?.schedule.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+  let timezone = $state(original?.schedule.timezone ?? browserTimezone() ?? '');
   let localTime = $state(original?.schedule.kind === 'once' ? original.schedule.localTime : localDefault);
   let expression = $state(original?.schedule.kind === 'cron' ? original.schedule.expression : '0 9 * * 1-5');
   let time = $state(preset.time);

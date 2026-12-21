@@ -1,6 +1,7 @@
 import type { AttachmentInput, ConversationSnapshot } from '@pipal/core/contracts';
 import { api, ApiError } from './api';
 import { uploadAttachment, type Draft, type DraftSettings } from './attachments';
+import { browserTimezone } from './dates';
 import { messageDigest, type Drafts } from './drafts';
 
 const sendTimeout = 30_000;
@@ -107,11 +108,6 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   drafts.set(snapshot.id, moved);
   drafts.delete('');
   return { snapshot, draft: moved };
-}
-
-function browserTimezone() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; }
-  catch { return undefined; }
 }
 
 export async function postMessage(drafts: Drafts, id: string, draft: Draft, options: {
