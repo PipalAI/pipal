@@ -1,4 +1,4 @@
-import type { AttachmentInput, ConversationSnapshot } from '@pipal/core/contracts';
+import type { AttachmentInput, ConversationSnapshot, QuestionReply } from '@pipal/core/contracts';
 import { api, ApiError } from './api';
 import { uploadAttachment, type Draft, type DraftSettings } from './attachments';
 import { browserTimezone } from './dates';
@@ -22,6 +22,18 @@ async function sendRequest<T>(ms: number, timeoutMessage: string, request: (sign
     if (!signal.aborted || cause instanceof ApiError) throw cause;
     throw new Error(timeoutMessage, { cause });
   }
+}
+
+export async function postAnswer(chat: ConversationSnapshot, reply: QuestionReply) {
+  const receipt = await sendRequest(sendTimeout, 'Answer timed out. Check this chat before retrying.',
+    signal => api<Receipt>('conversations/' + chat.id + '/answers', 'POST', {
+      ...reply, expectedModel: chat.model, workspaceRevision: chat.workspaceRevision ?? 0, timezone: browserTimezone()
+    }, signal));
+  if (!confirmed(receipt, 'question:' + reply.questionId) || !receipt.messageId?.endsWith('.0')
+      || !Number.isSafeInteger(Number(receipt.messageId)) || Number(receipt.messageId) <= Number(reply.questionId)) {
+    throw new Error('Answer not confirmed. Check the chat before retrying.');
+  }
+  return receipt.messageId;
 }
 
 // A retry can collide with a temporary change while the original is still in flight.
@@ -67,7 +79,7 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     if (first) {
       const receipt = await sendRequest(sendTimeout, 'Send timed out. Check your chats before retrying.', signal =>
         api<Receipt & { snapshot: ConversationSnapshot }>('conversations', 'POST',
-          { ...creation, firstMessage: { text, timezone: first.timezone } }, signal));
+          { ...creation, firstMessage: { text, timezone: first.timezone, allowQuestions: true } }, signal));
       if (drafts.get('') !== pending) return;
       if (!confirmed(receipt, creation.requestId) || !receipt.snapshot?.id) throw new Error('Missing first message receipt.');
       drafts.delete('');
@@ -152,7 +164,7 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     drafts.set(id, pending);
     // Without a known revision, admit a fresh managed send only before the first switch.
     const revision = attempt.workspaceRevision ?? (workspaceRevision === undefined ? undefined : 0);
-    const body = { ...message, expectedModel: attempt.expectedModel, workspaceRevision: revision,
+    const body = { ...message, allowQuestions: true, expectedModel: attempt.expectedModel, workspaceRevision: revision,
       requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
     // Admission can process four PDFs sequentially, up to 20 seconds each.
     const receipt = await sendRequest(sendTimeout + uploads * 20_000, 'Send timed out. Check this chat before retrying.',

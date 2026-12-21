@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { formatMessageText } from '@pipal/core/contracts';
+  import { formatMessageText, type QuestionReply } from '@pipal/core/contracts';
   import { lengthWarning } from './drafts';
   import type { ChatWorkspace } from './chat-workspace.svelte';
   import { api, ApiError } from './api';
@@ -30,12 +30,13 @@
   let composer = $state<HTMLTextAreaElement>();
   let runtimePicker: ReturnType<typeof RuntimePicker>;
   const removingSteers = new SvelteSet<string>();
-  let { active, runtime, pending, busy, composingDisabled, controlsDisabled, report, change, error } = $derived(workspace);
+  let { active, runtime, pending, question, busy, composingDisabled, controlsDisabled, report, change, error } = $derived(workspace);
   let { id: selected, current, running, archived: chatArchived, connection, delegations, loadingFiles } = $derived(active);
   let { draft, agent, models: catalog, model, thinkingLevel, activeModel, provider, location: workspaceChoice,
     locations, project, yolo, unavailableReason, invalidProject, draftModelChanged } = $derived(runtime);
   let usingChatGPTPlan = $derived(provider.connected && activeModel?.provider === 'openai');
   let steering = $derived(current?.steering);
+  let answerDisabled = $derived(controlsDisabled || !activeModel || loadingFiles || !!(draft.attempt && !draft.attempt.rejected));
   let commands = $derived(slashCommands(actions, executeCommand));
   let schedule = $derived(actions.find(item => item.command === '/schedule' && item.available));
   let attachments = $derived(draft.attachments);
@@ -147,6 +148,13 @@
       if (owner === active) scrollToLatest();
     }, () => current?.resumableRunId === runId);
   }
+  function answer(answers: QuestionReply['answers']) {
+    if (answerDisabled) return;
+    scrollToLatest();
+    // Keep focus out of Message. A repeated Enter must never send a separate draft.
+    void workspace.answer(answers);
+  }
+
   async function removeSteer(submission: string) {
     removingSteers.add(submission);
     await runControl(() => api(`conversations/${selected}/steering/${submission}`, 'DELETE'),
@@ -163,9 +171,9 @@
           : connection === 'Disconnected' ? connection : connection + '…'}
       </p>
     {/if}
-    {#if error || runError}
+    {#if error || question?.error || runError}
       <p role="alert" class="error">
-        {error || runError}
+        {error || question?.error || runError}
         {#if !error && usingChatGPTPlan && current?.failureReason === 'quota'}<ChatGPTUsage/>{/if}
       </p>
     {/if}
@@ -211,45 +219,57 @@
     <p class="connection-status" id="stop-queue">Stopping discards queued messages.</p>
   {/if}
   {#if steering && attachments.length}<p role="status" class="connection-status">Files can be sent once this response finishes.</p>{/if}
-  <form data-pipal-region="composer" class="composer" onsubmit={send}
-    ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
-    ondrop={event => {
-      if (!event.dataTransfer?.types.includes('Files')) return;
-      event.preventDefault();
-      void attachFiles(Array.from(event.dataTransfer.files));
-    }}>
-    <ComposerInput bind:element={composer} invalid={!!tooLong} draft={pending?.preview ? { text: '', attachments: [] } : draft}
-      update={next => runtime.updateDraft(next)} {loadingFiles} uploading={!!pending?.uploading} steering={!!steering}
-      supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} {commands} {send} {busy} archived={chatArchived}>
-      <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
-        onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}
-        location={workspaceChoice === 'none' && !runtime.managed ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
-        {project} {selected} {yolo} {change} chatGPT={provider.connected}/>
-      {#if !selected}{@render workspacePicker()}{/if}
-      <div class="extension-actions">{@render children()}</div>
-      <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
-        {#if running}
+  <div data-pipal-region="composer" class="composer">
+    {#if question}
+      {#key question}
+        {#await import('./QuestionPanel.svelte') then { default: QuestionPanel }}
+          <QuestionPanel form={question} disabled={answerDisabled} {answer}/>
+        {:catch}
+          <div class="plain">{question.text}</div>
+          <p role="alert" class="error">Couldn’t load the form. Reply in the message box or reload.</p>
+        {/await}
+      {/key}
+    {/if}
+    <form class="message-form" onsubmit={send}
+      ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+      ondrop={event => {
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        void attachFiles(Array.from(event.dataTransfer.files));
+      }}>
+      <ComposerInput bind:element={composer} invalid={!!tooLong} draft={pending?.preview ? { text: '', attachments: [] } : draft}
+        update={next => runtime.updateDraft(next)} {loadingFiles} uploading={!!pending?.uploading} steering={!!steering}
+        supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} {commands} {send} {busy} archived={chatArchived}>
+        <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
+          onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}
+          location={workspaceChoice === 'none' && !runtime.managed ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
+          {project} {selected} {yolo} {change} chatGPT={provider.connected}/>
+        {#if !selected}{@render workspacePicker()}{/if}
+        <div class="extension-actions">{@render children()}</div>
+        <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
+          {#if running}
+            {#key current?.runId}
+              <button class="send stop" type="button" aria-describedby={steering?.queued.length ? 'stop-queue' : undefined} onclick={stop}>
+                <Icon name="stop" /> Stop response
+              </button>
+            {/key}
+          {/if}
+          {#if current?.contextWindow}
+            <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
+          {/if}
+          {#if schedule && prompt && activeModel && !draftModelChanged && !running && !busy && !loadingFiles && !slashPrefix.test(prompt)}
+            <button class="send schedule" type="button" title={schedule.label} aria-label={schedule.label}
+              aria-haspopup="dialog" onclick={schedule.run}><Icon name="calendar"/></button>
+          {/if}
           {#key current?.runId}
-            <button class="send stop" type="button" aria-describedby={steering?.queued.length ? 'stop-queue' : undefined} onclick={stop}>
-              <Icon name="stop" /> Stop response
-            </button>
+            {#if steering}
+              <button class="primary send steer" title="Queue for the next step" disabled={!canSend}>Steer</button>
+            {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
           {/key}
-        {/if}
-        {#if current?.contextWindow}
-          <ContextMeter window={current.contextWindow} model={current.model} lastFailure={current.lastCompactionFailure} openStats={() => openPanel('session')}/>
-        {/if}
-        {#if schedule && prompt && activeModel && !draftModelChanged && !running && !busy && !loadingFiles && !slashPrefix.test(prompt)}
-          <button class="send schedule" type="button" title={schedule.label} aria-label={schedule.label}
-            aria-haspopup="dialog" onclick={schedule.run}><Icon name="calendar"/></button>
-        {/if}
-        {#key current?.runId}
-          {#if steering}
-            <button class="primary send steer" title="Queue for the next step" disabled={!canSend}>Steer</button>
-          {:else}<button class="primary send" aria-label="Send" title="Send" disabled={!canSend}><Icon name="send" /></button>{/if}
-        {/key}
-      </div>
-    </ComposerInput>
-  </form>
+        </div>
+      </ComposerInput>
+    </form>
+  </div>
   {#if !selected && model === 'faux/faux-1'}
     <p class="echo-hint">Local echo repeats your message for testing.
       {#if provider.enabled && !provider.connected}<button type="button" onclick={openProvider}>Connect ChatGPT</button>{/if}

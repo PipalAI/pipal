@@ -217,10 +217,10 @@ details[open] > .activity-heading > .caret { transform:rotate(90deg); }
 .thread details pre { margin:0; border-width:1px 0 0; border-radius:0 0 var(--radius) var(--radius); }
 summary { cursor:pointer; }
 pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:var(--sidebar); overflow:auto; border-radius:var(--radius); }
-.dock,.dock-inner,.composer,.composer-body { display:flex; flex-direction:column; }
+.dock,.dock-inner,.composer,.message-form,.composer-body { display:flex; flex-direction:column; }
 .dock { max-height:calc(100dvh - var(--header-height)); padding:12px 0 18px; }
-.dock-inner,.composer,.composer-body { min-height:0; }
-.dock-inner > :not(.composer),.composer > :not(.composer-body),.composer-body > :not(textarea) { flex:none; }
+.dock-inner,.composer,.message-form,.composer-body { min-height:0; }
+.dock-inner > :not(.composer),.message-form > :not(.composer-body),.composer-body > :not(textarea) { flex:none; }
 .composer {
   position:relative; border-radius:var(--radius); anchor-name:--pipal-composer; container-type:inline-size;
   border:1px solid var(--line); background:var(--surface);
@@ -231,6 +231,13 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
   .sidebar-new,.sidebar-routines,.drawer-close,.chat-search input,.sidebar-foot button,:where(#workspace-navigation) > nav a { min-height:44px; }
   .drawer-close,.sidebar-switcher,.sidebar-foot button { min-width:44px; }
   .thread { --activity-height:44px; }
+}
+/* Leave space to read the last reply while choosing an answer on a short screen. */
+.dock:has(.questions) { max-height:calc(100dvh - var(--header-height) - 3.5rem); }
+.questions + .message-form { position:relative; flex:none; }
+@media (max-height:36rem) {
+  .dock:has(.questions):not(:has(.suggestions)) { overflow-y:auto; }
+  .questions + .message-form textarea { max-height:15dvh; }
 }
 .composer-body { padding:.7rem .8rem; }
 .new-conversation .composer-body { padding:1rem 1rem .7rem; }

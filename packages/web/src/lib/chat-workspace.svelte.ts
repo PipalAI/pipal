@@ -1,11 +1,11 @@
-import type { ConversationPatch, ConversationSnapshot, ConversationSummary, Delegation, WorkspaceChoice } from '@pipal/core/contracts';
+import type { ConversationPatch, ConversationSnapshot, ConversationSummary, Delegation, QuestionReply, UserQuestion, WorkspaceChoice } from '@pipal/core/contracts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { Transcript } from './transcript.svelte';
 import { onMissingUpdate, validSummary, watchConversation } from './watch-conversation';
 import { api, ApiError } from './api';
 import { ChatRuntime } from './chat-runtime.svelte';
 import { Drafts } from './drafts';
-import { createConversation, postMessage } from './message-delivery';
+import { createConversation, postAnswer, postMessage } from './message-delivery';
 import { workspaceSettingsKey } from './workspace-choice';
 
 type JumpTarget = 'approval' | { messageId: string };
@@ -63,7 +63,18 @@ export function chatPath(id: string) {
   return chatsPath + (id ? encodeURIComponent(id) : 'new');
 }
 
+// Keep write-ins in memory across navigation, separate from the ordinary message draft.
+export class QuestionDraft {
+  index = $state(0);
+  error = $state('');
+  choices = $state<{ pick: number; text: string }[]>([]);
+  constructor(readonly id: string, readonly questions: UserQuestion[], readonly text: string) {
+    this.choices = questions.map(() => ({ pick: -1, text: '' }));
+  }
+}
+
 class PendingSend {
+  constructor(readonly questionId?: string) {}
   uploading = $state(false);
   preview = $state.raw<Preview>();
 }
@@ -82,6 +93,8 @@ export class ChatWorkspace {
   archived = $state(false);
   error = $state('');
   #outbox = new SvelteMap<string, PendingSend>();
+  #questions = new SvelteMap<string, QuestionDraft>();
+  question = $derived(this.active.current?.pendingQuestionId && !this.active.accepted ? this.#questions.get(this.active.id) : undefined);
   #onSelect: (changed: boolean) => void;
   #unauthorized: (cause: unknown) => boolean;
   #session = 0;
@@ -135,6 +148,7 @@ export class ChatWorkspace {
     this.waiting.clear();
     this.search = '';
     this.#outbox.clear();
+    this.#questions.clear();
     this.drafts.clear();
   }
 
@@ -204,6 +218,14 @@ export class ChatWorkspace {
     const apply = (snapshot: ConversationSnapshot) => {
       chat.transcript.apply(snapshot, !chat.follow);
       if (chat.accepted?.messageId && chat.reached(chat.accepted.messageId)) chat.accepted = undefined;
+      // An updated stream can retire a form before the answer POST returns.
+      const questionId = snapshot.pendingQuestionId;
+      if (questionId !== this.#questions.get(id)?.id) {
+        if (this.#outbox.get(id)?.questionId) this.#outbox.delete(id);
+        const message = questionId && snapshot.messages.findLast(item => item.id === questionId);
+        if (message && message.questions?.length) this.#questions.set(id, new QuestionDraft(message.id, message.questions, message.text));
+        else this.#questions.delete(id);
+      }
       this.remember(snapshot);
     };
     const bound = initial ?? this.byId.get(id);
@@ -272,6 +294,29 @@ export class ChatWorkspace {
       return false;
     } finally { owner.busy = false; }
   };
+
+  async answer(answers: QuestionReply['answers']) {
+    const { question, active: { current } } = this;
+    if (!question || !current || this.controlsDisabled) return;
+    const { id } = current;
+    const pending = new PendingSend(question.id);
+    this.#outbox.set(id, pending);
+    this.error = question.error = '';
+    try {
+      const messageId = await postAnswer(current, { questionId: question.id, answers });
+      const chat = this.active;
+      if (this.#outbox.get(id) === pending && chat.id === id && !chat.reached(messageId)) {
+        chat.accepted = { messageId, text: 'Answer sent', files: [] };
+      }
+    } catch (cause) {
+      if (this.#outbox.get(id) !== pending) return;
+      if (id === this.active.id && this.#unauthorized(cause)) return;
+      question.error = cause instanceof Error ? cause.message : 'Could not reach Pipal.';
+      if (id === this.active.id && cause instanceof ApiError && cause.status === 409) this.active.watch?.resync();
+    } finally {
+      if (this.#outbox.get(id) === pending) this.#outbox.delete(id);
+    }
+  }
 
   // A send survives Back/Forward. Keep its draft locked by id, moving the lock
   // from the new-chat draft to the server id before starting the message POST.

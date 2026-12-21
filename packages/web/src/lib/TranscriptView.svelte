@@ -52,6 +52,10 @@
     {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
   {:else if row.role === 'gap'}
     {@render gap?.()}
+  {:else if row.role === 'assistant' && row.id && row.id === snapshot?.pendingQuestionId}
+    <div id={'message-' + row.id} data-message-id={row.id} class="waiting-response" role="status">
+      <Mark size={20} />{assistantName} has {('questions' in row && row.questions && row.questions.length > 1) ? row.questions.length + ' questions' : 'a question'} for you
+    </div>
   {:else if row.role === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
   {:else if delegateActivity && row.role === 'tool' && row.delegation}

@@ -52,7 +52,7 @@
         <div class="speaker assistant-name"><Mark size={20} /><span class="name">{assistantName}</span></div>
       {/if}
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
-      {#if msg.text && Markdown}
+      {#if msg.text && Markdown && !msg.questions}
         <Markdown text={msg.text} streaming={msg.id === undefined}/>
       {:else if msg.text}
         <div class="plain">{msg.text}</div>

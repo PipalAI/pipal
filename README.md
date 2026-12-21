@@ -85,6 +85,8 @@ Click the context meter beside Send to see how much of the selected model’s wi
 
 Every conversation uses **Pipal**, one agent for research, writing, planning, coding, review, and host diagnostics. It calls the enabled tools directly, so a request that combines research and another action stays in the same conversation. Open **Starters** in the composer toolbar for editable prompts, or type `/starter` to insert one.
 
+When the assistant needs a detail, choose an option or write your own answer above the message box. Use **Back** to review, then **Send answer**. **Skip** folds the questions without sending anything. Your message draft and files stay separate.
+
 To steer a reply in progress, type a correction and press **Enter** or use **Steer**. Queued text appears above the composer. Use **Copy** to keep the full text or **×** to remove it from the queue. Pipal reads the remaining messages after the current round of tools or, if the final answer is streaming, starts a follow-up automatically. **Stop response** discards any guidance still queued.
 
 Use delegation for small independent tasks: Pipal can start several child agents, continue its own work, and collect their results. Children receive an explicit assignment and inherit the parent’s model, thinking level, allowed tools, and selected workspace. Their status and approval requests appear in the parent chat. **Stop response** ends the parent reply and shows how many delegated tasks remain active. Choose **Cancel** on a task to stop its current assignment. This leaves background jobs running and preserves completed actions.
