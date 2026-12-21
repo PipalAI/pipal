@@ -334,9 +334,11 @@ Set `PIPAL_TELEGRAM_BOT_TOKEN` in the server environment and add your personal n
 dm_user_id = 123456789
 ```
 
-To find your ID on a bot with no incoming receiver, send the bot a private message and look at `message.from.id` in its `getUpdates` response. For a bot with an existing receiver, read the same field there. Pipal needs sole use of the bot’s incoming updates. Stop the previous poller or remove its webhook before enabling DMs. A conflict stops the DM receiver and logs `telegram_dm_poll_stopped`. [Telegram update delivery](https://core.telegram.org/bots/api#getupdates)
+To find your ID on a bot with no incoming receiver, send it `/start` in a private chat. From the repository root, with `PIPAL_TELEGRAM_BOT_TOKEN` exported, run `node scripts/telegram-id.mjs`. Match the UTC time of your message before copying the `dm_user_id` line. If unsure, send `/start` again and check for the same ID at the new time. The lookup leaves updates pending and grants no access.
 
-Restart Pipal, open the bot’s private chat, and send a text question. Only the configured account can use the bot this way. The bot replies to the original message. If a response is already running, it asks you to send your question again when the response finishes.
+If another receiver is active, skip the command and read `message.from.id` on your private `/start` there. Pipal needs sole use of the bot’s incoming updates. Stop the previous poller or remove its webhook before enabling DMs. A conflict stops the DM receiver and logs `telegram_dm_poll_stopped`. [Telegram update delivery](https://core.telegram.org/bots/api#getupdates)
+
+Restart Pipal, open the bot’s private chat, and send a text question. Only the configured account can use the bot this way. Send `/help` for a quick reminder without calling the model. The bot replies to the original message. If a response is already running, it asks you to send your question again when the response finishes.
 
 In the web sidebar, open **Telegram** to see your questions and full answers, choose a model, or approve a workspace action. The chat keeps its history after a rename or restart. If you archive it, your next new DM (including `/start`) restores it. Refresh the page if the chat is missing from an open sidebar. Messages you send from the web receive their answers there.
 

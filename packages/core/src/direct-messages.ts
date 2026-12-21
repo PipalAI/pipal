@@ -32,8 +32,9 @@ export function createDirectMessages(sender?: DirectMessenger) {
         if (receipt.received) return;
         (await tx.doc(Chat, conv.id)).archived = false;
         let answer: Answer;
-        if (text.trim() === '/start') answer = { notice: 'Send a text question here. Open this conversation in Pipal for workspace approvals and full replies.' };
-        else {
+        if (/^\/(?:start|help)$/.test(text.trim())) {
+          answer = { notice: 'Send a text question here. Open this chat in Pipal to read full replies, choose a model or approve workspace actions.' };
+        } else {
           try {
             answer = { submission: await admit(tx) };
           } catch (error) {

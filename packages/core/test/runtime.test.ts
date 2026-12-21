@@ -226,6 +226,8 @@ it('uses web approvals and busy replies for DMs and restores an archived chat on
   await runtime.configure(id, { archived: true });
   await runtime.receiveDirectMessage(13, '/start');
   await vi.waitFor(() => expect(send.mock.calls[3]?.[0]).toMatchObject({ messageId: 13, text: expect.stringContaining('Send a text question') }));
+  await runtime.receiveDirectMessage(14, '/help');
+  await vi.waitFor(() => expect(send.mock.calls[4]?.[0]).toEqual({ messageId: 14, text: send.mock.calls[3][0].text }));
   const chat = await runtime.get(id);
   expect(chat.archived).toBe(false);
   expect(chat.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['check']);
