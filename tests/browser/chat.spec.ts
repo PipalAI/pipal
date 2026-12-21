@@ -2678,8 +2678,10 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   const authorize = 'https://auth.openai.com/api/accounts/authorize?state=test-only';
   const callback = 'http://127.0.0.1:1455/auth/callback?code=fixture&state=test-only&client_id=fixture-client';
   let callbackPosts = 0;
+  let profiles: { id: number; email: string }[] = [];
+  let failSavedLogin = true;
   const status = () => ({
-    connected, enabled:true, model:connected ? model : '',
+    connected, enabled:true, model:connected ? model : '', profiles,
     ...(started && !connected && { attempt:{id:'test',status:'ready',url:authorize} })
   });
   await page.route(provider+'status',route => {
@@ -2689,7 +2691,20 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     }
     return route.fulfill({json:status()});
   });
-  await page.route(provider+'login',route => { started=true; return route.fulfill({json:status()}); });
+  await page.route(provider+'login',route => {
+    expect(route.request().postDataJSON()).toEqual({ profile: profiles.length ? 2 : null });
+    if (profiles.length && failSavedLogin) {
+      failSavedLogin = false;
+      return route.fulfill({json:{...status(),attempt:{id:'test',status:'failed',error:'Code expired.'}}});
+    }
+    started=true;
+    return route.fulfill({json:status()});
+  });
+  await page.route(provider+'profiles/1',route => {
+    expect(route.request().method()).toBe('DELETE');
+    profiles = profiles.slice(1);
+    return route.fulfill({ json:status() });
+  });
   await page.route(provider+'login/test/callback',async route => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().postDataJSON()).toEqual({callback});
@@ -2703,6 +2718,7 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     await disconnect.promise;
     connected = false;
     started = false;
+    profiles = [1, 2].map(id => ({ id, email: 'alice@example.org' }));
     await route.fulfill({json:{...status(),revoked:!isMobile}});
   });
   await page.route('**/api/v1/models',route => route.fulfill({json:[
@@ -2794,9 +2810,30 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   await expect(dialog.getByRole('button',{name:'Continue with ChatGPT'})).toBeVisible();
   if (isMobile) await expect(dialog.getByRole('alert')).toContainText('ChatGPT Settings');
   else await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await dialog.getByRole('button',{name:'Close connection dialog'}).click();
-  await expect(settings.getByRole('button',{name:'Connect ChatGPT'})).toBeVisible();
+  const saved = dialog.getByRole('group', { name:'ChatGPT account' });
+  const firstAccount = saved.getByRole('radio', { name:'Connection 1 alice@example.org' });
+  const secondAccount = saved.getByRole('radio', { name:'Connection 2 alice@example.org' });
+  const forget = dialog.getByRole('button', { name:'Forget connection' });
+  await expect(firstAccount).toBeChecked();
+  await firstAccount.press('ArrowDown');
+  await expect(secondAccount).toBeChecked();
+  await dialog.getByRole('button',{name:'Continue with ChatGPT'}).click();
+  await expect(dialog.getByText('Code expired.')).toBeVisible();
+  await expect(secondAccount).toBeChecked();
+  await saved.getByRole('radio', {name:'Use a different account'}).check();
+  await expect(forget).toBeHidden();
+  await firstAccount.check();
+  await forget.click();
+  await expect(secondAccount).toBeChecked();
+  expect(await dialog.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole('button',{name:'Continue with ChatGPT'}).click();
+  await expect(dialog.getByRole('link',{name:/Continue to OpenAI/})).toBeVisible();
+  await page.route(provider+'login/test',route => { started=false; return route.fulfill({json:{ok:true}}); });
+  await dialog.getByRole('button',{name:'Cancel sign-in'}).click();
+  await expect(dialog).toBeHidden();
+  await expect(settings.getByRole('button',{name:'Connect ChatGPT'})).toBeFocused();
   await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
   if (isMobile) await page.getByRole('button', {name:'Close navigation'}).click();
   await expect(message).toHaveValue('Keep this draft on ChatGPT.');
   await expect(page.getByRole('button', {name:'Send', exact:true})).toBeDisabled();

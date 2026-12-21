@@ -12,7 +12,7 @@ import { cookieName, sessions, sessionSeconds } from './auth.ts';
 import type { PasskeyStore } from './passkey-store.ts';
 import { mountPasskeys } from './passkeys.ts';
 import type { ExtensionFetch } from './extensions.ts';
-import { body, boundedText, compileRequest, emptyBody, expectedModel, uuid, workspaceRevision } from './request.ts';
+import { body, boundedText, compileRequest, expectedModel, uuid, workspaceRevision } from './request.ts';
 import { mountRoutines } from './routine-routes.ts';
 import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
@@ -48,6 +48,7 @@ function webArtifactDisposition(title: string) {
   const unicode = slug(title.normalize('NFC'), /[^\p{L}\p{M}\p{N}]+/gu);
   return attachmentDisposition(unicode + '.html', ascii + '.html');
 }
+const startLogin = compileRequest(obj({ profile: opt(nullable(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))) }));
 const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
 const resumeRun = compileRequest(obj({ runId: taskId, expectedModel }));
@@ -125,8 +126,8 @@ export function createApp(options: {
   const provider = api.basePath('/providers/openai');
   provider.get('/status', c => c.json(login.status(session(c))));
   provider.post('/login', async c => {
-    await body(c, emptyBody);
-    return c.json(login.start(session(c)), 202);
+    const { profile } = await body(c, startLogin);
+    return c.json(login.start(session(c), profile), 202);
   });
   provider.post('/login/:id/callback', async c => {
     const { callback } = await body(c, loginCallback);
@@ -136,6 +137,7 @@ export function createApp(options: {
     await login.cancel(session(c), c.req.param('id'));
     return c.json({ ok: true });
   });
+  provider.delete('/profiles/:id', async c => c.json(await login.unlink(session(c), Number(c.req.param('id')))));
   provider.delete('/connection', async c => c.json(await login.unlink(session(c))));
   api.post('/uploads', async c => {
     const info = await uploads.save(c.req.header('X-Filename'), c.req.header('Content-Type'), Buffer.from(await c.req.arrayBuffer()));

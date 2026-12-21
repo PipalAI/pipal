@@ -3,11 +3,12 @@
     enabled: boolean;
     connected: boolean;
     revoked?: boolean;
+    profiles?: { id: number; email?: string }[];
     attempt?: { id:string; status:'pending'|'ready'|'failed'; url?:string; error?:string };
   }
 </script>
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { parseChatGPTCallback } from '@pipal/core/chatgpt-callback';
   import ChatGPTUsage from './ChatGPTUsage.svelte';
   import { api, getUnauthorizedHandler } from './api';
@@ -19,6 +20,8 @@
   const handleUnauthorized = getUnauthorizedHandler();
   const base = 'providers/openai/';
   let status = $derived(initial);
+  let active = $derived(status.profiles?.[0]);
+  let profile = $state<number | null>(untrack(() => initial.profiles?.[0]?.id ?? null));
   let pending = $derived(!status.connected && status.attempt && status.attempt.status !== 'failed');
   let dialog: HTMLDialogElement;
   let callback = $state('');
@@ -35,7 +38,7 @@
 
   function finish(input: string) {
     if (busy || !authUrl) return;
-    const result = parseChatGPTCallback(input, authUrl.searchParams.get('state'));
+    const result = parseChatGPTCallback(input, authUrl.searchParams.get('state'), authUrl.searchParams.get('client_id'));
     if ('error' in result) {
       callbackError = result.error;
       return;
@@ -58,14 +61,15 @@
     catch { callbackError = 'Couldn’t read the clipboard. Paste the return link manually.'; }
   }
 
-  async function update(action: 'refresh' | 'start' | 'callback' | 'disconnect' | 'cancel' = 'refresh') {
+  async function update(action: 'refresh' | 'start' | 'callback' | 'disconnect' | 'forget' | 'cancel' = 'refresh') {
     const version = ++generation;
     clearTimeout(timer);
     busy = action !== 'refresh';
     error = '';
     try {
       let next: ProviderStatus;
-      if (action === 'start') next = await api(base+'login', 'POST', {});
+      if (action === 'start') next = await api(base+'login', 'POST', {profile});
+      else if (action === 'forget') next = await api(base+'profiles/'+profile, 'DELETE');
       else if (action === 'callback') next = await api(base+'login/'+status.attempt!.id+'/callback', 'POST', {callback:callback.trim()});
       else if (action === 'disconnect') next = await api(base+'connection', 'DELETE');
       else {
@@ -74,6 +78,10 @@
         next = await api(base+'status');
       }
       if (version !== generation) return;
+      const first = next.profiles?.[0]?.id;
+      if (next.connected || (profile === null ? first !== active?.id : !next.profiles?.some(entry => entry.id === profile))) {
+        profile = first ?? null;
+      }
       status = next;
       if (action === 'start' || action === 'callback' || !pending) {
         callback = '';
@@ -112,7 +120,11 @@
   {#if !status.enabled}
     <p>This server uses an OpenAI model configured by its operator.</p>
   {:else if status.connected}
-    <p role="status">Connected. Eligible requests use your ChatGPT plan.</p>
+    <p role="status">
+      <strong>{active ? 'Connection ' + active.id + ' is active' : 'Connected'}</strong>
+      {#if active?.email}<span class="email">{active.email}</span>{/if}
+      Eligible requests use your ChatGPT plan.
+    </p>
     <p>Eligible personal plans can use credits after the plan limit. Review automatic purchases first. To opt in, allow apps to use credits in ChatGPT and set this app’s weekly limit to 100%.</p>
     <p><ChatGPTUsage/></p>
     <div class="actions">
@@ -152,9 +164,26 @@
     {#if status.revoked === false}
       <p class="error" role="alert">Disconnected from Pipal. OpenAI didn’t confirm sign-out. Remove Pipal in ChatGPT Settings to revoke access.</p>
     {/if}
-    <p>Connect ChatGPT once for this workspace. Anyone with access to the workspace can use the connected plan for eligible chats.</p>
+    <p>Anyone with workspace access can use the connected plan for eligible chats and routines.</p>
+    {#if status.profiles?.length}
+      <fieldset disabled={busy}>
+        <legend>ChatGPT account</legend>
+        {#each status.profiles as entry (entry.id)}
+          <label>
+            <input type="radio" name="connection" bind:group={profile} value={entry.id}/>
+            <span>Connection {entry.id}{#if entry.email}<span class="email">{entry.email}</span>{/if}</span>
+          </label>
+        {/each}
+        <label><input type="radio" name="connection" bind:group={profile} value={null}/>Use a different account</label>
+      </fieldset>
+    {/if}
     {#if status.attempt?.error}<p class="error" role="alert">{status.attempt.error}</p>{/if}
-    <div class="actions"><button class="primary" disabled={busy} onclick={() => update('start')}>Continue with ChatGPT</button></div>
+    <div class="actions">
+      <button class="primary" disabled={busy} onclick={() => update('start')}>Continue with ChatGPT</button>
+      {#if profile != null}
+        <button disabled={busy} onclick={() => update('forget')}>Forget connection</button>
+      {/if}
+    </div>
   {/if}
   {#if error}<div class="failure"><p class="error" role="alert">{error}</p><button disabled={busy} onclick={() => update()}>Refresh status</button></div>{/if}
 </dialog>
@@ -165,6 +194,14 @@
   .dialog-head h2 { font-size:.9rem; font-weight:700; }
   .dismiss { background:transparent; border:0; font-size:1.35rem; line-height:1; }
   p { color:var(--muted); line-height:1.55; font-size:.91rem; margin:.8rem 0; }
+  .actions { flex-wrap:wrap; gap:.6rem; }
+  fieldset { margin:0; padding:0; border:none; min-width:0; font-size:.86rem; }
+  legend { font-weight:600; padding:0 0 .4rem; }
+  fieldset label { display:flex; align-items:center; gap:.6rem; padding:.5rem; min-height:44px; cursor:pointer; border-radius:var(--radius-sm); }
+  fieldset label:has(:checked) { background:var(--tint); }
+  input[type="radio"] { accent-color:var(--pipal-accent); margin:0; flex:none; }
+  .email { display:block; overflow-wrap:anywhere; color:var(--muted); font-size:.82rem; }
+  p strong { color:var(--pipal-foreground); display:block; }
   .actions,.failure { margin-top:1rem; }
   dialog button,.continue { font-size:.85rem; }
   .steps { padding-left:1.4rem; margin:1rem 0; }

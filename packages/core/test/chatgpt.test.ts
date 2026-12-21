@@ -5,11 +5,12 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthInteraction, LoginOptions, OAuthCredential } from '@earendil-works/pi-ai';
 import { createRuntime, NoEligibleModels, type PipalRuntime } from '../src/index.ts';
+import { ChatGPTStore } from '../src/credentials.ts';
 import { modelRegistry } from '../src/models.ts';
 
 vi.mock('../src/chatgpt-session.ts', async (original) => ({
   ...await original<typeof import('../src/chatgpt-session.ts')>(),
-  verifyChatGPT: async () => ({ subject: 'test-subject' })
+  verifyChatGPT: async () => ({ subject: 'test-subject', clientId: 'mock-client' })
 }));
 
 const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0, rotating: vi.fn<() => Promise<void>>(), account: 'test-only', validForMs: 60_000 }));
@@ -63,6 +64,24 @@ afterEach(async () => {
   await runtime?.close(); runtime = undefined;
   vi.unstubAllEnvs(); vi.unstubAllGlobals();
   await rm(dir, { recursive: true, force: true });
+});
+
+it('keeps distinct registrations across restarts and never replaces an account based on its email', async () => {
+  const signal = new AbortController().signal;
+  const store = new ChatGPTStore(dir);
+  const one = { clientId: 'registration-1', subject: 'user-1', email: 'same@example.org' };
+  const two = { clientId: 'registration-2', subject: 'user-2', email: one.email };
+  await store.remember(one, signal);
+  await store.remember(two, signal);
+  const next = new ChatGPTStore(dir);
+  expect(next.registrations).toEqual([{ ...two, id: 2 }, { ...one, id: 1 }]);
+  await expect(next.remember({ ...one, subject: two.subject }, signal)).rejects.toThrow();
+  await next.remember(one, signal);
+  expect(next.registrations).toEqual([{ ...one, id: 1 }, { ...two, id: 2 }]);
+  expect(await next.forget(2)).toBe(true);
+  expect(await next.forget(2)).toBe(false);
+  await next.remember(two, signal);
+  expect(new ChatGPTStore(dir).registrations).toEqual([{ ...two, id: 3 }, { ...one, id: 1 }]);
 });
 
 it('stages a verified account model and restores its private credentials without network access', async () => {

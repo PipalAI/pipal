@@ -49,6 +49,8 @@ The model picker includes the visible chat models that your ChatGPT account and 
 
 Choose **Disconnect from Pipal** to remove the saved tokens and [end the OpenAI session](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions). If Pipal can’t confirm sign-out, remove Pipal from your connections in ChatGPT Settings.
 
+Pipal remembers the connection number and account details on the host so you can sign in again. Pick a saved connection, choose **Use a different account**, or select **Forget connection** to remove a saved registration from this host. One plan is active at a time, including for routines that use ChatGPT.
+
 Pipal sign-in controls access to your workspace. Connecting ChatGPT authorizes model requests for this single-user server. Anyone with workspace access can use the connected account’s allowance. OpenAI handles eligibility and lets you review or revoke Pipal’s access in ChatGPT settings. [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)
 
 ## Configuration
@@ -349,9 +351,10 @@ In the web sidebar, open **Telegram** to see your questions and full answers, ch
 | POST | `/passkeys/change/options`, `/passkeys/change/verify` | Request a fresh assertion for addition with `{name}` or removal with `{remove}`. Verification completes removal or returns registration options |
 | POST | `/passkeys/add/verify` | Complete passkey addition for the current session |
 | GET | `/providers/openai/status` | Provider connection and pending sign-in state for the current session |
-| POST | `/providers/openai/login` | Start sign-in with `{}`. Poll status for the authorization link |
+| POST | `/providers/openai/login` | Start with `{}` for the most recent connection, `{"profile":1}` for a saved connection or `{"profile":null}` for a new one. Poll status for the authorization link |
 | POST | `/providers/openai/login/:id/callback` | Submit `{callback}` with the complete redirect URL for a pending sign-in |
 | DELETE | `/providers/openai/login/:id` | Cancel the current session’s pending sign-in |
+| DELETE | `/providers/openai/profiles/:id` | Forget a saved registration while disconnected |
 | DELETE | `/providers/openai/connection` | Remove saved tokens and request sign-out at OpenAI. A response with `revoked: false` means OpenAI didn’t confirm sign-out. |
 | GET | `/providers/opencode-go/usage` | Check the configured Go plan’s five-hour, weekly and monthly limits on demand. Returns percentages used and reset times in Unix milliseconds. |
 | GET | `/models`, `/agent` | Model catalog and resolved single-agent defaults. Models list `supportsImages` and `thinkingLevels`. Agent metadata includes workspace availability, `locations`, `defaultLocation`, and `defaultYolo` when enabled. Each location reports projects, creation support, or temporary unavailability. |

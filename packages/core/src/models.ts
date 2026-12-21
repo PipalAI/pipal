@@ -150,19 +150,28 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     if (!process.env.OPENAI_API_KEY?.trim()) throw new Error('Set OPENAI_API_KEY to enable the configured OpenAI model.');
     if (!configured) throw new Error(`Unknown OpenAI model in the pinned Pi AI catalog: ${openaiModel}`);
     auth = { apiKey: provider.auth.apiKey };
-  } else {
+  } else if (credentials) {
     const oauth = provider.auth.oauth!;
     auth = { oauth: {
       ...oauth,
       async login(interaction, options) {
-        const grant = await oauth.login(interaction, options);
+        let issued: string | undefined;
+        const loginOptions = { ...options, onOpenAIClientId(id: string) { issued = id; } };
+        const grant = await oauth.login(interaction, loginOptions).catch(async error => {
+          if (issued && error instanceof Error && /\binvalid_grant\b/.test(error.message) &&
+              !credentials.registrations.some(entry => entry.clientId === issued)) {
+            await credentials.remember({ clientId: issued }, interaction.signal);
+          }
+          throw error;
+        });
         try {
           const identity = await verifyChatGPT(grant, interaction.signal);
+          await credentials.remember(identity, interaction.signal);
           const { nonce: _, ...credential } = grant;
           const catalog = await discoverModels(credential.access, supported, interaction.signal);
           interaction.signal.throwIfAborted();
           if (!catalog.pipalModels.length) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
-          return { ...credential, ...identity, ...catalog };
+          return { ...credential, ...catalog };
         } catch (error) {
           // The login itself may be cancelled, but the newly issued grant still needs closing.
           await revokeChatGPT(grant, lifetime.signal);
@@ -203,28 +212,41 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
       reasoning: model.reasoning, supportsImages: model.input.includes('image'), thinkingLevels: getSupportedThinkingLevels(model)
     }));
   }
+  function accountModel(plans: PlanModel[] | undefined) {
+    const model = plans?.find(plan => supported.has(plan.id));
+    return model ? 'openai/' + model.id : '';
+  }
   const chatgpt = {
     status() {
       const plans = accountCatalog();
-      const model = plans?.find(plan => supported.has(plan.id));
-      return { enabled: !!credentials, connected: !!plans, revoked: credentials?.revoked, model: model ? 'openai/' + model.id : '' };
+      return {
+        enabled: !!credentials, connected: !!plans, model: accountModel(plans),
+        profiles: credentials?.profiles(), revoked: credentials?.revoked
+      };
     },
-    async login(interaction: AuthInteraction) {
+    async login(interaction: AuthInteraction, profile?: number | null) {
       if (!credentials) throw new Error('ChatGPT sign-in is disabled while an API-key model is configured.');
       if (credentials.disconnecting) throw new Error('ChatGPT disconnect is in progress.');
       if (loginAbort) throw new Error('Another ChatGPT sign-in is in progress.');
       if (process.env.PI_OAUTH_CALLBACK_HOST && process.env.PI_OAUTH_CALLBACK_HOST !== '127.0.0.1') {
         throw new Error('ChatGPT sign-in requires PI_OAUTH_CALLBACK_HOST to be unset or 127.0.0.1.');
       }
+      const openaiRegistration = profile === undefined ? credentials.registrations[0] :
+        credentials.registrations.find(entry => entry.id === profile);
+      if (profile != null && !openaiRegistration) throw new Error('Unknown ChatGPT connection.');
       cancelCatalogRefresh();
       loginAbort = new AbortController();
       const signals = [lifetime.signal, loginAbort.signal];
       if (interaction.signal) signals.push(interaction.signal);
       try {
-        await models.login('openai', 'oauth', { ...interaction, signal: AbortSignal.any(signals) }, {
-          agentName: 'Pipal', getDeviceId: () => credentials.deviceId()
-        });
+        const options = { agentName: 'Pipal', getDeviceId: () => credentials.deviceId(), openaiRegistration };
+        await models.login('openai', 'oauth', { ...interaction, signal: AbortSignal.any(signals) }, options);
       } finally { loginAbort = undefined; }
+    },
+    async forget(profile: number) {
+      lifetime.signal.throwIfAborted();
+      if (!credentials || credentials.disconnecting || loginAbort) return false;
+      return credentials.forget(profile);
     },
     async logout() {
       if (!credentials) throw new Error('ChatGPT is disabled while an API-key model is configured.');
@@ -265,7 +287,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     return provider === 'openai' ? supported.get(id) : models.getModel(provider, id);
   }
   function defaultModel() {
-    const account = chatgpt.status().model;
+    const account = accountModel(accountCatalog());
     if (account) return account;
     if (openaiModel) return 'openai/' + openaiModel;
     if (deepseekModel) return 'deepseek/' + deepseekModel;

@@ -45,6 +45,7 @@ import { readAssistant } from './message-delivery.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
+export { ChatGPTAccountMismatch } from './credentials.ts';
 export { NoEligibleModels } from './models.ts';
 export { nextOccurrence } from './routine-schedule.ts';
 export type * from './contracts.ts';

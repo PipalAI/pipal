@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HTTPException } from 'hono/http-exception';
-import { NoEligibleModels, type PipalRuntime } from '@pipal/core';
+import { ChatGPTAccountMismatch, NoEligibleModels, type PipalRuntime } from '@pipal/core';
 import { chatgptRedirect, parseChatGPTCallback } from '@pipal/core/chatgpt-callback';
 
 const authorize = 'https://auth.openai.com/api/accounts/authorize';
@@ -8,6 +8,7 @@ const lifetime = 10 * 60_000;
 
 interface Attempt {
   id: string;
+  profile: number | null;
   owner: AbortSignal;
   cancel: AbortController;
   error?: string;
@@ -22,6 +23,12 @@ function endpointUrl(input: string, endpoint: string) {
 
 function loginFailure(error: unknown, expired: boolean) {
   if (expired) return 'Sign-in expired. Start a new sign-in to retry.';
+  if (error instanceof ChatGPTAccountMismatch) {
+    return 'That account doesn’t match the saved connection. Choose a different account and retry.';
+  }
+  if (error instanceof Error && /\binvalid_grant\b/.test(error.message)) {
+    return 'That sign-in code expired. Start a new sign-in with the saved connection.';
+  }
   if (error instanceof NoEligibleModels) {
     return 'No eligible models match this Pi installation. Check the ChatGPT workspace or update Pi and retry.';
   }
@@ -33,13 +40,13 @@ function loginFailure(error: unknown, expired: boolean) {
 
 // Pi owns PKCE, the loopback listener and token exchange. This host
 // only relays the interactive prompts to the Pipal session which started them.
-export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' | 'login' | 'logout'>, shutdown?: AbortSignal) {
+export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' | 'login' | 'logout' | 'forget'>, shutdown?: AbortSignal) {
   let attempt: Attempt | undefined;
   let unlinking = false;
 
   function status(owner: AbortSignal) {
-    const { enabled, connected, model, revoked } = provider.status();
-    const base = { enabled, connected, model, revoked };
+    const { enabled, connected, model, profiles, revoked } = provider.status();
+    const base = { enabled, connected, model, profiles, revoked };
     if (!attempt || attempt.owner !== owner) return base;
     const { id, prompt, error } = attempt;
     const status = error ? 'failed' : prompt?.deliver ? 'ready' : 'pending';
@@ -53,19 +60,23 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
     return attempt;
   }
 
-  function start(owner: AbortSignal) {
+  function start(owner: AbortSignal, profile?: number | null) {
     const account = status(owner);
     if (!account.enabled) throw new HTTPException(409, { message: 'This provider is managed by server configuration.' });
     if (shutdown?.aborted || owner.aborted) throw new HTTPException(409, { message: 'This session is closing.' });
     if (unlinking) throw new HTTPException(409, { message: 'Account disconnect is in progress.' });
+    if (profile === undefined) profile = account.profiles?.[0]?.id ?? null;
     if (attempt && !attempt.error) {
-      if (attempt.owner === owner) return account;
+      if (attempt.owner === owner && attempt.profile === profile) return account;
       throw new HTTPException(409, { message: 'Another sign-in is in progress.' });
     }
     if (account.connected) return account;
+    if (profile != null && !account.profiles?.some(entry => entry.id === profile)) {
+      throw new HTTPException(409, { message: 'This ChatGPT connection is no longer saved. Refresh and retry.' });
+    }
 
     const cancel = new AbortController();
-    const current: Attempt = { id: randomUUID(), owner, cancel };
+    const current: Attempt = { id: randomUUID(), profile, owner, cancel };
     attempt = current;
     const signals = [owner, cancel.signal, AbortSignal.timeout(lifetime)];
     if (shutdown) signals.push(shutdown);
@@ -98,7 +109,7 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
           current.prompt = undefined;
         }
       }
-    }).then(() => { if (attempt === current) attempt = undefined; }).catch(error => {
+    }, profile).then(() => { if (attempt === current) attempt = undefined; }).catch(error => {
       current.error = loginFailure(error, signal.aborted);
       current.prompt = undefined;
       if ((owner.aborted || cancel.signal.aborted || shutdown?.aborted) && attempt === current) attempt = undefined;
@@ -112,7 +123,7 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
     if (!prompt?.deliver) {
       throw new HTTPException(409, { message: 'Sign-in is not waiting for a callback.' });
     }
-    const result = parseChatGPTCallback(input, prompt.url.searchParams.get('state'));
+    const result = parseChatGPTCallback(input, prompt.url.searchParams.get('state'), prompt.url.searchParams.get('client_id'));
     if ('error' in result) throw new HTTPException(400, { message: result.error });
     prompt.deliver(result.url.href);
     current.prompt = undefined;
@@ -126,13 +137,18 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
     if (attempt === current) attempt = undefined;
   }
 
-  async function unlink(owner: AbortSignal) {
+  async function unlink(owner: AbortSignal, profile?: number) {
     if (!provider.status().enabled) throw new HTTPException(409, { message: 'This provider is managed by server configuration.' });
     if (unlinking || (attempt && !attempt.error)) throw new HTTPException(409, { message: 'An account change is in progress.' });
     unlinking = true;
-    try { await provider.logout(); }
+    let removed = true;
+    try {
+      if (profile === undefined) await provider.logout();
+      else removed = await provider.forget(profile);
+    }
     catch { throw new HTTPException(500, { message: 'Could not confirm local removal. Check storage on the Pipal host and review access in ChatGPT Settings.' }); }
     finally { unlinking = false; }
+    if (!removed) throw new HTTPException(409, { message: 'This saved connection can’t be removed. Refresh status and retry.' });
     attempt = undefined;
     return status(owner);
   }

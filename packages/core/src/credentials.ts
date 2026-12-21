@@ -4,10 +4,30 @@ import { dirname, join } from 'node:path';
 import { revokeChatGPT } from './chatgpt-session.ts';
 import type { AuthOperationOptions, Credential, CredentialStore, OAuthCredential } from '@earendil-works/pi-ai';
 
+export class ChatGPTAccountMismatch extends Error {}
+
 export interface PlanModel { id: string; name: string; efforts?: string[] }
 interface ChatGPTCredential extends OAuthCredential { pipalModels: PlanModel[]; pipalModelsFetchedAt?: number }
-type Saved = { deviceId: string; credential?: ChatGPTCredential };
+interface Registration { id: number; clientId: string; subject?: string; email?: string }
+type Saved = { deviceId: string; credential?: ChatGPTCredential; registrations?: Registration[]; lastId?: number };
 const maxFileBytes = 1_048_576;
+
+function validRegistrations(data: Saved) {
+  const { registrations, lastId } = data;
+  if (registrations === undefined) return lastId === undefined;
+  if (!Array.isArray(registrations) || !lastId || lastId < 1 || !Number.isSafeInteger(lastId)) return false;
+  const ids = new Set<number>();
+  const clients = new Set<string>();
+  for (const entry of registrations) {
+    if (!entry || !Number.isSafeInteger(entry.id) || entry.id < 1 || entry.id > lastId || ids.has(entry.id) ||
+        typeof entry.clientId !== 'string' || !entry.clientId.trim() || entry.clientId === 'dynamic_agent_client' || clients.has(entry.clientId) ||
+        (entry.subject !== undefined && (typeof entry.subject !== 'string' || !entry.subject)) ||
+        (entry.email !== undefined && typeof entry.email !== 'string')) return false;
+    ids.add(entry.id);
+    clients.add(entry.clientId);
+  }
+  return true;
+}
 
 function isPlanModel(value: unknown): value is PlanModel {
   if (!value || typeof value !== 'object') return false;
@@ -51,7 +71,7 @@ export class ChatGPTStore implements CredentialStore {
       try { data = JSON.parse(readFileSync(fd, 'utf8')); }
       catch { throw new Error('The Pipal ChatGPT credential file is unreadable.'); }
       if (typeof data?.deviceId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.deviceId)
-        || (data.credential !== undefined && !isChatGPTCredential(data.credential))) {
+        || !validRegistrations(data) || (data.credential !== undefined && !isChatGPTCredential(data.credential))) {
         throw new Error('The Pipal ChatGPT credential file has invalid data.');
       }
       this.saved = data;
@@ -81,6 +101,36 @@ export class ChatGPTStore implements CredentialStore {
     return this.saved!.deviceId;
   }
 
+  // The first entry is the most recently selected connection. IDs never change or get reused.
+  get registrations() { return this.saved?.registrations ?? []; }
+  profiles() {
+    const active = this.current;
+    const visible = active ? this.registrations.filter(entry => entry.clientId === active.clientId) : this.registrations;
+    return visible.length ? visible.map(({ id, email }) => ({ id, email })) : undefined;
+  }
+  remember(account: Omit<Registration, 'id'>, signal: AbortSignal) {
+    return this.enqueue(async () => {
+      signal.throwIfAborted();
+      const entries = this.registrations;
+      const previous = entries.find(entry => entry.clientId === account.clientId);
+      if (previous?.subject && account.subject !== previous.subject) throw new ChatGPTAccountMismatch();
+      if (previous && entries[0] === previous && previous.email === account.email && previous.subject === account.subject) return;
+      const lastId = (this.saved?.lastId ?? 0) + (previous ? 0 : 1);
+      const registrations = [{ ...account, id: previous?.id ?? lastId }, ...entries.filter(entry => entry !== previous)];
+      this.replace({ ...this.saved, deviceId: this.deviceId(), registrations, lastId });
+    });
+  }
+
+  forget(id: number) {
+    return this.enqueue(async () => {
+      if (!this.saved || this.saved.credential) return false;
+      const registrations = this.registrations.filter(entry => entry.id !== id);
+      if (registrations.length === this.registrations.length) return false;
+      this.replace({ ...this.saved, registrations });
+      return true;
+    });
+  }
+
   get disconnecting() { return !!this.removing; }
   private get current() { return this.removing || this.revoked !== undefined ? undefined : this.saved?.credential; }
   get catalog() { return this.current?.pipalModels; }
@@ -108,7 +158,7 @@ export class ChatGPTStore implements CredentialStore {
       options?.signal?.throwIfAborted();
       if (!next) return current;
       if (!isChatGPTCredential(next)) throw new Error('Invalid ChatGPT credential.');
-      this.replace({ deviceId: this.saved?.deviceId ?? randomUUID(), credential: next });
+      this.replace({ ...this.saved, deviceId: this.saved?.deviceId ?? randomUUID(), credential: next });
       this.revoked = undefined;
       return next;
     });
@@ -121,7 +171,7 @@ export class ChatGPTStore implements CredentialStore {
       const credential = this.saved?.credential;
       if (!this.saved || !credential) return;
       try { this.revoked = await revokeChatGPT(credential, options?.signal); }
-      finally { this.replace({ deviceId: this.saved.deviceId }); }
+      finally { this.replace({ ...this.saved, credential: undefined }); }
     }).finally(() => { this.removing = undefined; });
   }
   async drain() { await this.line; }

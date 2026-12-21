@@ -107,7 +107,79 @@ diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-sha
 diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.js
 --- a/dist/auth/oauth/openai-chatgpt.js
 +++ b/dist/auth/oauth/openai-chatgpt.js
-@@ -110,6 +110,7 @@
+@@ -9,7 +9,7 @@
+ import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.js";
+ import { getProviderEnvValue } from "../../utils/provider-env.js";
+ import { generatePKCE } from "./pkce.js";
+-// every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
++// A new registration starts with this ID. Returning accounts use the issued client ID.
+ const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
+ const AGENT_NAME_HINT = "Pi";
+ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+@@ -27,7 +27,10 @@
+ function randomValue() {
+     return randomBytes(32).toString("base64url");
+ }
+-function authorizationResultFromCallback(url, expectedState) {
++function authorizationResultFromCallback(url, expectedState, registered) {
++    if (["code", "state", "client_id", "iss"].some(name => url.searchParams.getAll(name).length > 1) ||
++        (url.searchParams.has("iss") && url.searchParams.get("iss") !== "https://auth.openai.com"))
++        throw new Error("Invalid ChatGPT callback");
+     const code = url.searchParams.get("code");
+     if (!code)
+         throw new Error("Missing authorization code");
+@@ -36,12 +39,14 @@
+         throw new Error("Missing OAuth state");
+     if (state !== expectedState)
+         throw new Error("OAuth state mismatch");
+-    const clientId = url.searchParams.get("client_id")?.trim();
+-    if (!clientId)
++    const clientId = url.searchParams.get("client_id") ?? registered;
++    if (registered && clientId !== registered)
++        throw new Error("Unexpected ChatGPT client ID");
++    if (!clientId || clientId.trim() !== clientId || clientId === DYNAMIC_CLIENT_ID)
+         throw new Error("OpenAI OAuth registration callback did not contain an issued client ID");
+     return { code, clientId };
+ }
+-function authorizationResultFromManualInput(input, expectedState) {
++function authorizationResultFromManualInput(input, expectedState, registered) {
+     let url;
+     try {
+         url = new URL(input.trim());
+@@ -56,13 +61,13 @@
+     const error = url.searchParams.get("error");
+     if (error)
+         throw new Error(`ChatGPT authorization failed: ${error}`);
+-    return authorizationResultFromCallback(url, expectedState);
++    return authorizationResultFromCallback(url, expectedState, registered);
+ }
+ function sendHtml(response, status, body) {
+     response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+     response.end(body);
+ }
+-function startCallbackServer(expectedState) {
++function startCallbackServer(expectedState, registered) {
+     return new Promise((resolve, reject) => {
+         let resolveResult;
+         let rejectResult;
+@@ -78,14 +83,14 @@
+                     return;
+                 }
+                 const error = url.searchParams.get("error");
+-                if (error) {
++                if (error && url.searchParams.get("state") === expectedState && url.searchParams.getAll("state").length === 1) {
+                     sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
+                     rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
+                     return;
+                 }
+                 let authorizationResult;
+                 try {
+-                    authorizationResult = authorizationResultFromCallback(url, expectedState);
++                    authorizationResult = authorizationResultFromCallback(url, expectedState, registered);
+                 }
+                 catch (error) {
+                     const message = error instanceof Error ? error.message : "Invalid callback";
+@@ -110,6 +115,7 @@
  async function requestToken(body, signal) {
      const response = await fetch(TOKEN_URL, {
          method: "POST",
@@ -115,7 +187,7 @@ diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.
          headers: {
              accept: "application/json",
              "content-type": "application/x-www-form-urlencoded",
-@@ -162,12 +163,10 @@
+@@ -162,12 +168,10 @@
          redirect_uri: REDIRECT_URI,
          resource: RESOURCE,
      }), signal);
@@ -129,11 +201,38 @@ diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.
  }
  async function refreshAccessToken(credential, signal) {
      const clientId = credential.clientId;
-@@ -232,7 +231,8 @@
+@@ -196,15 +200,17 @@
+     const nonce = randomValue();
+     // Without this server, the browser's callback would reach whatever else holds the port (another
+     // pending login or the Codex CLI), which rejects it as a state mismatch. Fail with a clear error instead.
+-    const callback = await startCallbackServer(state).catch((error) => {
++    const registered = options?.openaiRegistration;
++    const callback = await startCallbackServer(state, registered?.clientId).catch((error) => {
+         if (!(error instanceof Error && "code" in error && error.code === "EADDRINUSE"))
+             throw error;
+         throw new Error(`Port ${CALLBACK_PORT} is in use, probably by an unfinished login in another pi session or by the Codex CLI. Cancel that login and try again.`);
+     });
+     const authorizationUrl = new URL(AUTHORIZE_URL);
+     authorizationUrl.search = new URLSearchParams({
+-        client_id: DYNAMIC_CLIENT_ID,
+-        agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
++        client_id: registered?.clientId ?? DYNAMIC_CLIENT_ID,
++        ...(!registered && { agent_name_hint: options?.agentName ?? AGENT_NAME_HINT }),
++        ...(registered?.email && { login_hint: registered.email }),
+         ext_agent_host_id: hostId,
+         response_type: "code",
+         redirect_uri: REDIRECT_URI,
+@@ -228,11 +234,13 @@
+         placeholder: REDIRECT_URI,
+         signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
+     })
+-        .then((input) => authorizationResultFromManualInput(input, state));
++        .then((input) => authorizationResultFromManualInput(input, state, registered?.clientId));
      try {
          const result = await Promise.race([callback.result, manualCode]);
          interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
 -        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
++        options?.onOpenAIClientId?.(result.clientId);
 +        const grant = await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
 +        return { ...grant, nonce };
      }
