@@ -235,10 +235,14 @@ pre { padding:1rem; border:1px solid var(--line); font-size:.8rem; background:va
 .controls { gap:4px; }
 .extension-actions { flex-wrap:wrap; }
 @container (max-width:32rem) {
-  .controls:has(.workspace-chip) { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; }
+  .controls:has(.workspace-chip:not(.empty)) { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; }
   .controls .workspace-chip { grid-row:1; grid-column:1 / -1; justify-self:start; max-width:100%; }
-  .controls .runtime-chip { justify-self:start; }
-  .controls:has(.workspace-chip) .send-controls { grid-column:4; }
+  .controls .runtime-chip { justify-self:start; min-width:var(--composer-control); }
+  .controls .send-controls { grid-column:4; }
+}
+@container (max-width:20rem) {
+  .controls:has(.workspace-chip.empty) { gap:0; }
+  .controls:has(.workspace-chip.empty) .runtime-chip { padding-inline:0; gap:4px; }
 }
 @container (max-width:36rem) {
   .controls:has(.stop) { display:grid; grid-template-columns:auto minmax(0,1fr) auto; }

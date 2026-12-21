@@ -1031,7 +1031,15 @@ test('keeps composer and picker controls touch-sized on narrow screens and wide 
     const dialog = page.getByRole('dialog', { name: 'Workspace', exact: true });
     await checkTarget(dialog.getByRole('button', { name: 'Close workspace' }));
     await checkTarget(dialog.getByLabel('Project', { exact: true }));
-    await checkTarget(dialog.getByRole('button', { name: 'Use workspace' }));
+    const use = dialog.getByRole('button', { name: 'Use workspace' });
+    await checkTarget(use);
+
+    await dialog.getByRole('radio', { name: 'No workspace' }).check();
+    await use.click();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(workspace).toHaveAccessibleName('Workspace, No workspace');
+    await checkTarget(workspace);
+    expect((await workspace.boundingBox())!.y).toBe((await runtime.boundingBox())!.y);
   });
 });
 

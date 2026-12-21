@@ -56,7 +56,7 @@
 
 <button type="button" class={['workspace-chip', { existing, empty: location === 'none' }]} aria-haspopup="dialog" aria-label={'Workspace, ' + current}
   title={current} {disabled} onclick={open}>
-  {#if existing}<Icon name="folder"/>{/if}
+  {#if existing || location === 'none'}<Icon name="folder"/>{/if}
   <span>
     {#if existing && project && (location === 'local' || location === 'ssh')}
       {#if location === 'ssh'}<span class="short-location">{'SSH · '}</span>{/if}<span class="full-location">{workspaceName(location) + ' · '}</span>{project}
@@ -128,6 +128,9 @@
   .workspace-chip:has(+ dialog[open]) { background:var(--tint); color:var(--pipal-accent); }
   .workspace-chip:has(+ dialog[open]) > svg { transform:rotate(180deg); }
   .workspace-chip :global(svg) { flex:none; }
+  @container (width > 32rem) {
+    .workspace-chip:not(.existing) > :global(svg:first-child) { display:none; }
+  }
   @container (32rem < width <= 38rem) { .workspace-chip:not(.existing) .project { display:none; } }
   @container (max-width:52rem) {
     .full-location { display:none; }
@@ -136,8 +139,8 @@
   @container (max-width:32rem) {
     .workspace-chip.existing { padding-inline:.25rem; gap:4px; }
     .workspace-chip.existing:not(.empty) > :global(svg:first-child) { display:none; }
-    .workspace-chip.existing.empty { width:var(--header-control); justify-content:center; }
-    .workspace-chip.existing.empty > :is(span,svg:last-child) { display:none; }
+    .workspace-chip.empty { flex:none; aspect-ratio:1; justify-content:center; }
+    .workspace-chip.empty > :is(span,svg:last-child) { display:none; }
   }
   dialog { padding:1.1rem 1.1rem max(1.1rem, var(--dialog-bottom, 0px)); overflow-wrap:anywhere; font-size:.84rem; }
   header,footer { display:flex; gap:.5rem; align-items:center; }
