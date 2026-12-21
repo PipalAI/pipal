@@ -145,8 +145,8 @@ it('keeps the original creation key when updating the recovered chat fails', asy
   expect(drafts.has('chat')).toBe(false);
 });
 
-function send(source: Drafts, workspaceRevision?: number) {
-  return postMessage(source, 'chat', source.get('chat')!, { workspaceRevision, onUploaded: vi.fn(), onEditedRetry: vi.fn() });
+function send(source: Drafts, workspaceRevision?: number, expectedModel = 'first/model') {
+  return postMessage(source, 'chat', source.get('chat')!, { expectedModel, workspaceRevision, onUploaded: vi.fn(), onEditedRetry: vi.fn() });
 }
 
 function accepted(messageId?: string): typeof fetch {
@@ -199,7 +199,7 @@ function mockStorage() {
   });
 }
 
-it('recovers an accepted receipt with the original workspace even after reloading a draft', async () => {
+it('recovers an accepted receipt with the original model and workspace after reloading a draft', async () => {
   mockStorage();
   drafts.set('chat', { text: 'Run the tests', attachments: [] });
   const request = vi.fn<typeof fetch>()
@@ -211,7 +211,8 @@ it('recovers an accepted receipt with the original workspace even after reloadin
   restored.restore();
   expect(request).toHaveBeenCalledOnce();
   expect(restored.get('chat')?.attempt?.workspaceRevision).toBe(3);
-  await expect(send(restored, 4)).resolves.toMatchObject({ messageId: '2.0' });
+  expect(restored.get('chat')?.attempt?.expectedModel).toBe('first/model');
+  await expect(send(restored, 4, 'other/model')).resolves.toMatchObject({ messageId: '2.0' });
   expect(request).toHaveBeenCalledTimes(2);
   const [url, init] = request.mock.calls[0];
   expect(request.mock.calls[1]).toEqual([url, { ...init, signal: expect.any(AbortSignal) }]);
@@ -260,10 +261,10 @@ it.each([400, 404, 413, 429])('remembers the target of a rejected send (%i) with
   const restored = new Drafts();
   restored.restore();
   expect(restored.get('chat')).toMatchObject({ text: 'Read this', attachments: [pdf], attempt: { rejected: true, workspaceRevision: 3 } });
-  await expect(send(restored, 4)).rejects.toThrow('Could not reach Pipal.');
+  await expect(send(restored, 4, 'other/model')).rejects.toThrow('Could not reach Pipal.');
   const attempt = restored.get('chat')!.attempt!;
   expect(attempt.rejected).toBeUndefined();
-  expect(JSON.parse(String(request.mock.lastCall![1]?.body)).workspaceRevision).toBe(3);
+  expect(JSON.parse(String(request.mock.lastCall![1]?.body))).toMatchObject({ workspaceRevision: 3, expectedModel: 'first/model' });
   await expect(send(restored, 4)).rejects.toMatchObject({ status });
   expect(restored.get('chat')!.attempt).toBe(attempt);
 });
@@ -292,7 +293,7 @@ it('releases a lost steering request only when the conflict is final', async () 
     .mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ code: 'submission_conflict' }, { status: 409 }));
   const steer = () => postMessage(drafts, 'chat', drafts.get('chat')!, {
-    steerId: '42', onUploaded: vi.fn(), onEditedRetry: vi.fn()
+    expectedModel: 'first/model', steerId: '42', onUploaded: vi.fn(), onEditedRetry: vi.fn()
   });
   await expect(steer()).rejects.toThrow('Could not reach Pipal.');
   const attempt = drafts.get('chat')!.attempt;
@@ -319,7 +320,7 @@ it('stops uploading without changing files shared with a replacement draft', asy
   drafts.set('chat', original);
   const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'first' }));
   vi.stubGlobal('fetch', request);
-  const sending = postMessage(drafts, 'chat', original, { onUploaded: vi.fn(), onEditedRetry: vi.fn() });
+  const sending = postMessage(drafts, 'chat', original, { expectedModel: 'first/model', onUploaded: vi.fn(), onEditedRetry: vi.fn() });
   drafts.set('chat', { ...original, text: 'Edited' });
   await sending;
   expect(request).toHaveBeenCalledOnce();

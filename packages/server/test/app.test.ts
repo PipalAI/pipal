@@ -346,10 +346,14 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   const stream = await snapshots(path + '/events');
   expect((await stream.next()).messages).toEqual([]);
   const payload = { requestId: 'same-request', text: 'hello '.repeat(15) + '\r\n\nevent: resync\ndata: hello' };
-  const receipt = await request('POST', path + '/messages', payload);
+  const stale = { ...payload, expectedModel: 'other/model' };
+  const refused = await request('POST', path + '/messages', stale);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: 'submission_conflict' });
+  const receipt = await request('POST', path + '/messages', { ...payload, expectedModel: 'faux/faux-1' });
   expect(receipt.status).toBe(202);
   const accepted = await receipt.json();
-  expect(await (await request('POST', path + '/messages', payload)).json()).toEqual(accepted);
+  expect(await (await request('POST', path + '/messages', stale)).json()).toEqual(accepted);
   const conflict = await request('POST', path + '/messages', { ...payload, text: 'different' });
   expect(conflict.status).toBe(409);
   expect(await conflict.json()).toMatchObject({ code: 'submission_conflict' });

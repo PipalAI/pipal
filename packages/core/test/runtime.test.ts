@@ -410,11 +410,12 @@ it('resumes once and keeps skipped tool arguments out of requests and summaries'
   expect(calls).toEqual([]);
   const run = limited.resumableRunId!;
   expect(run).toBeDefined();
+  await expect(runtime.resume(id, run, 'other/model')).rejects.toMatchObject({ status: 409, code: 'submission_conflict' });
   const [one, two] = await Promise.all([runtime.resume(id, run), runtime.resume(id, run)]);
   expect(one).toEqual(two);
   const finished = await settled(runtime, id);
   expect(finished.resumableRunId).toBeUndefined();
-  expect(await runtime.resume(id, run)).toEqual(one);
+  expect(await runtime.resume(id, run, 'other/model')).toEqual(one);
   expect(requests).toHaveLength(3);
   const replay = requests[1].filter(message => message.role === 'assistant' || message.role === 'toolResult');
   expect(replay).toHaveLength(1);
@@ -806,7 +807,7 @@ it('lets saved chats publish and revise artifacts without putting the source in 
   expect((await reopened.history(id, Number.MAX_SAFE_INTEGER)).messages).toEqual(second.messages);
 });
 
-it('checks the active model during attachment admission when it changes during preparation', async () => {
+it('pins attachment preparation to the admitted model even without a client precondition', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'local-test');
   try {
     const runtime = await open({ deepseekModel: 'deepseek-v4-pro' });
@@ -816,14 +817,16 @@ it('checks the active model during attachment admission when it changes during p
     const image = { type: 'image' as const, data: 'cGl4', mimeType: 'image/png' };
     const file = { id: 'pic', name: 'pic.png', mimeType: image.mimeType, parts: [image] };
     await expect(runtime.submit(id, '', 'picture', { attachments: [file.id], prepare: async () => [file] })).rejects.toMatchObject({ status: 400 });
-    const preparedFor: boolean[] = [];
-    await runtime.submit(id, '', 'picture', { attachments: ['pic'], async prepare(ids, supportsImages) {
-      expect(ids).toEqual(['pic']);
-      preparedFor.push(supportsImages);
-      if (!supportsImages) await runtime.configure(id, { model: 'faux/faux-1' });
+    const prepare = vi.fn(async () => {
+      await runtime.configure(id, { model: 'faux/faux-1' });
       return [file];
-    } });
-    expect(preparedFor).toEqual([false, true]);
+    });
+    await expect(runtime.submit(id, '', 'picture', { attachments: [file.id], prepare })).rejects.toMatchObject({
+      status: 409, code: 'submission_conflict'
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(['pic'], false);
+    expect((await runtime.get(id)).messages).toEqual([]);
+    await runtime.submit(id, '', 'picture', { attachments: [file.id], expectedModel: 'faux/faux-1', prepare: async () => [file] });
     await settled(runtime, id);
   } finally { vi.unstubAllEnvs(); }
 });

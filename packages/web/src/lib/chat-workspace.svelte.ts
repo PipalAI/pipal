@@ -267,6 +267,7 @@ export class ChatWorkspace {
     let id = owner.id;
     if (this.busy) return;
     let draft = this.runtime.draft;
+    const expectedModel = this.runtime.model;
     const workspaceRevision = this.runtime.managed ? this.runtime.row?.workspaceRevision ?? 0 : undefined;
     const steerId = owner.current?.steering?.inputId;
     const input = { text: draft.text.trim(), files: draft.attachments.map(file => file.name), previousUser: owner.latestUser };
@@ -299,7 +300,7 @@ export class ChatWorkspace {
       }
       pending.uploading = draft.attachments.some(file => file.kind === 'upload' && !file.uploadId);
       receipt ??= await postMessage(this.drafts, id, draft, {
-        workspaceRevision, steerId,
+        expectedModel, workspaceRevision, steerId,
         onUploaded() { pending.uploading = false; },
         onEditedRetry() { pending.preview = input; }
       });

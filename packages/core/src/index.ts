@@ -52,6 +52,7 @@ export type { DirectMessenger } from './direct-messages.ts';
 export { modelFilename, type PreparedAttachment } from './attachments.ts';
 
 interface SubmitOptions {
+  expectedModel?: string;
   timezone?: string;
   workspaceRevision?: number;
   steerId?: string;
@@ -729,7 +730,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if ((await tx.doc(LiveDoc, conv.id)).run) throw new RuntimeError(409, 'Wait for this run to finish before changing settings.');
         if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
           const agent = await tx.doc(AgentDoc, conv.id);
-          const modelId = patch.model ?? `${agent.model?.provider}/${agent.model?.modelId}`;
+          const modelId = patch.model ?? selectedModel(agent);
           await configure(tx, conv.id, modelSettings(modelId, patch.thinkingLevel, agent.thinkingLevel));
         }
         if (patch.yolo !== undefined) {
@@ -1009,8 +1010,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
   }
+  function selectedModel(agent: AgentState, expected?: string) {
+    const id = `${agent.model?.provider}/${agent.model?.modelId}`;
+    if (expected !== undefined && id !== expected) {
+      throw submissionConflict('The model changed. Review the selected model and try again.');
+    }
+    return id;
+  }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
-  async function admission(tx: Tx, conv: ConversationHandle) {
+  async function admission(tx: Tx, conv: ConversationHandle, expectedModel?: string) {
     const meta = await tx.doc(Chat, conv.id);
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
@@ -1020,7 +1028,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
     }
     const agent = await tx.doc(AgentDoc, conv.id);
-    const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
+    const model = getModel(selectedModel(agent, expectedModel));
     // Other Pi conversations can have earlier commits still awaiting publication.
     await tx.waitForPriorCommits();
     if (pending.size >= maxConcurrentRuns) {
@@ -1115,7 +1123,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const chat = typeof target === 'string' ? target : await createConversation(target, requestId);
     const snapshot = typeof chat === 'string' ? undefined : await currentSnapshot(chat);
     let files: readonly PreparedAttachment[] = [];
-    let preparedFor: boolean | undefined;
+    let expectedModel = options.expectedModel;
     async function admit() {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = typeof chat === 'string' ? await writable(chat) : chat;
@@ -1132,11 +1140,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           if (!meta.interactive || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
             throw submissionConflict('This response has ended or changed. Check the chat before sending again.');
           }
+          if (expectedModel !== undefined) selectedModel(await tx.doc(AgentDoc, conv.id), expectedModel);
           const id = await conv.admit(tx, { type: 'input', content: text, requestId, whenBusy: 'steer', whenIdle: 'reject' });
           return { id, fresh: true };
         }
 
-        const { model, meta, agent, live, place } = await admission(tx, conv);
+        const { model, meta, agent, live, place } = await admission(tx, conv, expectedModel);
         checkWorkspaceRevision(meta, typeof target === 'string' ? workspaceRevision : 0);
         if (typeof target !== 'string') {
           // A lost create reply may resolve to a chat another tab has already changed.
@@ -1147,9 +1156,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           }
         }
         const supportsImages = model.input.includes('image');
-        if (attachmentIds.length && preparedFor !== supportsImages) {
+        if (attachmentIds.length && !files.length) {
           if (!prepare) throw new RuntimeError(400, 'Uploads are unavailable.');
-          return { supportsImages, prepare: () => prepare(attachmentIds, supportsImages) };
+          return { model: selectedModel(agent), prepare: () => prepare(attachmentIds, supportsImages) };
         }
         if (!supportsImages && files.some(file => file.parts.some(part => part.type === 'image'))) {
           throw new RuntimeError(400, 'Select a model that supports images to send this attachment.');
@@ -1179,14 +1188,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return { id: String(result.id), requestId, ...(snapshot && { snapshot }), ...(steerId === undefined && result.entry && { messageId: result.entry + '.0' }) };
       }
       // PDF extraction and rendering run outside the store transaction and the workspace admission lock.
-      preparedFor = result.supportsImages;
+      // Pin the first admission even for clients that omit expectedModel.
+      expectedModel = result.model;
       files = await result.prepare();
       if (files.length !== attachmentIds.length || files.some((file, i) => file.id !== attachmentIds[i])) {
         throw new Error('Prepared uploads differ from the originals.');
       }
     }
   }
-  async function resume(id: string, runId: string) {
+  async function resume(id: string, runId: string, expectedModel?: string) {
     validateRunId(runId);
     const requestId = 'resume:' + runId;
     return exclusive(async () => {
@@ -1195,7 +1205,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = await conv.commit(async tx => {
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
-        const { meta, live, place } = await admission(tx, conv);
+        const { meta, live, place } = await admission(tx, conv, expectedModel);
         const attempt = await lastAttempt(tx, conv.id, meta, live);
         if (!attempt || attempt.taskId !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');

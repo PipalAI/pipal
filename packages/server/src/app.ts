@@ -25,7 +25,6 @@ function jsonBody(c: Context, value: object) {
 
 const loginToken = compileRequest(obj({ token: boundedText(0, 256) }));
 const taskId = str({ pattern: '^[1-9][0-9]{0,15}$' });
-const resumeRun = compileRequest(obj({ runId: taskId }));
 const cancelAssignment = compileRequest(obj({ assignmentId: taskId }));
 // The sandbox gives the preview an opaque origin without storage, cookies, popups or top-level navigation.
 // default-src 'none' blocks fetches and external subresources. No directive stops WebRTC.
@@ -51,6 +50,8 @@ function webArtifactDisposition(title: string) {
 }
 const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
+const expectedModel = opt(name);
+const resumeRun = compileRequest(obj({ runId: taskId, expectedModel }));
 const timezone = boundedText(1, 128, true);
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
 const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) }));
@@ -70,7 +71,7 @@ const conversation = compileRequest(obj({
 }));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
-  workspaceRevision, steerId: opt(taskId),
+  workspaceRevision, expectedModel, steerId: opt(taskId),
   text: str(),
   attachments: opt(arr(union([uuid, obj({ name: str({ minLength: 1 }), text: str() })]))),
   timezone: opt(timezone),
@@ -242,8 +243,8 @@ export function createApp(options: {
     return c.json({ ok: true }, 202);
   });
   chat.post('/resume', async c => {
-    const { runId } = await body(c, resumeRun);
-    return c.json(await runtime.resume(c.req.param('id'), runId), 202);
+    const { runId, expectedModel } = await body(c, resumeRun);
+    return c.json(await runtime.resume(c.req.param('id'), runId, expectedModel), 202);
   });
   chat.get('/events', conversationEvents(runtime, session, shutdown));
   routes.all('/api/*', c => c.json({ error: 'Unknown endpoint.' }, 404));

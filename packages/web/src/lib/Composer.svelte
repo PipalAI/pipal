@@ -139,7 +139,7 @@
     const owner = active;
     owner.busy = true;
     await runControl(async () => {
-      try { await api('conversations/' + selected + '/resume', 'POST', { runId }); }
+      try { await api('conversations/' + selected + '/resume', 'POST', { runId, expectedModel: model }); }
       finally { owner.busy = false; }
       await tick();
       if (owner === active) scrollToLatest();
