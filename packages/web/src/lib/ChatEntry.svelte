@@ -68,6 +68,8 @@
       {/if}
       {#if msg.outputLimited}
         <small role="status">The model reached its output limit.</small>
+      {:else if msg.failed}
+        <small role="status">Response incomplete.</small>
       {/if}
       {#if msg.id !== undefined && (msg.text || sources?.length)}
         <MessageActions {messageId} text={msg.text} timestamp={msg.timestamp} {sources} assistant/>

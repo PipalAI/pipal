@@ -82,6 +82,25 @@ test('keeps steers across reload and removes one without interrupting the respon
   });
 });
 
+test('marks an interrupted answer after a follow-up and reload', async ({ page }) => {
+  let attempt = 0;
+  await withBrowserHost({ mockResponse: () => ++attempt === 1
+    ? fauxAssistantMessage('First words', { stopReason: 'error', errorMessage: 'Prompt is too long' })
+    : fauxAssistantMessage('Complete answer.')
+  }, async host => {
+    await openWorkspace(page, host);
+    await send(page, 'Explain this.');
+    await expect(page.locator('.markdown')).toHaveText('First words');
+    await send(page, 'Try again.');
+    await expect(page.getByText('Complete answer.')).toBeVisible();
+    await page.reload();
+    const replies = page.locator('article:not(.user)');
+    await expect(replies.locator('.markdown')).toHaveText(['First words', 'Complete answer.']);
+    await expect(replies.first().getByText('Response incomplete.')).toBeVisible();
+    await expect(replies.last().getByText('Response incomplete.')).toHaveCount(0);
+  });
+});
+
 test('labels calls skipped at the model output limit after a reload', async ({ page }) => {
   let runs = 0, replies = 0;
   const check = defineExtension({ name: 'test.check', tools: [defineTool({
