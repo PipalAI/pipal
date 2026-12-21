@@ -211,7 +211,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   const registry = createRegistry();
-  const turnBudget = createTurnContext(() => harness, workspace?.extensions);
+  const turnBudget = createTurnContext(() => harness, workspace?.extensions, armExtensionInput);
   registry.install(turnBudget);
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
@@ -894,8 +894,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     } else if (state === 'expired') await conv.abort(context);
     else if (state !== undefined && budget?.inputs.size && !closed) {
       budget.cancel?.();
-      budget.cancel = clock.setTimer(() => exclusive(() => expire(conv))
-        .catch(() => { /* Store errors end the harness. */ }), Math.max(1, state - clock.now()));
+      const cancel = clock.setTimer(() => exclusive(async () => {
+        if (budget.cancel === cancel && budget.inputs.size) await expire(conv);
+      }).catch(() => { /* Store errors end the harness. */ }), Math.max(1, state - clock.now()));
+      budget.cancel = cancel;
     }
     return { expired: state === 'expired', entry };
   }
@@ -921,6 +923,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // A rename removes the counter, even if the user saved identical text.
       if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
     }, context);
+  }
+  // An extension may start its own follow-up directly through Pi, even after a receipt settled.
+  function armExtensionInput(id: ConversationId, input: SubmissionId) {
+    if (budgets.get(id)?.inputs.has(input)) return;
+    void exclusive(async () => {
+      if (closed || budgets.get(id)?.inputs.has(input)) return;
+      const conv = await harness.conversation(id, context);
+      if (conv) await arm(conv, input);
+    }).catch(() => { /* Store errors end the harness. */ });
   }
   async function arm(conv: Conversation, submissionId: SubmissionId) {
     await armAndReadEntry(conv, submissionId);

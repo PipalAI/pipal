@@ -1670,11 +1670,18 @@ it('requires a decision per workspace command and skips it only for the authoriz
   expect(calls).toBe(2);
 }, 15_000);
 
-it('keeps the shared deadline when a tool ends the turn ahead of queued guidance', async () => {
+it.each(['user', 'extension'])('keeps the shared deadline when a tool ends the turn ahead of a queued %s input', async source => {
   const clock = manualClock();
+  let next: string | undefined;
   const extension = defineExtension({ name: 'test.end', tools: [defineTool({
     name: 'finish', description: 'End the turn.', parameters: obj({}), replay: 'unsafe',
-    async execute() { return { control: { terminate: true } }; }
+    async execute(_args, api, ctx) {
+      if (source === 'extension') {
+        const conv = await api.conversation(api.conversationId, ctx);
+        next = String((await conv!.submit({ type: 'input', content: 'Write', whenBusy: 'followUp' }, ctx)).id);
+      }
+      return { control: { terminate: true } };
+    }
   })] });
   const runtime = await open({
     extensions: [extension], workspaceApproval: { scope: 'a', extensions: [extension.name] }, clock, runTimeoutMs: 60_000,
@@ -1685,10 +1692,10 @@ it('keeps the shared deadline when a tool ends the turn ahead of queued guidance
   const { id } = await runtime.create();
   const first = await runtime.submit(id, 'Finish', 'one');
   const request = await approval(runtime, id);
-  const next = await runtime.submit(id, 'Write', 'two', undefined, [], undefined, undefined, first.id);
+  if (source === 'user') next = (await runtime.submit(id, 'Write', 'two', undefined, [], undefined, undefined, first.id)).id;
   await clock.advance(120_000);
   await runtime.approveWorkspace(id, request.taskId, true, request.park);
-  await until(runtime, id, 'new run', s => s.steering?.inputId === next.id ? s.partial || undefined : undefined);
+  await until(runtime, id, 'new run', s => next && s.steering?.inputId === next ? s.partial || undefined : undefined);
   await clock.advance(120_000);
   expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
 });
