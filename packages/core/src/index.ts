@@ -250,10 +250,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       await configure(tx, id, workerSettings(meta));
       beginRun(meta, workerTimeoutMs);
     },
-    finishWait: id => exclusive(async () => {
-      const inputs = (await harness.snapshot(LiveDoc, id, context))?.run?.inputs ?? [];
-      await checkRunDeadline(id, inputs);
-    })
+    finishWait: id => exclusive(() => checkRunDeadline(id))
   });
   registry.install(workers.extension);
   const routines = createRoutines({
@@ -798,12 +795,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     line = result.catch(() => {});
     return result;
   }
-  const timers = new Map<SubmissionId, () => void>();
+  // All inputs in one chat share its deadline. A queued steer can outlive the
+  // original submission, so keep the timer until the last receipt settles.
+  type Budget = { conv: Conversation; inputs: Set<SubmissionId>; cancel?: () => void };
+  const budgets = new Map<ConversationId, Budget>();
   let closed: Promise<void> | undefined;
-  function disarm(submissionId: SubmissionId) {
-    timers.get(submissionId)?.();
-    timers.delete(submissionId);
-  }
   function beginRun(meta: Metadata, timeoutMs: number) {
     meta.deadline = clock.now() + timeoutMs;
     delete meta.timeLimit;
@@ -824,19 +820,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       return await operation();
     } finally {
       if (!ctx.abortSignal?.aborted) {
-        const inputs = await api.commit(async tx => {
-          finishToolTime(await tx.doc(Chat, id), clock.now());
-          return [...(await tx.doc(LiveDoc, id)).run?.inputs ?? []];
-        }, ctx);
+        await api.commit(async tx => finishToolTime(await tx.doc(Chat, id), clock.now()), ctx);
         // The timer may now be due earlier. An expiry waits for this tool to stop, so let it run after this call.
-        void exclusive(() => checkRunDeadline(id, inputs)).catch(() => { /* Store errors end the harness. */ });
+        void exclusive(() => checkRunDeadline(id)).catch(() => { /* Store errors end the harness. */ });
       }
     }
   }
-  async function checkRunDeadline(id: ConversationId, inputs: readonly SubmissionId[]) {
-    if (closed) return;
-    const conv = await harness.conversation(id, context);
-    if (conv) for (const input of inputs) await expire(conv, input);
+  async function checkRunDeadline(id: ConversationId) {
+    const budget = budgets.get(id);
+    if (budget) await expire(budget.conv);
   }
 
   // Task-scoped stops and scheduler faults can leave steers in Pi's inbox. Check the
@@ -850,15 +842,22 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   // Read the current budget on every wake, including any time reserved for an active workspace operation.
-  async function expire(conv: Conversation, submissionId: SubmissionId, recovering = false) {
+  async function expire(conv: Conversation, submissionId?: SubmissionId, recovering = false) {
     if (closed) return;
-    // Reuse the first deadline check's receipt for the sender. Pi disallows table reads after admission writes.
+    const budget = budgets.get(conv.id);
+    // The sender needs its own entry. On a timer wake any pending input will do.
     let entry: EntryId | undefined;
     const state = await conv.commit(async tx => {
-      const receipt = await tx.submission(submissionId);
-      entry = receipt?.entry;
-      // A queued steer may start the next run when Pi commits a final answer.
-      if (receipt?.status !== 'placed' && !(receipt?.type === 'input' && receipt.status === 'queued')) return;
+      let receipt;
+      for (const id of submissionId === undefined ? budget?.inputs ?? [] : [submissionId]) {
+        const input = await tx.submission(id);
+        entry = input?.entry;
+        if (input?.status === 'placed' || (input?.type === 'input' && input.status === 'queued')) {
+          receipt = input;
+          break;
+        }
+      }
+      if (!receipt) return;
       const meta = await tx.doc(Chat, conv.id);
       const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
       const now = clock.now();
@@ -875,9 +874,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
       meta.timeLimit = true;
       // Only a scheduled input can own a routine. Opening the document otherwise would create it.
-      const inputs = [submissionId, ...live.run?.inputs ?? []];
+      const inputs = [receipt.id, ...live.run?.inputs ?? []];
       for (const id of inputs) {
-        const input = id === submissionId ? receipt : await tx.submission(id);
+        const input = id === receipt.id ? receipt : await tx.submission(id);
         if (!input?.requestId?.startsWith('routine:')) continue;
         await routines.timeLimit(tx, conv.id, inputs);
         if (live.run && options.routineNotifier) {
@@ -893,12 +892,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (run) await harness.abortTask(run.taskId, context);
       }
     } else if (state === 'expired') await conv.abort(context);
-    else if (state !== undefined && !closed) {
-      disarm(submissionId);
-      timers.set(submissionId, clock.setTimer(() => {
-        timers.delete(submissionId);
-        return exclusive(() => expire(conv, submissionId)).catch(() => { /* Store errors end the harness. */ });
-      }, Math.max(1, state - clock.now())));
+    else if (state !== undefined && budget?.inputs.size && !closed) {
+      budget.cancel?.();
+      budget.cancel = clock.setTimer(() => exclusive(() => expire(conv))
+        .catch(() => { /* Store errors end the harness. */ }), Math.max(1, state - clock.now()));
     }
     return { expired: state === 'expired', entry };
   }
@@ -931,14 +928,23 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   async function armAndReadEntry(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
+    const budget: Budget = budgets.get(conv.id) ?? { conv, inputs: new Set() };
+    budget.inputs.add(submissionId);
+    budgets.set(conv.id, budget);
+    const disarm = () => {
+      if (budget.inputs.delete(submissionId) && !budget.inputs.size) {
+        budget.cancel?.();
+        budgets.delete(conv.id);
+      }
+    };
     void submission.wait(context).then(async receipt => {
-      disarm(submissionId);
+      disarm();
       if (closed) return;
       if (receipt.status === 'unanswered' && receipt.entry) await exclusive(() => discardStrandedSteers(conv.id));
       if (titleModel && receipt.type === 'input' && receipt.status === 'done') {
         await updateTitle(conv, submissionId, receipt.entry, titleModel);
       }
-    }, () => disarm(submissionId)).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
+    }, disarm).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
     return (await expire(conv, submissionId))?.entry;
   }
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
@@ -1144,7 +1150,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   let unsubscribeLocations: (() => void) | undefined;
   function close() {
     if (closed) return closed;
-    for (const stopTimer of timers.values()) stopTimer();
+    for (const budget of budgets.values()) budget.cancel?.();
     closed = Promise.all([line, searches, changingLocations]).then(() => harness.close(context))
       .finally(unsubscribeLocations).finally(() => index?.close()).finally(() => providers.close()).finally(release);
     return closed;
@@ -1316,7 +1322,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const taskId = Number(task) as TaskId;
       if (!/^[1-9][0-9]*$/.test(task) || !Number.isSafeInteger(taskId)) throw new RuntimeError(404, 'Workspace approval not found.');
       await exclusive(async () => {
-        const inputs = await conv.commit(async tx => {
+        const result = await conv.commit(async tx => {
           const slot = (await tx.doc(LiveDoc, conv.id)).tools?.find(item => item.taskId === taskId && item.status === 'sleeping');
           const request = slot && approvalDetails(slot.details);
           const record = request && await tx.task(taskId);
@@ -1330,11 +1336,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           if (await tx.signal(taskId, WorkspaceDecision, key, { allow }) !== 'delivered') return;
           const now = clock.now();
           (await tx.doc(Chat, conv.id)).deadline += Math.max(0, now - (request.requestedAt ?? record.startedAt ?? now));
-          return [...(await tx.doc(LiveDoc, conv.id)).run?.inputs ?? []];
+          return true;
         }, context);
-        if (inputs === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
-        if (!inputs) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
-        await checkRunDeadline(conv.id, inputs);
+        if (result === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
+        if (!result) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
+        await expire(conv);
       });
     },
     async removeSteer(id: string, submissionId: string) {

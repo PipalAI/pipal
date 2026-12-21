@@ -1580,6 +1580,29 @@ it('requires a decision per workspace command and skips it only for the authoriz
   expect(calls).toBe(2);
 }, 15_000);
 
+it('keeps the shared deadline when a tool ends the turn ahead of queued guidance', async () => {
+  const clock = manualClock();
+  const extension = defineExtension({ name: 'test.end', tools: [defineTool({
+    name: 'finish', description: 'End the turn.', parameters: obj({}), replay: 'unsafe',
+    async execute() { return { control: { terminate: true } }; }
+  })] });
+  const runtime = await open({
+    extensions: [extension], workspaceApproval: { scope: 'a', extensions: [extension.name] }, clock, runTimeoutMs: 60_000,
+    mockResponse: ctx => inputText(ctx.messages.findLast(msg => msg.role === 'user')) === 'Finish'
+      ? fauxAssistantMessage(fauxToolCall('finish', {}), { stopReason: 'toolUse' })
+      : fauxAssistantMessage('Writing. '.repeat(2000))
+  });
+  const { id } = await runtime.create();
+  const first = await runtime.submit(id, 'Finish', 'one');
+  const request = await approval(runtime, id);
+  const next = await runtime.submit(id, 'Write', 'two', undefined, [], undefined, undefined, first.id);
+  await clock.advance(120_000);
+  await runtime.approveWorkspace(id, request.taskId, true, request.park);
+  await until(runtime, id, 'new run', s => s.steering?.inputId === next.id ? s.partial || undefined : undefined);
+  await clock.advance(120_000);
+  expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+});
+
 it('pauses the run deadline while a workspace action waits for the user, also across a restart', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const clock = manualClock();
