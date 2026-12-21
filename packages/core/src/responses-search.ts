@@ -2,6 +2,7 @@ import type { WebSearchActivity } from './contracts.ts';
 import { HostedSearchAdapter, record, searchAction, text } from './hosted-search-adapter.ts';
 
 export class ResponsesSearch extends HostedSearchAdapter {
+  private responseId?: unknown;
   private slots = new Map<number, number>();
 
   toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]) {
@@ -61,6 +62,9 @@ export class ResponsesSearch extends HostedSearchAdapter {
   observe(value: unknown): void {
     const event = record(value);
     switch (event.type) {
+      case 'response.created':
+        this.responseId = record(event.response).id;
+        return;
       case 'response.output_item.added':
       case 'response.output_item.done':
         return this.item(event.item, event.output_index, event.type === 'response.output_item.done');
@@ -81,7 +85,8 @@ export class ResponsesSearch extends HostedSearchAdapter {
       case 'response.done':
       case 'response.incomplete':
       case 'response.failed': {
-        const output = record(event.response).output;
+        const { id, output } = record(event.response);
+        if (this.responseId && id && id !== this.responseId) return;
         if (Array.isArray(output)) output.forEach((item, index) => this.item(item, index, true));
         break;
       }

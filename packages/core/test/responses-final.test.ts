@@ -56,8 +56,10 @@ it('recovers an unphased last message by ID without inventing a phase', async ()
 });
 
 it('ignores a snapshot from a different response', async () => {
-  const result = await reply([{ type: 'response.created', response: { id: 'resp_other' } }], [answer]);
+  const search = { type: 'web_search_call', id: 'ws_other', status: 'completed' };
+  const result = await reply([{ type: 'response.created', response: { id: 'resp_other' } }], [search, answer]);
   expect(result.content).toEqual([]);
+  expect(readSearchMetadata(result)).toEqual({});
 });
 
 it('ignores terminal-only commentary, child messages, incomplete replies and tool calls', async () => {
