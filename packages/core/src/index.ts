@@ -10,7 +10,7 @@ import { attachmentMessage, sameAttachments, type PreparedAttachment } from './a
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
-  type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
+  type InboxItem, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
@@ -822,15 +822,20 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
   }
 
-  // Task-scoped stops and scheduler faults can leave steers in Pi's inbox. Check the
-  // live owner on the admission line so a late cleanup cannot affect a newer response.
-  async function discardStrandedSteers(id: ConversationId) {
+  // A send behind a retained Pi follow-up can itself be queued. Match Conversation.abort().
+  function withdrawOnAbort(item: InboxItem) {
+    return item.mode !== 'write' && item.onAbort !== 'keep';
+  }
+
+  // Other task aborts and scheduler faults can strand inputs. Capture candidates before
+  // checking the owner so a concurrent Pi admission cannot add work to this cleanup.
+  async function discardStrandedInputs(id: ConversationId) {
+    const queued = (await harness.snapshot(InboxDoc, id, context))?.items.filter(withdrawOnAbort);
+    if (!queued?.length) return;
     const run = (await harness.snapshot(LiveDoc, id, context))?.run;
     if (run && !(await harness.getTask(run.taskId, context))?.abortRequested) return;
-    const inbox = await harness.snapshot(InboxDoc, id, context);
-    if (inbox?.items.length && await harness.snapshot(Chat, id, context)) {
-      for (const item of inbox.items) if (item.mode === 'steer' && item.onAbort !== 'keep') await harness.abortSubmission(item.id, context);
-    }
+    if (!await harness.snapshot(Chat, id, context)) return;
+    for (const item of queued) await harness.abortSubmission(item.id, context, id);
   }
 
   // Read the current budget on every wake, including any time reserved for an active workspace operation.
@@ -852,7 +857,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const scheduled: SubmissionId[] = [];
       const { items } = await tx.doc(InboxDoc, conversationId);
       for (const item of items) {
-        if (item.mode === 'write' || item.onAbort === 'keep') continue;
+        if (!withdrawOnAbort(item)) continue;
         queued.push(item.id);
         if (item.entry?.kind === RoutineMessage.kind) scheduled.push(item.id);
       }
@@ -964,7 +969,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         current.timer?.cancel();
         budgets.delete(conversationId);
       }
-      if (input.status === 'unanswered' && input.entry) void exclusive(() => discardStrandedSteers(conversationId));
+      if (input.status === 'unanswered' && input.entry) void exclusive(() => discardStrandedInputs(conversationId));
       if (title && input.type === 'input' && input.status === 'done') {
         void Promise.resolve().then(() => updateTitle(title.conv, input.answer, input.entry, title.model))
           .catch(() => { /* Keep the current title. */ });
@@ -1012,8 +1017,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
     if (live.run) throw new AdmissionBusy(409, 'This conversation is already running.', live.run.taskId);
-    // A new send can race cleanup even after an answered run stops in an afterRun hook.
-    if ((await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer' && item.onAbort !== 'keep')) {
+    // A new send can race cleanup after a scheduler fault or an external task abort.
+    if ((await tx.doc(InboxDoc, conv.id)).items.some(withdrawOnAbort)) {
       throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
     }
     const agent = await tx.doc(AgentDoc, conv.id);
@@ -1270,7 +1275,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // Abort overdue tasks before resuming the scheduler.
       for (const id of budgets.keys()) {
         if (!await harness.snapshot(Chat, id, context)) { budgets.delete(id); continue; }
-        if (queued.has(id)) await discardStrandedSteers(id);
+        if (queued.has(id)) await discardStrandedInputs(id);
         await checkRunDeadline(id, true);
       }
       harness.resume();
@@ -1412,13 +1417,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const conv = await writable(id);
       if (runId === undefined) return conv.abort(context);
       validateRunId(runId);
-      const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
-      if (!run || String(run.taskId) !== runId) return;
-      // The run can end after the read. Aborting this task can never stop its successor.
-      if (await harness.abortTask(run.taskId, context) === 'terminal') return;
-      await harness.waitForTask(run.taskId, context);
-      // Pi settles inputs before afterRun, so stopping there has no unanswered receipt to trigger cleanup.
-      await exclusive(() => discardStrandedSteers(conv.id));
+      // Check ownership and withdraw the inbox in the abort commit, before a Pi write can start another run.
+      return conv.abortRun(Number(runId) as TaskId, context);
     }
   };
 }

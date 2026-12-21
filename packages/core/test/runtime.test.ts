@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
   AgentDoc, GenerationTask, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook, section,
-  type AgentChange, type Conversation, type ConversationId
+  type AgentChange, type Conversation, type ConversationId, type TaskId
 } from '@earendil-works/pi-durable';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -996,7 +996,7 @@ async function retainInputs(whenBusy: 'followUp' | 'steer', ...inputs: string[])
   const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
   await runtime.submit(id, 'Start', 'first');
   for (const content of inputs) await chat!.submit({ type: 'input', content, whenBusy, onAbort: 'keep' }, BACKGROUND_CONTEXT);
-  return { runtime, id, clock, chat: chat! };
+  return { runtime, id, clock, chat: chat!, harness };
 }
 
 it('keeps extension steers marked for replay across a timeout', async () => {
@@ -1035,6 +1035,71 @@ it.each(['live', 'recovered'])('expires a %s routine queued behind a retained Pi
   await reopened.submit(id, 'Fresh', 'new');
   const users = (await settled(reopened, id)).messages.filter(message => message.role === 'user');
   expect(users.map(message => message.text)).toEqual(['Start', 'Earlier', 'Later', 'Fresh']);
+});
+
+it.each(['a later send', 'a Pi write'])('withdraws a queued routine on targeted Stop before %s can start it', async trigger => {
+  const start = Date.parse('2027-01-01T00:00Z');
+  using now = vi.spyOn(Date, 'now').mockReturnValue(start);
+  using opening = vi.spyOn(Harness, 'open');
+  const { options, calls } = switchingFixture();
+  let runtime = await open(options);
+  const { id } = await runtime.create({ location: 'docker', yolo: false });
+  const harness: Harness = await opening.mock.results[0].value;
+  const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
+  await runtime.submit(id, 'Start', 'first');
+  const retained = trigger === 'a Pi write' ? ['Earlier'] : ['Earlier', 'Later'];
+  for (const content of retained) {
+    await chat!.submit({ type: 'input', content, whenBusy: 'followUp', onAbort: 'keep' }, BACKGROUND_CONTEXT);
+  }
+  await runtime.stop(id);
+  await runtime.routines.create(id, { name: 'Due', prompt: 'Scheduled', schedule: onceIn(60_000) });
+  await runtime.close();
+  now.mockReturnValue(start + 60_000);
+  runtime = await open({ ...options, dataDir: roots[0] });
+  expect(await approval(runtime, id)).toMatchObject({ location: 'docker' });
+  expect((await runtime.routines.list(id))[0].lastRun).toMatchObject({ status: 'running' });
+  const reopened: Harness = await opening.mock.results[1].value;
+  const conversation = await reopened.conversation(chat!.id, BACKGROUND_CONTEXT);
+  const runId = (await runtime.get(id)).runId!;
+  // A background summary admits a model-visible write independently of Pipal's admission queue.
+  const write = trigger === 'a Pi write' && reopened.waitForTask(Number(runId) as TaskId, BACKGROUND_CONTEXT)
+    .then(() => conversation!.submit({ type: 'write', entry: { kind: 'test.summary', model: [] } }, BACKGROUND_CONTEXT));
+  await Promise.all([write, runtime.stop(id, runId)]);
+  expect.soft((await runtime.routines.list(id))[0].lastRun).toMatchObject({ status: 'stopped' });
+
+  await runtime.configure(id, { location: 'local', project: 'Example' });
+  await runtime.configure(id, { yolo: true });
+  await runtime.submit(id, 'Fresh', 'new');
+  const users = (await settled(runtime, id)).messages.filter(message => message.role === 'user');
+  expect.soft(calls).toEqual([...retained.slice(1), 'Fresh']);
+  expect(users.map(message => message.text)).toEqual(['Start', ...retained, 'Fresh']);
+});
+
+it('withdraws inputs with the abort mark and leaves a successor and its queue alone', async () => {
+  const { runtime, id, harness, chat } = await retainInputs('followUp', 'Keep');
+  const runId = (await runtime.get(id)).runId!;
+  const steer = await chat.submit({ type: 'input', content: 'Discard', whenBusy: 'steer' }, BACKGROUND_CONTEXT);
+  const write = await chat.submit({ type: 'write', entry: { kind: 'test.write', model: [] } }, BACKGROUND_CONTEXT);
+  let atomic = false;
+  const observer = harness.observeCommits({
+    advance({ changes }) {
+      if (changes.some(c => c.type === 'submission' && c.value.id === steer.id && c.value.status === 'unanswered' && c.value.reason === 'aborted')) {
+        atomic = changes.some(c => c.type === 'task' && String(c.value.id) === runId && c.value.abortRequested && c.value.state.status !== 'terminal');
+      }
+    },
+    end() {}
+  });
+  const stopped = harness.waitForTask(Number(runId) as TaskId, BACKGROUND_CONTEXT);
+  const stopping = runtime.stop(id, runId);
+  await stopped;
+  observer.detach();
+  // The retained input starts a new run and this submission queues behind it.
+  const next = await chat.submit({ type: 'input', content: 'New' }, BACKGROUND_CONTEXT);
+  await Promise.all([stopping, runtime.stop(id, runId)]);
+  expect(atomic).toBe(true);
+  expect(await write.status(BACKGROUND_CONTEXT)).toMatchObject({ status: 'done' });
+  expect(await next.status(BACKGROUND_CONTEXT)).toMatchObject({ status: 'queued' });
+  expect(await runtime.get(id)).toMatchObject({ status: 'running', messages: [{ text: 'Start' }, { text: 'Keep' }] });
 });
 
 it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {

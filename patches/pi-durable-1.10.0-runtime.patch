@@ -137,7 +137,16 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
      /** Harness-wide policy over the defaults; per-model overrides apply where the model is known. */
      readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">;
      readonly progress: ProgressPolicy;
-@@ -1150,6 +1154,12 @@
+@@ -922,6 +926,8 @@
+     /** Fork-aware history of this conversation, newest first unless `query.order` is `ascending`. */
+     entries(query: Omit<EntryQuery, "conversationId">, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
+     fork(at: EntryId, options: ConversationCreateOptions, context: Context): Promise<Conversation>;
++    /** If this run still owns the conversation, withdraw its queued inputs with its abort mark and wait for that task. */
++    abortRun(id: TaskId, context: Context): Promise<void>;
+     /**
+      * Withdraw queued inputs (queued writes stay), mark every live non-background task of the ordinary ownership scope,
+      * signal them, and resolve once the scope is idle. Background subtrees survive unless `background` is set.
+@@ -1150,6 +1156,12 @@
  }
  /** Hooks of the built-in compaction task. */
  export interface CompactionHooks {
@@ -150,6 +159,56 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
      /**
       * After range selection, before summarizing; the first decision wins. `entries` are the active entries the summary
       * replaces, the head marker first, and `messages` their model context, the summarizer's source; `firstKept` is the
+diff --git a/dist/harness/harness.js b/dist/harness/harness.js
+--- a/dist/harness/harness.js
++++ b/dist/harness/harness.js
+@@ -69,6 +69,11 @@
+     }
+     fork(at, options, context) {
+         return this.#host.create({ kind: "fork", parentId: this.id, at, ownership: options.ownership }, options, context);
++    }
++    async abortRun(id, context) {
++        const isCurrentRun = async (tx) => (await tx.doc(LiveDoc, this.id)).run?.taskId === id;
++        if (await this.#host.tasks.abort(id, context, false, isCurrentRun) === "marked")
++            await this.#host.harness.waitForTask(id, context);
+     }
+     async abort(context, options) {
+         this.#host.tasks.resume();
+diff --git a/dist/harness/scheduler.js b/dist/harness/scheduler.js
+--- a/dist/harness/scheduler.js
++++ b/dist/harness/scheduler.js
+@@ -403,8 +403,10 @@
+      * `restart` mark, so a task abandoned after a restart that waits for its definition is orphaned; with `keepRestart`,
+      * as for an owner's own cleanup, such a task keeps its mark and waits on.
+      */
+-    async abort(id, context, keepRestart = false) {
++    async abort(id, context, keepRestart = false, isCurrentRun) {
+         const marked = await this.#session.commitWith(async (tx) => {
++            if (isCurrentRun && !await isCurrentRun(tx))
++                return { result: "stale" };
+             const current = await tx.task(id);
+             if (current === undefined)
+                 throw new Error(`Task ${id} does not exist`);
+@@ -414,6 +416,8 @@
+             // A restart-marked task has no run invocation; it only waits for its abort.
+             if (keepRestart && current.abortReason === "restart")
+                 return { result: "marked" };
++            if (isCurrentRun)
++                await this.#withdrawInputs(tx, current.conversationId);
+             if (invocation === undefined && current.state.status !== "completing") {
+                 await this.#loadScopes(false);
+                 const owns = await this.#region(() => this.#hasOwnedLive(id), this.#reloadScopes);
+diff --git a/dist/harness/scheduler.d.ts b/dist/harness/scheduler.d.ts
+--- a/dist/harness/scheduler.d.ts
++++ b/dist/harness/scheduler.d.ts
+@@ -145,6 +145,7 @@
+      * as for an owner's own cleanup, such a task keeps its mark and waits on.
+      */
+     abort(id: TaskId, context: Context, keepRestart?: boolean): Promise<"marked" | "terminal">;
++    abort(id: TaskId, context: Context, keepRestart: false, isCurrentRun: (tx: Transaction) => Promise<boolean>): Promise<"marked" | "terminal" | "stale">;
+     waitForTask(id: TaskId, context: Context): Promise<SettledTask<JsonValue>>;
+     /**
+      * Resolve when ordinary traversal from the conversation, or from every ownerless conversation, reaches no live
 diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
 --- a/dist/harness/compaction.js
 +++ b/dist/harness/compaction.js
