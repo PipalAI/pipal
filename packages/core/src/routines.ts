@@ -27,7 +27,8 @@ type StoredRoutine = Omit<Routine, 'lastRun'> & {
   lastRun: { scheduledAt: number; submissionId?: SubmissionId; error?: string; timeLimit?: true } | null;
 };
 type RoutineState = { items: StoredRoutine[]; alarm?: { id: TaskId; at: number } };
-type ObservedCheck = { routineId: string; revision: number; dueAt: number; observation: RoutineCheck };
+type Occurrence = { routineId: string; revision: number; dueAt: number };
+type ObservedCheck = Occurrence & { observation: RoutineCheck };
 type AlarmCheckpoint = { phase: 'wait' } | { phase: 'dispatch'; check?: ObservedCheck };
 export type RoutineServiceCheck = (condition: RoutineCondition, signal: AbortSignal) => Promise<RoutineCheck['status']>;
 // A change stores a delta, so a dispatch records its receipt without writing every prompt again.
@@ -77,8 +78,8 @@ function earliest(state: RoutineState) {
   }
   return first;
 }
-function matchesCheck(item: StoredRoutine, check?: ObservedCheck): check is ObservedCheck {
-  return check?.routineId === item.id && check.revision === item.revision && check.dueAt === item.nextRunAt;
+function matchesOccurrence(item: StoredRoutine, occurrence?: Occurrence) {
+  return occurrence?.routineId === item.id && occurrence.revision === item.revision && occurrence.dueAt === item.nextRunAt;
 }
 function find(state: RoutineState, id: string, revision?: number) {
   // UUIDs compare without regard to case.
@@ -202,7 +203,7 @@ export function createRoutines(options: {
         let check = options.checkService ? task.state.checkpoint.check : undefined;
         // The diagnostic can take seconds. Let chat admissions and routine edits proceed while it runs.
         if (candidate && candidate.condition && candidate.nextRunAt !== null
-            && candidate.nextRunAt <= runtime.now() && !matchesCheck(candidate, check)) {
+            && candidate.nextRunAt <= runtime.now() && !matchesOccurrence(candidate, check)) {
           let status: RoutineCheck['status'] = 'unavailable';
           try { status = await options.checkService?.(candidate.condition, runtime.signal) ?? 'unavailable'; }
           catch { /* Record an unavailable observation unless the task was cancelled. */ }
@@ -214,6 +215,7 @@ export function createRoutines(options: {
           // Only a top-level chat has routines, and it keeps its ownership.
           const conv = (await runtime.conversation(task.conversationId, ctx))!;
           const admit = options.prepare(conv);
+          let attempted: Occurrence | undefined;
           const attempt = (failure?: unknown) => runtime.commit(async tx => {
             const state = await tx.doc(Routines, conv.id);
             if (state.alarm?.id !== task.id) return done;
@@ -225,12 +227,13 @@ export function createRoutines(options: {
             if (item && due != null && due <= now) {
               let lastRun: StoredRoutine['lastRun'] = null;
               if (failure === undefined) {
+                attempted = { routineId: item.id, revision: item.revision, dueAt: due };
                 const { scheduledAt, nextRunAt } = dueOccurrence(item.schedule, due, now);
                 let prompt = item.prompt;
                 let shouldRun = true;
                 if (item.condition) {
                   // An edit can leave the alarm time unchanged while replacing the condition or due routine.
-                  if (!matchesCheck(item, check)) return retry;
+                  if (!check || !matchesOccurrence(item, check)) return retry;
                   item.lastCheck = check.observation;
                   const { status, checkedAt } = check.observation;
                   shouldRun = status !== 'unavailable' && item.serviceState !== undefined && item.serviceState !== status;
@@ -257,7 +260,7 @@ export function createRoutines(options: {
                 if (item.condition && observed && observed !== 'unavailable') item.serviceState = observed;
                 item.nextRunAt = nextRunAt;
                 if (nextRunAt === null) { item.state = 'finished'; revise(item); }
-              } else {
+              } else if (matchesOccurrence(item, attempted)) {
                 lastRun = { scheduledAt: due, error: failure instanceof RuntimeError ? failure.message : 'Pipal could not send this prompt.' };
                 // Skip to the next occurrence. A schedule whose times cannot be calculated pauses.
                 let next: number | null = null;
@@ -289,7 +292,7 @@ export function createRoutines(options: {
           catch (error) {
             // Closing leaves the task for the next start.
             if (runtime.signal.aborted) throw error;
-            // The failed commit rolled back. Record the failure on the due routine, so the chat keeps an alarm for the others.
+            // An edit or pause can keep the alarm ID. Fail only the attempted occurrence and rearm any replacement.
             runtime.report(error);
             await attempt(error);
           }

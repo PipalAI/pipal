@@ -19,6 +19,7 @@ import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequ
 import type { DirectMessenger, PipalRuntime, RoutineNotifier, RuntimeOptions, WorkspaceLocations } from '../src/index.ts';
 import { withSearchMetadata } from '../src/search-metadata.ts';
 import { modelRegistry } from '../src/models.ts';
+import * as routines from '../src/routines.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
 import { withoutRequestTime } from '../src/request-time.ts';
@@ -2752,6 +2753,41 @@ it('rearms an edited schedule and discards paused and deleted occurrences across
     await expect(runtime.routines.setPaused(id, pause.id, false)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Edit its time/) });
     expect((await runtime.routines.list(id)).find(item => item.id === pause.id)).toMatchObject({ state: 'paused', revision: 2, lastRun: null });
   } finally { clock.mockRestore(); }
+});
+
+it.each(['pause', 'edit'])('keeps a failed dispatch from affecting another routine or a concurrent %s', async action => {
+  using opening = vi.spyOn(routines, 'createRoutines');
+  const due = Date.parse('2027-04-03T14:00Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(due - 60_000);
+  using timers = vi.spyOn(routineSchedule, 'wallClockTimer');
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ routineNotifier });
+  const { id } = await runtime.create();
+  const schedule = onceIn(60_000);
+  const first = await runtime.routines.create(id, { name: 'First', prompt: 'Old', schedule });
+  await runtime.routines.create(id, { name: 'Second', prompt: 'Unchanged', schedule });
+
+  // Finish the writable lookup as dispatch fails, queuing the change between rollback and recovery.
+  const options = opening.mock.calls[0][0];
+  const chat = await options.writable(id);
+  const ready = Promise.withResolvers<Conversation>();
+  using _lookup = vi.spyOn(options, 'writable').mockReturnValueOnce(ready.promise);
+  const pause = action === 'pause';
+  const changed = pause ? runtime.routines.setPaused(id, first.id, true)
+    : runtime.routines.edit(id, first.id, { name: 'Edited', prompt: 'New', schedule });
+  using _dispatch = vi.spyOn(routineSchedule, 'dueOccurrence').mockImplementationOnce(() => {
+    ready.resolve(chat);
+    throw new Error('Dispatch failed');
+  });
+  const wake = await vi.waitUntil(() => timers.mock.calls.find(([, ms]) => ms === 60_000)?.[0]);
+  clock.mockReturnValue(due);
+  wake();
+  expect(await changed).toMatchObject({ revision: 2, lastRun: null });
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(pause ? 1 : 2));
+  expect(routineNotifier.send.mock.calls.map(([run]) => [run.name, run.status]).sort())
+    .toEqual(pause ? [['Second', 'completed']] : [['Edited', 'completed'], ['Second', 'completed']]);
+  expect((await runtime.get(id)).messages.filter(m => m.role === 'user').map(m => m.text))
+    .toEqual(pause ? ['Unchanged'] : ['New', 'Unchanged']);
 });
 
 it('keeps a chat’s other routines when the calendar cannot place an occurrence', async () => {
