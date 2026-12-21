@@ -30,12 +30,18 @@ export function revealControls(agent: AgentState, tools: readonly ToolRegistrati
   }
 }
 
+export type InteractiveRun = {
+  /** Up to four placed user inputs, excluding synthetic Resume messages. */
+  inputs: SubmissionId[];
+  resumeId?: SubmissionId;
+  /** Recover the caption without reopening a large file-bearing entry after compaction. */
+  attachment?: { id: SubmissionId; caption?: string; names?: string };
+};
+
 /** `timeLimit` marks a deadline abort until the conversation's next run. */
 export type Metadata = WorkspacePin & {
   /** Only interactive runs accept guidance from the web composer. */
-  interactive?: boolean;
-  /** Recover the caption without reopening a large file-bearing entry after compaction. */
-  attachmentInput?: { id: SubmissionId; caption?: string; names?: string };
+  interactive?: false | InteractiveRun;
   /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
   routineWorkspace?: WorkspacePin;
   switchedSinceRun?: true;

@@ -6,7 +6,7 @@ import {
   AgentDoc, CompactionEntry, CompactionTask, GenerationTask, LiveDoc, ToolTask, UserEntry, defineExtension, hook, section,
   type ConversationId, type Harness, type LiveRun, type SubmissionId, type Tx
 } from '@earendil-works/pi-durable';
-import { Chat, type Metadata } from './chat.ts';
+import { Chat, type InteractiveRun } from './chat.ts';
 import { modelFilename } from './attachments.ts';
 import { AttachmentMessage, type AttachmentData } from './view.ts';
 import { messageLimit, workspaceName } from './contracts.ts';
@@ -89,14 +89,31 @@ export function attachmentInstruction(id: SubmissionId, { text, attachments }: A
   return { id, caption, ...(Buffer.byteLength(names) <= remaining && { names }) };
 }
 
+// Record guidance only after Pi places it. Queued steers can still be withdrawn.
+export function rememberInputs(active: InteractiveRun, placed: SubmissionId[]) {
+  const last = active.inputs.at(-1)!;
+  const newest = placed.at(-1);
+  if (!newest || newest === last || newest === active.resumeId) return;
+  const recent = placed.slice(-4);
+  const resume = active.resumeId ? recent.indexOf(active.resumeId) : -1;
+  if (resume < 0) active.inputs = recent;
+  else {
+    // A resumed run starts with a synthetic input. Append only new steering.
+    const start = Math.max(resume, recent.indexOf(last)) + 1;
+    active.inputs = [...active.inputs, ...recent.slice(start)].slice(-4);
+  }
+}
+
 // Restore only complete, recent user instructions from the active run. Pi may
 // summarize them away while keeping the corresponding assistant/tool round.
-async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }: LiveRun, attachment?: Metadata['attachmentInput']) {
+async function earlierInstructions(tx: Tx, id: ConversationId, run: LiveRun, active: InteractiveRun) {
+  rememberInputs(active, run.inputs);
   const marker = await tx.latestHeadMarker(id);
-  if (!CompactionEntry.is(marker) || (first && first >= marker.head)) return;
+  if (!CompactionEntry.is(marker) || (!active.resumeId && run.first && run.first >= marker.head)) return;
+  const { inputs, attachment } = active;
   let remaining = instructionBytes;
   let context = '';
-  for (let i = inputs.length - 1; i >= Math.max(0, inputs.length - 4); i--) {
+  for (let i = inputs.length - 1; i >= 0; i--) {
     const input = await tx.submission(inputs[i]);
     if (!input?.entry) break;
     if (input.entry >= marker.head) continue;
@@ -177,7 +194,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
           // An onYield continuation resets turns but keeps the same inputs. Check the compaction head instead.
           const earlier = chat.interactive && run?.taskId === api.taskId
-            ? await earlierInstructions(tx, id, run, chat.attachmentInput) : undefined;
+            ? await earlierInstructions(tx, id, run, chat.interactive) : undefined;
           const limit = earlier && model ? api.models.getModel(model.provider, model.modelId)?.contextWindow : undefined;
           return { earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);

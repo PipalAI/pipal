@@ -16,7 +16,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { attachmentInstruction, createTurnContext, followUpInput } from './turn-budget.ts';
+import { attachmentInstruction, createTurnContext, followUpInput, rememberInputs } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInput, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
@@ -1029,11 +1029,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
     }
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
+      const continued = draft.entry?.kind === ResumeMessage.kind && meta.interactive;
+      // Admission clears the failure, which can include guidance placed just before Stop.
+      if (continued && live.runFailure) rememberInputs(continued, live.runFailure.inputs);
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
-      meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
-      if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
-        meta.attachmentInput = attachmentInstruction(id, draft.entry.data);
-      } else delete meta.attachmentInput;
+      if (continued) continued.resumeId = id;
+      else if (!draft.requestId || draft.requestId.startsWith('routine:') || pin) meta.interactive = false;
+      else {
+        meta.interactive = { inputs: [id] };
+        if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
+          meta.interactive.attachment = attachmentInstruction(id, draft.entry.data);
+        }
+      }
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };
       else delete meta.routineWorkspace;

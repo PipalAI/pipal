@@ -268,7 +268,7 @@ it('keeps the failure category of a scheduled model request after a later messag
   expect(JSON.stringify([failed, routines, log.mock.calls])).not.toContain(secret);
 });
 
-it('keeps active corrections in order when a summary drops them, without replaying them on the next request', async () => {
+it('keeps summarized corrections in order through Resume but clears them for a new request', async () => {
   const { extension, agent, workspaceApproval } = workspaceTool();
   const requests: (readonly Message[])[] = [];
   const mockResponse: RuntimeOptions['mockResponse'] = ({ messages }) => {
@@ -276,6 +276,9 @@ it('keeps active corrections in order when a summary drops them, without replayi
     requests.push(messages);
     if (requests.length === 1) return fauxAssistantMessage(fauxToolCall('bash', { command: 'check' }), { stopReason: 'toolUse' });
     if (requests.length === 2) return fauxAssistantMessage(fauxToolCall('read', { path: 'log' }), { stopReason: 'toolUse' });
+    if (requests.length === 3) return fauxAssistantMessage('Report in progress. '.repeat(400));
+    if (requests.length === 4) return fauxAssistantMessage(fauxToolCall('bash', { command: 'verify' }), { stopReason: 'toolUse' });
+    if (requests.length === 5) return fauxAssistantMessage('Found a mismatch.', { stopReason: 'length' });
     return fauxAssistantMessage('Done.');
   };
   const settings = { extensions: [extension], agent, workspaceApproval, mockResponse };
@@ -291,6 +294,8 @@ it('keeps active corrections in order when a summary drops them, without replayi
     await runtime.submit(id, text, 'steer-' + i, { steerId: first.id });
   }
   await runtime.approveWorkspace(id, pending.taskId, true, pending.park);
+  const active = await until(runtime, id, 'partial report', s => s.partial.includes('Report in progress.') ? s : undefined);
+  await runtime.stop(id, active.runId);
   const done = await settled(runtime, id);
   const users = done.messages.filter(m => m.role === 'user');
   expect(users.map(m => m.text)).toEqual(['Repair the export.', ...corrections]);
@@ -299,9 +304,23 @@ it('keeps active corrections in order when a summary drops them, without replayi
   expect(context).toContain('Checked the export.');
   expect(context).toContain(users.map(m => new Date(m.timestamp!).toISOString() + '\n' + m.text).join('\n\n'));
   expect(context).toContain('Do not repeat completed actions.');
+  await runtime.close();
+  runtime = await open({ ...settings, dataDir: roots[0] });
+  const resumed = await runtime.resume(id, done.resumableRunId!);
+  const verify = await approval(runtime, id);
+  const update = 'Include the file name.';
+  await runtime.submit(id, update, 'more', { steerId: resumed.id });
+  await runtime.approveWorkspace(id, verify.taskId, true, verify.park);
+  const limited = await settled(runtime, id);
+  await runtime.resume(id, limited.resumableRunId!);
+  await settled(runtime, id);
+  const continued = requests[5].map(inputText).join('\n');
+  for (const correction of [...corrections, update]) expect(continued.split(correction)).toHaveLength(2);
+  expect(continued.indexOf(corrections[1])).toBeLessThan(continued.indexOf(update));
+
   await runtime.submit(id, 'New request.', 'next');
   await settled(runtime, id);
-  expect(requests[3].map(inputText).join('\n')).not.toContain('Earlier user messages');
+  expect(requests[6].map(inputText).join('\n')).not.toContain('Earlier user messages');
 });
 
 it.each([false, true])('keeps the active request through compaction before onYield (files: %s)', async files => {
