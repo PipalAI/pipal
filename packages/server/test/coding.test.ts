@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
@@ -130,6 +130,18 @@ it.skipIf(spawnSync('rg', ['--version']).status !== 0)('searches by glob and reg
   expect(results[1].text.trim().split('\n')).toEqual([
     'visible.txt:1:test value 42', 'visible.txt:2:' + long.slice(0, 300) + '…', 'visible.txt:3:test value 46'
   ]);
+});
+
+it.skipIf(spawnSync('rg', ['--version']).status !== 0)('matches extension case like the host glob matcher', async () => {
+  const file = 'docs/Item.TS', pattern = '**/*.ts';
+  await mkdir(join(project, 'docs'));
+  await writeFile(join(project, file), 'needle');
+  const { results } = await run([
+    fauxToolCall('find', { pattern }),
+    fauxToolCall('grep', { pattern: 'needle', glob: pattern })
+  ]);
+  expect(results.map(result => result.text.trim())).toEqual(posix.matchesGlob(file, pattern)
+    ? [file, file + ':1:needle'] : ['No matches.', 'No matches in searched text.']);
 });
 
 it.skipIf(spawnSync('rg', ['--version']).status !== 0)('shows the match in a clipped UTF-8 line and marks only confirmed overflows', async () => {

@@ -7,6 +7,9 @@ import { posix, relative, sep } from 'node:path';
 const [mode, target, base, storage, pattern, glob, ...exclusions] = process.argv.slice(2);
 const perFile = 50;
 const args = mode === 'find' ? ['--files', '--null'] : ['--json', '--no-mmap', '--max-filesize', '2M', '--max-count', String(perFile + 1), '-e', pattern];
+// rg types honor ignore files, but match case even when Node globs do not.
+const extension = /^(?:\*\*\/)?(\*\.\w+)$/.exec(glob);
+if (extension && !posix.matchesGlob('x.TS', '*.ts')) args.push('--type-add', 'pipal:' + extension[1], '--type', 'pipal');
 const rg = spawn('rg', ['--no-config', '--color', 'never', '--path-separator', '/', ...args, ...exclusions, '--', target === '-' ? './-' : target], {
   stdio: ['ignore', 'pipe', 'inherit']
 });
