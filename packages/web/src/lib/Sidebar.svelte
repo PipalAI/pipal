@@ -6,7 +6,7 @@
   import type { ConversationSearchResult, ConversationSummary } from '@pipal/core/contracts';
   import { getUnauthorizedHandler, request } from './api';
   import { chatPath, type ChatWorkspace } from './chat-workspace.svelte';
-  import { chatDate, gregorian } from './dates';
+  import { chatClock, chatDate, gregorian } from './dates';
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import SidebarChatActions from './SidebarChatActions.svelte';
@@ -31,7 +31,6 @@
   const mobile = new MediaQuery('(max-width: 760px)');
   const chatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
-  const seconds = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
   const dayAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
   let sidebar: HTMLElement;
   let closeButton: HTMLButtonElement;
@@ -100,7 +99,7 @@
       });
       const short = sameDay ? clock : chatDate;
       for (const matches of groups.values()) {
-        const format = matches.length === 1 ? short : sameDay ? seconds : dayAndTime;
+        const format = matches.length === 1 ? short : sameDay ? chatClock : dayAndTime;
         for (const row of matches) formats.set(row.id, format);
       }
       return formats.get(row.id);

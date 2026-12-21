@@ -2111,6 +2111,7 @@ test('duplicate chats share one line with a compact time and expose their exact 
     const precise = new Intl.DateTimeFormat(undefined, {timeStyle:'medium'});
     return {
       times:[brief.format(first), precise.format(second), precise.format(third)],
+      clocks:[first, second, third].map(time => precise.format(time)),
       full:new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'}).format(first)
     };
   }, dates.map(date => date.getTime()));
@@ -2125,6 +2126,14 @@ test('duplicate chats share one line with a compact time and expose their exact 
   expect(time.x + time.width).toBeLessThanOrEqual((await trigger.boundingBox())!.x);
   await trigger.click();
   await expect(history.getByRole('group', {name:'Chat options'})).toContainText(expected.full);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', {name:'Open quick switcher'}).click();
+  const dialog = page.getByRole('dialog', {name:'Quick switcher'});
+  const matches = dialog.getByRole('option', {name:title});
+  await expect(matches).toContainText(expected.clocks);
+  await dialog.getByRole('combobox').fill('hotel');
+  await expect(matches).toContainText(expected.clocks);
 });
 
 test('double-clicking the open chat title renames the conversation', async ({page,harness}) => {

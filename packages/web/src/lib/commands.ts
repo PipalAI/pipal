@@ -59,7 +59,7 @@ export function switcherItems(actions: Action[], rows: ConversationSummary[], se
       end = day.setHours(24, 0, 0, 0);
       date = chatDate.format(time);
     }
-    return { id: 'chat:' + row.id, group: 'Chats', label: row.title,
+    return { id: 'chat:' + row.id, group: 'Chats', label: row.title, createdAt: time,
       detail: (row.id === selected ? 'Current · ' : '') + (row.archived ? 'Archived · ' : '') + date,
       run: () => choose(row) };
   }

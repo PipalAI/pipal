@@ -4,6 +4,7 @@
     group: 'Chats' | 'Actions' | 'Extensions';
     label: string;
     detail?: string;
+    createdAt?: number;
     run: () => void | Promise<void>;
   }
 
@@ -12,6 +13,7 @@
 
 <script lang="ts">
   import { getAbortSignal, onMount, tick } from 'svelte';
+  import { chatClock } from './dates';
   import Icon from './Icon.svelte';
 
   let { items, shortcut, select, close, searchExtensions }: {
@@ -45,6 +47,10 @@
   let mounted = $derived(visible.slice(Math.min(start, Math.max(0, visible.length - batchSize)), end));
   let active = $derived(mounted.find(item => item.id === highlighted) ?? mounted[0]);
   let groups = $derived(Map.groupBy(mounted, item => item.group));
+  let repeated = $derived.by(() => {
+    const chats = Map.groupBy(groups.get('Chats') ?? [], item => item.detail + '\0' + item.label);
+    return new Set([...chats.values()].filter(rows => rows.length > 1).flat());
+  });
   async function loadOnApproach() {
     if (start && list.scrollTop < 200) {
       const bottom = list.scrollHeight - list.scrollTop;
@@ -108,7 +114,9 @@
             onclick={() => choose(item)}>
             <Icon name={icons[item.group]}/>
             <span class="label">{item.label}</span>
-            {#if item.detail}<span class="detail">{item.detail}</span>{/if}
+            {#if item.createdAt !== undefined && repeated.has(item)}
+              <span class="detail timed">{item.detail} <bdi>{chatClock.format(item.createdAt)}</bdi></span>
+            {:else if item.detail}<span class="detail">{item.detail}</span>{/if}
           </button>
         {/each}
       </div>
@@ -139,6 +147,8 @@
   .result :global(svg) { flex:none; color:var(--muted); }
   .label,.detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .detail { flex:none; max-width:47%; margin-left:auto; color:var(--muted); font-size:.72rem; }
+  .timed { text-align:end; white-space:normal; }
+  .timed bdi { display:inline-block; font-variant-numeric:tabular-nums; }
   .empty { padding:1.3rem 1rem 2rem; color:var(--muted); font-size:.84rem; }
   .hints { display:flex; align-items:center; flex:none; gap:1.2rem; padding:.6rem 1rem; border-top:1px solid var(--line); color:var(--muted); font-size:.71rem; }
   .hints span { display:flex; align-items:center; gap:.4rem; }
@@ -152,6 +162,7 @@
     .search { gap:.55rem; padding:.35rem .35rem .35rem .85rem; }
     input { font-size:1rem; }
     .result { gap:.45rem; }
-    .detail { max-width:38%; }
+    .detail:not(.timed) { max-width:38%; }
+    .timed bdi { display:block; }
   }
 </style>
