@@ -594,7 +594,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         yolo: input.yolo ?? (defaultYolo ? null : false), project: input.project, location: input.location
       });
       if (retry && receipt.input !== signature) {
-        throw new RuntimeError(409, 'Request ID was already used for another conversation.');
+        throw submissionConflict('Request ID was already used for another conversation.');
       }
       if (receipt?.id !== undefined) return receipt.id;
       const eligible = workspaceAvailable();
@@ -986,10 +986,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     end() { clearBudgets(); pending.clear(); }
   });
+  // Unlike a temporary 409 (e.g. an archived chat), these requests cannot be replayed.
+  function submissionConflict(message: string) {
+    return new RuntimeError(409, message, 'submission_conflict');
+  }
+
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachments: readonly AttachmentInput[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
     if (!prior) return;
-    if (prior.status === 'unanswered' && !prior.entry) throw new RuntimeError(409, 'This queued message was cancelled. Send it again to retry.');
+    if (prior.status === 'unanswered' && !prior.entry) throw submissionConflict('This queued message was cancelled. Send it again to retry.');
     const item = prior.status === 'queued' ? (await tx.doc(InboxDoc, conversationId)).items.find(item => item.id === prior.id) : undefined;
     const queued = item?.mode === 'write' ? undefined : item;
     const placed = prior.entry && await tx.entry(prior.entry);
@@ -999,7 +1004,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const sameInput = isAttachmentInput(entry)
       ? entry.data.text === text && sameAttachments(entry.data.attachments, attachments)
       : !attachments.length && content === text;
-    if (!sameInput) throw new RuntimeError(409, 'Request ID was already used for another message.');
+    if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
   }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
@@ -1121,8 +1126,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const meta = await tx.doc(Chat, conv.id);
           checkWorkspaceRevision(meta, workspaceRevision);
           const { run } = await tx.doc(LiveDoc, conv.id);
-          if (!meta.interactive || meta.archived || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
-            throw new RuntimeError(409, 'This response has ended or changed. Check the chat before sending again.');
+          if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
+          if (!meta.interactive || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
+            throw submissionConflict('This response has ended or changed. Check the chat before sending again.');
           }
           const id = await conv.admit(tx, { type: 'input', content: text, requestId, whenBusy: 'steer', whenIdle: 'reject' });
           return { id, fresh: true };
@@ -1135,7 +1141,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const row = summary(conv.id, meta, agent, workspaceStatus(meta));
           if (meta.interactive !== undefined || row.workspaceUnavailable || target.model !== row.model
             || target.thinkingLevel !== row.thinkingLevel || target.yolo !== !!row.yolo) {
-            throw new RuntimeError(409, 'The chat changed. Review it before sending again.');
+            throw submissionConflict('The chat changed. Review it before sending again.');
           }
         }
         const supportsImages = model.input.includes('image');

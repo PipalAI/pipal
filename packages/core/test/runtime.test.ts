@@ -1087,12 +1087,12 @@ it('delivers queued steers once, in order, after the current tool round and acro
   expect(timers).toHaveBeenCalledOnce();
   await expect(runtime.removeSteer((await runtime.create()).id, duplicate.id)).rejects.toMatchObject({ status: 409 });
   await runtime.removeSteer(id, duplicate.id);
-  await expect(steer('short', 'duplicate')).rejects.toMatchObject({ status: 409 });
+  await expect(steer('short', 'duplicate')).rejects.toMatchObject({ status: 409, code: 'submission_conflict' });
   expect((await runtime.get(id)).steering).toEqual({ inputId: first.id, queued: [
     { id: receipt.id, text: 'short' }, { id: french.id, text: 'French' }
   ] });
   expect(await steer('short', 'a')).toEqual(receipt);
-  await expect(steer('changed', 'a')).rejects.toMatchObject({ status: 409 });
+  await expect(steer('changed', 'a')).rejects.toMatchObject({ status: 409, code: 'submission_conflict' });
   expect(calls).toEqual([]);
   await runtime.approveWorkspace(id, request.taskId, true, request.park);
   const final = await settled(runtime, id);
@@ -1102,7 +1102,7 @@ it('delivers queued steers once, in order, after the current tool round and acro
   expect(final.steering).toBeUndefined();
   await expect(runtime.removeSteer(id, receipt.id)).rejects.toMatchObject({ status: 409 });
   expect(await steer('short', 'a')).toEqual(receipt);
-  await expect(steer('too late', 'c')).rejects.toMatchObject({ status: 409 });
+  await expect(steer('too late', 'c')).rejects.toMatchObject({ status: 409, code: 'submission_conflict' });
 });
 
 it('counts a steered chat once and withdraws its queue on a targeted Stop', async () => {

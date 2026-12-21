@@ -350,7 +350,9 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   expect(receipt.status).toBe(202);
   const accepted = await receipt.json();
   expect(await (await request('POST', path + '/messages', payload)).json()).toEqual(accepted);
-  expect((await request('POST', path + '/messages', { ...payload, text: 'different' })).status).toBe(409);
+  const conflict = await request('POST', path + '/messages', { ...payload, text: 'different' });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({ code: 'submission_conflict' });
   while ((await stream.next()).status !== 'running') { /* Wait for the upstream run view. */ }
   await stream.cancel();
   const reconnected = await snapshots(path + '/events');
@@ -377,7 +379,9 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
     id, messages: { total: 3, user: 1, assistant: 1, toolCalls: 0, toolResults: 0 }
   });
   expect((await (await request('GET', '/conversations')).json())[0]).toMatchObject({ title: 'Saved', archived: true });
-  expect((await request('POST', path + '/messages', { ...payload, requestId: 'archived' })).status).toBe(409);
+  const archived = await request('POST', path + '/messages', { ...payload, requestId: 'archived' });
+  expect(archived.status).toBe(409);
+  expect(await archived.json()).not.toHaveProperty('code');
 });
 
 it('accepts an optional browser timezone with surrounding spaces and rejects invalid zones', async () => {

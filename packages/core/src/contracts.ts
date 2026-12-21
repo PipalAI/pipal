@@ -39,7 +39,7 @@ export const attachmentCount = 4;
 export const uploadLimit = 10 * 1024 * 1024;
 export const attachmentBatchLimit = 20 * 1024 * 1024;
 
-export type ApiErrorCode = 'routine_revision_conflict' | 'workspace_revision_conflict';
+export type ApiErrorCode = 'routine_revision_conflict' | 'workspace_revision_conflict' | 'submission_conflict';
 export const timeLimitError = 'time limit reached';
 
 export type TextFile = { name: string; text: string };
