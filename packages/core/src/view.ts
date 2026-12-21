@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, LiveState, Page, TaskId, ToolSlot } from '@earendil-works/pi-durable';
+import type { AgentState, ConversationId, ConversationView, Cursor, EntryRecord, Harness, InboxState, InputEntry, LiveState, Page, TaskId, ToolSlot } from '@earendil-works/pi-durable';
 import { CompactionEntry, defineEntry } from '@earendil-works/pi-durable';
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -14,11 +14,17 @@ import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
 
-export const AttachmentMessage = defineEntry<{ text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] }>('pipal.attachment-message');
+type AttachmentData = { text: string; attachments: AttachmentInfo[]; textFiles?: TextFile[] };
+export const AttachmentMessage = defineEntry<AttachmentData>('pipal.attachment-message');
 export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number; workspaceName?: string }>('pipal.routine-message');
 export const WorkspaceChange = defineEntry<{ text: string }>('pipal.workspace-change');
 export const ResumeMessage = defineEntry('pipal.resume');
 export const resumeLabel = 'Resume response';
+
+// A queued input already has its entry kind and data, but no transcript ID yet.
+export function isAttachmentInput(entry?: InputEntry): entry is InputEntry & { data: AttachmentData } {
+  return entry?.kind === AttachmentMessage.kind;
+}
 
 function artifactRef(value: unknown): WebArtifactRef[] {
   if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('conversationId' in value)

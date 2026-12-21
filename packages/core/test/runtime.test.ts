@@ -870,6 +870,41 @@ it('reads saved search activity and marks unfinished searches interrupted', asyn
   expect((await reopened.sessionInfo(id)).messages.toolCalls).toBe(2);
 });
 
+it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  let runtime = await open({ mockResponse: async (_, options) => {
+    await waitForAbort(options?.signal);
+    return fauxAssistantMessage('Stopped.');
+  } });
+  const { id } = await runtime.create();
+  const harness: Harness = await harnessOpen.mock.results[0].value;
+  const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
+  await runtime.submit(id, 'Start', 'first');
+  await chat!.submit({ type: 'input', content: 'Earlier', whenBusy: 'followUp', onAbort: 'keep' }, BACKGROUND_CONTEXT);
+  await runtime.stop(id);
+
+  const upload = { id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf', parts: [{ type: 'text' as const, text: 'Page' }] };
+  const prepare = vi.fn(async () => [upload]);
+  const batch = kind === 'attachments' ? { ids: [upload.id], prepare } : undefined;
+  const files = batch ? [{ name: 'note.txt', text: 'Note' }] : [];
+  const send = () => runtime.submit(id, 'Fresh', 'new', batch, files);
+  const receipt = await send();
+  expect(receipt).not.toHaveProperty('messageId');
+  expect(await send()).toEqual(receipt);
+  await expect(runtime.submit(id, 'Changed', 'new', batch, files)).rejects.toMatchObject({ status: 409 });
+  if (batch) {
+    await expect(runtime.submit(id, 'Fresh', 'new', { ids: ['other'], prepare }, files)).rejects.toMatchObject({ status: 409 });
+    await expect(runtime.submit(id, 'Fresh', 'new', batch, [{ ...files[0], text: 'Changed' }])).rejects.toMatchObject({ status: 409 });
+  }
+
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0] });
+  const users = (await settled(runtime, id)).messages.filter(message => message.role === 'user');
+  expect(users.map(message => message.text)).toEqual(['Start', 'Earlier', 'Fresh']);
+  expect(await send()).toEqual({ ...receipt, messageId: users[2].id });
+  expect(prepare).toHaveBeenCalledTimes(batch ? 1 : 0);
+});
+
 it('delivers queued steers once, in order, after the current tool round and across a restart', async () => {
   const { extension, agent, workspaceApproval, calls } = workspaceTool();
   const mockResponse: RuntimeOptions['mockResponse'] = ctx => ctx.messages.some(m => m.role === 'toolResult')

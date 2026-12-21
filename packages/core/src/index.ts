@@ -27,7 +27,7 @@ import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
-  AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, messages, resumableTask, snapshot, summary,
+  AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, isAttachmentInput, messages, resumableTask, snapshot, summary,
   topLevelPages, type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
@@ -978,12 +978,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const prior = await tx.submissionByRequest(conversationId, requestId);
     if (!prior) return;
     if (prior.status === 'unanswered' && !prior.entry) throw new RuntimeError(409, 'This queued message was cancelled. Send it again to retry.');
-    const queued = prior.status === 'queued' ? (await tx.doc(InboxDoc, conversationId)).items.find(item => item.id === prior.id) : undefined;
-    const entry = prior.entry && await tx.entry(prior.entry);
-    const message = entry?.model?.[0];
-    const content = queued?.mode === 'steer' ? queued.content : message?.role === 'user' ? message.content : undefined;
+    const item = prior.status === 'queued' ? (await tx.doc(InboxDoc, conversationId)).items.find(item => item.id === prior.id) : undefined;
+    const queued = item?.mode === 'write' ? undefined : item;
+    const placed = prior.entry && await tx.entry(prior.entry);
+    const entry = queued?.entry ?? placed;
+    const message = placed?.model?.[0];
+    const content = queued?.content ?? (message?.role === 'user' ? message.content : undefined);
     // Upload IDs identify immutable originals. A retry may prepare them differently after a model change.
-    const sameInput = AttachmentMessage.is(entry)
+    const sameInput = isAttachmentInput(entry)
       ? entry.data.text === text && entry.data.attachments.length === attachmentIds.length
         && entry.data.attachments.every((file, i) => file.id === attachmentIds[i])
         && (entry.data.textFiles?.length ?? 0) === textFiles.length
@@ -1018,7 +1020,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
-      if (draft.entry?.kind === AttachmentMessage.kind) meta.attachmentInput = id;
+      if (isAttachmentInput(draft.entry)) meta.attachmentInput = id;
       else delete meta.attachmentInput;
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };
