@@ -57,6 +57,11 @@
     titleInput.select();
   }
 
+  function leaveOptions({ relatedTarget: next }: FocusEvent) {
+    // Leave Tab's destination alone and keep unfinished title edits available.
+    if (open && !editing && next instanceof Node && next !== trigger && !panel.contains(next)) panel.hidePopover();
+  }
+
   function dismiss() {
     panel.hidePopover();
     trigger.focus({ preventScroll:true });
@@ -76,11 +81,11 @@
 </script>
 
 <button bind:this={trigger} class="row-options" type="button" popovertarget={id} disabled={busy}
-  title="Chat options" aria-label={'Options for ' + row.title}>
+  onfocusout={leaveOptions} title="Chat options" aria-label={'Options for ' + row.title}>
   <Icon name="more" />
 </button>
 <div bind:this={panel} {id} popover="auto" class={['actions', { editing }]} role="group" aria-label="Chat options"
-  ontoggle={event => {
+  onfocusout={leaveOptions} ontoggle={event => {
     open = event.newState === 'open';
     if (open) title = undefined;
   }}>

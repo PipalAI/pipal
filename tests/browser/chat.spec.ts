@@ -2142,6 +2142,24 @@ test('double-clicking the open chat title renames the conversation', async ({pag
   await expect(updatedHeading).toBeVisible();
 });
 
+test('Tab leaves Chat options without covering the next chat or taking its focus', async ({page,harness,isMobile}) => {
+  await seedChats(page.request, harness, ['First chat', 'Second chat']);
+  await page.goto(harness.url + '/chats/new');
+  if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+  const history = page.getByRole('navigation', {name:'Conversations'});
+  const trigger = history.getByRole('button', {name:/^Options for /}).first();
+  const actions = history.getByRole('group', {name:'Chat options'});
+  await trigger.press('Enter');
+  await expect(actions.getByRole('button', {name:'Rename'})).toBeVisible();
+  for (const name of ['Rename', 'Routines', 'Archive']) {
+    await page.keyboard.press('Tab');
+    await expect(actions.getByRole('button', {name})).toBeFocused();
+  }
+  await page.keyboard.press('Tab');
+  await expect(history.getByRole('link').nth(1)).toBeFocused();
+  await expect(actions).toBeHidden();
+});
+
 test('sidebar actions manage another chat without leaving the open conversation', async ({page,harness,isMobile,message}) => {
   const [selected, other] = await seedChats(page.request, harness, ['Current project', 'Earlier discussion']);
   const url = harness.url + '/chats/' + selected.id;
