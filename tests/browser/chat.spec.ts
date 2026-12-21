@@ -1243,8 +1243,14 @@ test('caps long Bash output, pauses following on scroll-up and preserves the out
 
   const paused = await scrollBox(running, -10);
   expect(Math.abs(await fromEnd(running) - 10)).toBeLessThan(2);
+  await running.evaluate(box => {
+    const text = box.firstChild!;
+    const start = text.textContent!.indexOf('line 249');
+    getSelection()!.setBaseAndExtent(text, start, text, start + 'line 249'.length);
+  });
   tool.output += toolLines(251, 300);
   await expect(running).toContainText('line 300');
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('line 249');
   expect(await scrollTop(running)).toBe(paused);
   await scrollBox(running, 'end');
   tool.output += toolLines(301, 350);

@@ -42,3 +42,9 @@ it('summarizes fallback web calls by query or page and retains failures', () => 
   expect(toolOutcome('read_url', '{"content":"Timetable"}', false)).toBe('');
   expect(toolOutcome('search_public_web', 'Exa rate limit reached.', true)).toBe('Exa rate limit reached.');
 });
+
+it('truncates after folding whitespace and escaping hidden characters on long lines', () => {
+  expect(toolOutcome('read', 'start' + ' '.repeat(500) + 'end', false)).toBe('start end');
+  const text = '\u001b[32m' + 'x'.repeat(132) + '\u200b' + 'y'.repeat(500);
+  expect(toolOutcome('bash', text, false)).toBe('x'.repeat(132) + '\\u200by…');
+});

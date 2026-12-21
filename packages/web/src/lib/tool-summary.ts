@@ -1,8 +1,14 @@
 import { isCitationUrl, publicWebSearchTool, visibleArguments } from '@pipal/core/contracts';
 
+function singleLine(value: string) {
+  return visibleArguments(value).arguments.replace(/\s+/gu, ' ').trim();
+}
+
 function excerpt(value: string) {
   const plain = value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
-  const line = visibleArguments(plain).arguments.replace(/\s+/gu, ' ').trim();
+  // A single line can span the whole result. Read on only if the folded prefix fits.
+  let line = singleLine(plain.slice(0, 256));
+  if (line.length <= 140 && plain.length > 256) line = singleLine(plain);
   return line.length > 140 ? line.slice(0, 139) + '…' : line;
 }
 

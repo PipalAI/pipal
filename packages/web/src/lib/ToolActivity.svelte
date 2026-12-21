@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { visibleArguments } from '@pipal/core/contracts';
   import { requestedEdit } from './approval-text';
   import EditReview from './EditReview.svelte';
@@ -18,23 +17,26 @@
   let body = $derived(argsOnly && args ? visibleArguments(args).arguments : output);
   let text = $derived(toolText(body));
   let preview = $derived(!open && !argsOnly && text ? toolOutcome(name, text, status === 'failed') : '');
-  let shown = $state(untrack(() => text));
+  let shown = '';
   let box: HTMLPreElement;
   let follow = $state(true);
   const trackScroll = createScrollFollower(20);
 
-  // Keep the reader's lines in place when the runtime drops or rewrites output.
-  $effect.pre(() => {
-    if (!open || !fromEnd) follow = true;
-    if (follow || text.startsWith(untrack(() => shown))) shown = text;
-  });
-
   $effect(() => {
-    if (!open || !box) return;
+    if (!open || !fromEnd) follow = true;
+    if (shown !== text) {
+      // Append in place to preserve selections. Hold rewrites while reading earlier lines.
+      if (open && box.firstChild instanceof Text && text.startsWith(shown)) {
+        box.firstChild.appendData(text.slice(shown.length));
+      } else if (follow) box.textContent = text;
+      else return;
+      shown = text;
+    }
+
+    if (!open) return;
     if (!fromEnd) {
       box.scrollTop = 0;
     } else if (follow) {
-      void shown;
       box.scrollTop = box.scrollHeight;
       trackScroll(box);
     }
@@ -56,7 +58,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable output needs keyboard focus.) -->
   <pre bind:this={box} tabindex="0" onscroll={(event) => {
     if (open && fromEnd) follow = trackScroll(event.currentTarget);
-  }}>{shown}</pre>
+  }}></pre>
   {#if open && args && !argsOnly}
     {#if name === 'edit' && (status === 'completed' || status === 'failed')}
       {const edit = $derived(requestedEdit(args))}
