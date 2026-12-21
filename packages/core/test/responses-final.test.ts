@@ -91,6 +91,32 @@ it.each([worker.id, undefined])('tracks hidden citations by ID or slot when a wo
   expect(readSearchMetadata(result).sources).toEqual([source]);
 });
 
+it.each([true, false])('joins separate slot and ID citations when only done identifies a worker (opened %s)', async open => {
+  const indexed = { type: 'response.content_part.done', output_index: 0, part: worker.content[0] };
+  const named = { type: 'response.output_text.annotation.added', item_id: worker.id,
+    annotation: { type: 'url_citation', url: 'https://example.org/named' } };
+  const empty = { ...done, output_index: 0, item: { ...worker, content: [] } };
+  const events = open ? [{ ...opened, item: { ...opened.item, id: undefined, agent: undefined } }] : [];
+  const result = await reply([...events, indexed, named, empty], [worker, answer]);
+  expect(result.content).toMatchObject([{ text: '' }, { text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
+});
+
+it('recognizes citations that arrive before their message opens', async () => {
+  const early = { type: 'response.content_part.done', output_index: 0, part: worker.content[0] };
+  const result = await reply([early, opened], [worker, answer]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
+});
+
+it('keeps ID-only citations when an unnamed worker starts streaming after the ID arrives', async () => {
+  const named = { type: 'response.output_text.annotation.added', item_id: worker.id, annotation: worker.content[0].annotations[0] };
+  const result = await reply([
+    { ...opened, item: { ...opened.item, id: undefined } }, named, { ...named, output_index: 0 }, { ...delta, output_index: 0 }
+  ], [{ ...worker, content: [] }, answer]);
+  expect(result.content).toMatchObject([{ text: delta.delta }, { text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([workerSource, source]);
+});
+
 it('retracts only hidden references when the snapshot first identifies the worker', async () => {
   const cite = (item_id: string, link: { url: string; title?: string }) => ({
     type: 'response.output_text.annotation.added', item_id, annotation: { type: 'url_citation', ...link }

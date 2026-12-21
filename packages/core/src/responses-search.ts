@@ -16,6 +16,7 @@ export class ResponsesSearch extends HostedSearchAdapter {
   private references?: Reference[];
   private streaming?: number;
   private sequence = 0;
+  private visibilityChanged = false;
 
   toolsWithSearch(body: Record<string, unknown>, tools: readonly unknown[]) {
     if (record(body.reasoning).effort === 'minimal') return;
@@ -27,22 +28,36 @@ export class ResponsesSearch extends HostedSearchAdapter {
     return existing ? tools : [{ type: 'web_search' }, ...tools];
   }
 
-  private origin(id: unknown, index?: unknown) {
-    const open = typeof index === 'number' ? this.messages.get(index) : undefined;
-    if (typeof id !== 'string' || !id) return open;
-    const known = this.messages.get(id);
-    if (known) return known;
-    // Some streams assign the message ID after opening the slot.
-    const origin: Origin = open?.id ? {} : open ?? {};
-    origin.id = id;
-    this.messages.set(id, origin);
+  // A citation can arrive before its message, with only an output slot or an ID.
+  private origin(value: unknown, index?: unknown) {
+    const id = typeof value === 'string' && value ? value : undefined;
+    const slot = typeof index === 'number' ? index : undefined;
+    if (!id && slot === undefined) return;
+    const open = slot === undefined ? undefined : this.messages.get(slot);
+    const known = id ? this.messages.get(id) : undefined;
+    const origin: Origin = known ?? (id && open?.id ? {} : open ?? {});
+    if (id && !known) {
+      origin.id = id;
+      this.messages.set(id, origin);
+    } else if (known && open && !open.id) {
+      // The first event with both keys joins two independent sets of citations.
+      for (const [url, ref] of open.links ?? []) {
+        ref.origin = known;
+        (known.links ??= new Map()).set(url, ref);
+      }
+      known.internal ||= open.internal;
+      known.streamed ||= open.streamed;
+      this.visibilityChanged = true;
+    }
+    if (slot !== undefined && open !== origin && !open?.id) this.messages.set(slot, origin);
     return origin;
   }
 
-  // A worker tag can arrive after its links. Only rebuild when the set of
-  // visible origins changes, preserving first position and latest title.
-  private refresh(origin: Origin, wasHidden: boolean) {
-    if (!this.references || !origin.links || wasHidden === hidden(origin)) return;
+  // One snapshot can identify many workers. Rebuild once, preserving
+  // the first visible position and latest visible title for each URL.
+  private refresh() {
+    this.visibilityChanged = false;
+    if (!this.references) return;
     const active = new Map<string, Reference>();
     for (const ref of this.references) {
       if (hidden(ref.origin)) continue;
@@ -77,14 +92,17 @@ export class ResponsesSearch extends HostedSearchAdapter {
       // Pi streams worker and commentary text but won't recover it from
       // snapshots. Snapshot indices can shift, so match those only by ID.
       this.streaming = undefined;
-      const origin: Origin = this.origin(item.id, stage === 'done' ? slot : undefined) ?? {};
-      if (slot !== undefined && stage === 'open') this.messages.set(slot, origin);
+      const origin: Origin = this.origin(item.id, stage === 'snapshot' ? undefined : slot) ?? {};
+      if (slot !== undefined && stage === 'open') {
+        origin.streamed ??= false; // Only opened slots can receive text deltas.
+        this.messages.set(slot, origin);
+      }
       if (slot !== undefined && stage === 'done') this.messages.delete(slot);
       const before = hidden(origin);
       origin.internal ||= (!!item.agent && item.agent !== '/root') || item.phase === 'commentary';
       const parts = Array.isArray(item.content) ? item.content : [];
       if (stage === 'done') origin.streamed = parts.some(part => record(part).text || record(part).refusal);
-      this.refresh(origin, before);
+      if (origin.links && before !== hidden(origin)) this.visibilityChanged = true;
       for (const part of parts) this.contentPart(part, origin);
       return;
     }
@@ -132,7 +150,8 @@ export class ResponsesSearch extends HostedSearchAdapter {
         return;
       case 'response.output_item.added':
       case 'response.output_item.done':
-        return this.item(event.item, event.output_index, event.type === 'response.output_item.done' ? 'done' : 'open');
+        this.item(event.item, event.output_index, event.type === 'response.output_item.done' ? 'done' : 'open');
+        break;
       case 'response.web_search_call.in_progress':
       case 'response.web_search_call.searching':
       case 'response.web_search_call.completed':
@@ -146,18 +165,17 @@ export class ResponsesSearch extends HostedSearchAdapter {
         if (typeof index !== 'number' || this.streaming === index || !event.delta) return;
         this.streaming = index;
         const origin = this.messages.get(index);
-        if (origin) {
-          const before = hidden(origin);
-          origin.streamed = true;
-          this.refresh(origin, before);
-        }
-        return;
+        if (origin?.streamed !== false) return;
+        origin.streamed = true;
+        if (origin.internal && origin.links) this.visibilityChanged = true;
+        break;
       }
       case 'response.output_text.annotation.added':
       case 'response.content_part.done': {
         const origin = this.origin(event.item_id, event.output_index);
-        if (event.type === 'response.content_part.done') return this.contentPart(event.part, origin);
-        return this.annotation(event.annotation, origin);
+        if (event.type === 'response.content_part.done') this.contentPart(event.part, origin);
+        else this.annotation(event.annotation, origin);
+        break;
       }
       case 'response.completed':
       case 'response.done':
@@ -169,5 +187,6 @@ export class ResponsesSearch extends HostedSearchAdapter {
         break;
       }
     }
+    if (this.visibilityChanged) this.refresh();
   }
 }
