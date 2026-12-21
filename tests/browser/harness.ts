@@ -10,7 +10,8 @@ export const test = base.extend<{ runtime: string; extensions: string; harness: 
   runtime: ['', {option:true}],
   extensions: ['', {option:true}],
   message: async ({ page }, use) => use(page.getByRole('textbox', { name: 'Message', exact: true })),
-  harness: async ({runtime,extensions}, use) => {
+  // Set up before the browser context so its event streams close before the host drains.
+  harness: [async ({runtime,extensions}, use) => {
     const { port, origin, url } = await serverAddress();
     const temp = await mkdtemp(join(tmpdir(),'pipal-browser-'));
     const config = join(temp,'config.toml');
@@ -24,5 +25,5 @@ export const test = base.extend<{ runtime: string; extensions: string; harness: 
     } finally {
       await server.stop(); await rm(temp,{recursive:true,force:true});
     }
-  }
+  }, { auto: true }]
 });

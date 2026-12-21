@@ -19,7 +19,7 @@ it('bundles only explicitly enabled Git revisions across installs, updates and r
   const extensionId = 'example.sample';
   const config = '[extensions]\nenabled = ["pipal.delegate"]\n';
   async function build() {
-    await exec(process.execPath, [join(webSource, 'node_modules/vite/bin/vite.js'), 'build', '--base=/ai/'], { cwd: web });
+    await exec(process.execPath, [join(webSource, 'node_modules/vite/bin/vite.js'), 'build', '--base=/ai/', '--mode=test'], { cwd: web });
     const assets = join(web, 'build/assets');
     const files = (await readdir(assets)).filter(file => /\.(js|css)$/.test(file));
     const bundles = await Promise.all(files.map(file => readFile(join(assets, file), 'utf8')));

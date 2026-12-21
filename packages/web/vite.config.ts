@@ -31,7 +31,7 @@ function precompress(): Plugin {
     name: 'pipal-precompress',
     apply: 'build',
     configResolved(config) {
-      brotliQuality = config.build.watch ? 4 : 11;
+      brotliQuality = config.build.watch || config.mode === 'test' ? 4 : 11;
       outDir = resolve(config.root, config.build.outDir);
       publicDir = config.build.copyPublicDir ? config.publicDir : '';
     },
