@@ -6,11 +6,13 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { expect, it } from 'vitest';
 import { processPdf } from '../src/pdf.ts';
 
-async function convertPdf(data: Buffer, vision: boolean) {
+async function convertPdf(data: Buffer, vision: boolean, mode?: string) {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'pipal-pdf-'));
   const path = join(dir.path, 'original');
   await writeFile(path, data);
-  return await processPdf(path, vision);
+  const pdf = await processPdf(path, vision);
+  if (mode !== undefined) expect(pdf.mode).toBe(mode);
+  return pdf.parts;
 }
 
 // Build a small real PDF with a standard font, page contents, and a cross-reference table.
@@ -44,7 +46,7 @@ const textPage = 'BT /F1 10 Tf 10 40 Td (Hello Pipal) Tj ET';
 const graphic = '1 0 0 rg 20 20 60 60 re f';
 
 it('extracts selectable text and preserves page order for text-only models', async () => {
-  const parts = await convertPdf(pdf(textPage, graphic), false);
+  const parts = await convertPdf(pdf(textPage, graphic), false, 'Text from 1 of 2 pages');
   expect(parts).toEqual([
     { type: 'text', text: 'Page 1\nHello Pipal' },
     { type: 'text', text: 'Page 2\n[No selectable text on this page.]' }
@@ -92,7 +94,7 @@ it('keeps separately positioned amounts apart even when columns are drawn right 
 
 it('renders the actual page contents and accepts graphics-only PDFs for vision', async () => {
   const raster = 'q 10 0 0 10 10 10 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID 0000FF> EI Q';
-  const parts = await convertPdf(pdf(graphic + '\n' + raster), true);
+  const parts = await convertPdf(pdf(graphic + '\n' + raster), true, 'Page images only');
   expect(parts).toHaveLength(2);
   const image = parts[1];
   if (image.type !== 'image') throw new Error('Expected a page image.');
@@ -104,6 +106,11 @@ it('renders the actual page contents and accepts graphics-only PDFs for vision',
   expect([...context.getImageData(50, 50, 1, 1).data]).toEqual([255, 0, 0, 255]);
   expect([...context.getImageData(15, 85, 1, 1).data]).toEqual([0, 0, 255, 255]);
   expect([...context.getImageData(0, 0, 1, 1).data]).toEqual([255, 255, 255, 255]);
+});
+
+it('reports partial text coverage without discounting the page images', async () => {
+  const parts = await convertPdf(pdf(graphic, textPage), true, 'Page images · Text from 1 of 2 pages');
+  expect(parts.filter(part => part.type === 'image')).toHaveLength(2);
 });
 
 it('encodes gray text pages losslessly and keeps even faint color near the bottom', async () => {

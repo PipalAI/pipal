@@ -155,7 +155,7 @@ async function renderPage(page: PDFPageProxy): Promise<Extract<PdfPart, { type: 
   return { type: 'image', mimeType, data: bytes.toString('base64') };
 }
 
-async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
+async function convert(path: string, vision: boolean) {
   // PDF.js can complete render() after omitting an image. The Node build reports
   // that loss only via a warning. This one-document process has a dedicated console.
   let imageOmitted = false;
@@ -174,12 +174,13 @@ async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
     const document = await loading.promise;
     if (document.numPages > maxPages) throw new PdfInputError('PDFs can have up to 12 pages. Try fewer pages.');
     const labels = await document.getPageLabels();
-    let characters = 0, imageBytes = 0;
+    let characters = 0, imageBytes = 0, textPages = 0;
     const parts: PdfPart[] = [];
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number);
       const text = await pageText(page, maxText - characters);
       characters += text.length;
+      if (text) textPages++;
       // PDF viewers can show a different page identifier, such as iv or A-7.
       const label = labels?.[number - 1];
       const note = label && label.length <= 64 && label !== String(number) && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(label)
@@ -198,10 +199,15 @@ async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
       }
       page.cleanup();
     }
-    if (!vision && !characters) {
+    if (!vision && !textPages) {
       throw new PdfInputError('This PDF has no selectable text. Choose an image-capable model to read its pages.');
     }
-    return parts;
+    let mode = vision ? 'Page text and images' : 'Page text only';
+    if (!textPages) mode = 'Page images only';
+    else if (textPages < document.numPages) {
+      mode = (vision ? 'Page images · ' : '') + `Text from ${textPages} of ${document.numPages} pages`;
+    }
+    return { parts, mode };
   } finally {
     // The parent terminates this single-document worker after IPC. A stopped text stream can block teardown.
     void loading.destroy().catch(() => {});
@@ -210,7 +216,7 @@ async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
 
 let result: PdfResult;
 try {
-  result = { parts: await convert(process.argv[2], process.argv[3] === 'vision') };
+  result = await convert(process.argv[2], process.argv[3] === 'vision');
 } catch (error) {
   let message = 'This PDF could not be read. Check that it opens and try a smaller or simpler PDF.';
   if (error instanceof PasswordException) message = 'This PDF requires a password. Upload an unlocked copy.';

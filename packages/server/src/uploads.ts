@@ -99,9 +99,8 @@ export function createUploads(dataDir: string) {
         let parts: PreparedAttachment['parts'];
         let mode: string | undefined;
         if (mimeType === 'application/pdf') {
-          try { parts = await processPdf(originalPath(id), vision); }
+          try { ({ parts, mode } = await processPdf(originalPath(id), vision)); }
           catch (error) { throw new RuntimeError(400, name + ': ' + (error instanceof Error ? error.message : 'Could not read this PDF.')); }
-          mode = vision ? 'Page text and images' : 'Page text';
         } else {
           const bytes = await readFile(originalPath(id));
           // Pi already re-encodes APNG. Force stills for GIFs and animated WebP, which Pi can pass through.

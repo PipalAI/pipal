@@ -6,9 +6,10 @@ const codeReadPermissions = ['../src/pdf-worker.ts', '../package.json', '../node
   .map(path => '--allow-fs-read=' + fileURLToPath(new URL(path, import.meta.url)));
 
 export type PdfPart = { type: 'text'; text: string } | { type: 'image'; mimeType: 'image/png' | 'image/jpeg'; data: string };
-export type PdfResult = { parts: PdfPart[] } | { error: string };
+type PreparedPdf = { parts: PdfPart[]; mode: string };
+export type PdfResult = PreparedPdf | { error: string };
 
-export function processPdf(path: string, vision: boolean): Promise<PdfPart[]> {
+export function processPdf(path: string, vision: boolean): Promise<PreparedPdf> {
   // PDF.js parses synchronously in Node. A child process keeps the host responsive and
   // lets the deadline interrupt parsing, native rendering, and compressed input expansion.
   return new Promise((resolve, reject) => {
@@ -33,7 +34,7 @@ export function processPdf(path: string, vision: boolean): Promise<PdfPart[]> {
     child.once('message', (reply: PdfResult) => {
       clearTimeout(timer);
       if ('error' in reply) reject(new Error(reply.error));
-      else resolve(reply.parts);
+      else resolve(reply);
       child.kill();
     });
   });

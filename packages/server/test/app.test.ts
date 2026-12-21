@@ -505,10 +505,11 @@ it('protects uploaded originals and enforces content, reference, and size limits
   const uploads = createUploads(dir);
   const file = await uploads.save(encodeURIComponent('Résumé\u2028Page 2.pdf'), 'application/pdf', Buffer.from('%PDF-'));
   using _render = vi.spyOn(pdf, 'processPdf')
-    .mockResolvedValueOnce([{ type: 'text', text: 'Page 1' }])
-    .mockResolvedValueOnce([{ type: 'text', text: 'a'.repeat(12 * 1024 * 1024) }]);
+    .mockResolvedValueOnce({ mode: 'Page text only', parts: [{ type: 'text', text: 'Page 1' }] })
+    .mockResolvedValueOnce({ mode: 'Page text only', parts: [{ type: 'text', text: 'a'.repeat(12 * 1024 * 1024) }] });
   const [prepared] = await uploads.prepare([file.id], false);
   expect(prepared.name).toBe(file.name);
+  expect(prepared.mode).toBe('Page text only');
   expect(prepared.parts[0]).toEqual({ type: 'text', text: 'File: "Résumé\\u2028Page 2.pdf"' });
   await expect(uploads.prepare([file.id], false)).rejects.toMatchObject({ status: 413 });
 });
