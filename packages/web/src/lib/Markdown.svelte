@@ -15,12 +15,12 @@
   }));
   const wrapPreference = 'pipal.codeWrap';
 
-  function highlightDiff(code: Element) {
-    const lines = (code.textContent ?? '').split('\n');
-    const fragment = document.createDocumentFragment();
+  type MarkCode = (start: number, end: number, className: string) => void;
+
+  function highlightDiff(source: string, mark: MarkCode) {
     let inHunk = false;
-    for (const [index, line] of lines.entries()) {
-      if (index) fragment.append('\n');
+    let start = 0;
+    for (const line of source.split('\n')) {
       let className = '';
       if (line.startsWith('diff ')) {
         inHunk = false;
@@ -36,25 +36,15 @@
         className = 'diff-removed';
       }
 
-      if (className) {
-        const span = document.createElement('span');
-        span.className = className;
-        span.textContent = line;
-        fragment.append(span);
-      } else {
-        fragment.append(line);
-      }
+      if (className) mark(start, start + line.length, className);
+      start += line.length + 1;
     }
-    code.replaceChildren(fragment);
   }
 
   // Highlight comments in command examples and configuration without parsing
   // the code as HTML. Keep quoted hashes, escapes and URL fragments literal.
-  function highlightComments(code: Element) {
-    const source = code.textContent ?? '';
-    if (!source.includes('#') || code.childElementCount) return;
-    const fragment = document.createDocumentFragment();
-    let start = 0;
+  function highlightComments(source: string, mark: MarkCode) {
+    if (!source.includes('#')) return;
     let quote = '';
     for (let i = 0; i < source.length; i++) {
       const char = source[i];
@@ -67,14 +57,9 @@
       if (char !== '#' || (i && !/\s/.test(source[i - 1]))) continue;
       const newline = source.indexOf('\n', i);
       const end = newline === -1 ? source.length : newline;
-      const comment = document.createElement('span');
-      comment.className = 'code-comment';
-      comment.textContent = source.slice(i, end);
-      fragment.append(source.slice(start, i), comment);
-      start = end;
+      mark(i, end, 'code-comment');
       i = end;
     }
-    if (start) code.replaceChildren(fragment, source.slice(start));
   }
 
   function highlighter(language: string) {
@@ -163,7 +148,12 @@
       if (name && code.parentElement?.tagName === 'PRE') {
         const language = languageNames.get(name) ?? name;
         languages.set(code.parentElement, language);
-        highlighter(language)?.(code);
+        const highlight = highlighter(language);
+        if (highlight && (!code.childElementCount || language === 'diff')) {
+          const source = code.textContent ?? '';
+          code.replaceChildren();
+          updateCode(code, source, highlight);
+        }
       }
       code.removeAttribute('class');
     }
@@ -176,17 +166,44 @@
     return content;
   }
 
-  function updateCode(pre: Element, text: string) {
-    const node = pre.firstElementChild?.firstChild;
-    if (!(node instanceof Text) || node.nextSibling || node.length < 2 || !text || text.includes('\0')) return false;
-    // A split closing fence can shorten the code. Keep the shared prefix,
-    // including Marked's final newline when it becomes part of the source.
-    const end = Math.min(node.length - 1, text.length);
-    if (text.slice(0, end) !== node.data.slice(0, end)) return false;
-    const rest = text.slice(end) + (text.endsWith('\n') ? '' : '\n');
-    const keep = rest[0] === node.data[end] ? 1 : 0;
-    node.replaceData(end + keep, node.length - end - keep, rest.slice(keep));
-    return true;
+  function updateText(parent: Element, value: string) {
+    const node = parent.lastChild;
+    if (!(node instanceof Text)) {
+      if (value) parent.append(value);
+      return;
+    }
+    // Preserve selection in the shared prefix, including a final newline
+    // that becomes part of the source or precedes a split closing fence.
+    const previous = node.data;
+    if (previous === value) return;
+    let keep = Math.min(previous.length - 1, value.length);
+    if (keep < 0 || previous.slice(0, keep) !== value.slice(0, keep)) keep = 0;
+    while (keep < previous.length && previous[keep] === value[keep]) keep++;
+    node.replaceData(keep, previous.length - keep, value.slice(keep));
+  }
+
+  function updateCode(code: Element, source: string, highlight: ReturnType<typeof highlighter>) {
+    // Only the last span can grow or change class (e.g. + becomes +++ b/file).
+    // Re-scan for quote and hunk context, leaving completed nodes untouched.
+    const existing = code.childElementCount;
+    let count = 0;
+    let start = 0;
+    highlight?.(source, (from, to, className) => {
+      count++;
+      if (count > existing) {
+        updateText(code, source.slice(start, from));
+        const span = document.createElement('span');
+        span.className = className;
+        span.textContent = source.slice(from, to);
+        code.append(span);
+      } else if (count === existing) {
+        const span = code.lastElementChild!;
+        if (span.className !== className) span.className = className;
+        updateText(span, source.slice(from, to));
+      }
+      start = to;
+    });
+    updateText(code, source.slice(start));
   }
 
   function updateRows(block: Element, token: Tokens.List | Tokens.Table) {
@@ -237,7 +254,11 @@
       if (offset >= lastNewline || !source.startsWith(token.raw, offset)) break;
       // Keep the final non-space block open, even after blank lines. A complete,
       // nonblank line of a later block beyond a blank line confirms the boundary.
-      if (token.type !== 'space' && offset >= 2 && source[offset - 1] === '\n') {
+      if (token.type === 'code' && !token.codeBlockStyle) {
+        // A fence on its own line also settles the preceding block without a blank line.
+        end = offset;
+        count = index;
+      } else if (token.type !== 'space' && offset >= 2 && source[offset - 1] === '\n') {
         let before = offset - 2;
         while (source[before] === ' ' || source[before] === '\t') before--;
         if (source[before] === '\n' && source.slice(offset, source.indexOf('\n', offset)).trim()) {
@@ -270,7 +291,7 @@
     renderedText = text;
 
     // Marked normalizes carriage returns, so its raw offsets would no longer match.
-    const source = append ? text.slice(settledLength) : text;
+    let source = append ? text.slice(settledLength) : text;
     requiresFullRender = (append && requiresFullRender) || source.includes('\r');
     const tokens = requiresFullRender ? undefined : parser.lexer(source);
     // Definitions and raw HTML can change output outside the newly lexed blocks.
@@ -280,14 +301,27 @@
     const incremental = (append || (previous === undefined && streaming)) && tokens !== undefined && !requiresFullRender;
     // Re-lex the whole open block. A new delimiter can change its shape,
     // including whether every item in a list needs a paragraph wrapper.
-    const token = incremental && tokens.length === 1 ? tokens[0] as MarkedToken : undefined;
     const last = openBlock;
     openBlock = undefined;
-    if (token?.type === 'code') {
-      openBlock = 'code';
-      if (last === 'code' && openBars.length && !highlighter(openBars[0].firstElementChild!.textContent!)
-        && updateCode(root.lastElementChild!, token.text)) return;
-    } else if (token?.type === 'list' || token?.type === 'table') {
+    const token = tokens?.[0] as MarkedToken | undefined;
+    if (incremental && last === 'code' && token?.type === 'code' && !token.text.includes('\0')
+      && (tokens.length === 1 || (!token.codeBlockStyle && source.startsWith(token.raw)))) {
+      const code = root.lastElementChild!.firstElementChild!;
+      const language = openBars[0].firstElementChild!.textContent!;
+      const body = !token.text || token.text.endsWith('\n') ? token.text : token.text + '\n';
+      updateCode(code, body, highlighter(language));
+      if (tokens.length === 1) {
+        openBlock = 'code';
+        return;
+      }
+      // A later block proves the fence has closed. Retain the selected code
+      // and start rendering after it, even if the next block is another fence.
+      settledLength += token.raw.length;
+      settledEnd = root.lastChild;
+      openBars = [];
+      source = source.slice(token.raw.length);
+      tokens.shift();
+    } else if (incremental && tokens.length === 1 && (token?.type === 'list' || token?.type === 'table')) {
       openBlock = token.type === 'table' ? 'table' : token.loose ? 'loose' : 'tight';
       if (last === openBlock && !openBars.length && root.lastElementChild) {
         const bars = updateRows(root.lastElementChild, token);
@@ -304,6 +338,11 @@
     let tail: DocumentFragment;
     if (incremental) {
       const { end, count } = settledPrefix(source, tokens);
+      // A nonempty body fixes the language line, even if it arrived in pieces.
+      const block = tokens[count] as MarkedToken | undefined;
+      if (count + 1 === tokens.length && block?.type === 'code' && block.text && !block.text.includes('\0')) {
+        openBlock = 'code';
+      }
       if (count) prefix = renderMarkdown(parser.parser(tokens.slice(0, count)), bars);
       tail = renderMarkdown(parser.parser(tokens.slice(count)), bars);
       settledLength += end;

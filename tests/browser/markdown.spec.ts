@@ -30,6 +30,7 @@ const cases = {
   'setext headings': 'A plain paragraph\nsecond line\n===========\n\nA different heading\n---\n\n----',
   tables: '| Item | Count |\n| :--- | ---: |\n| **One** | 1 |\n| Two | 2 |\n\nNot a header\n| --- | --- |',
   fences: '```diff\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old\n+new\n```\n\n~~~js\nconst value = 123;\n~~~\n\n    indented code',
+  'adjacent empty fences': '~~~sh\n~~~\n~~~diff\n~~~\nNext line.',
   'shell comments': '```bash\necho "a # literal" # note\n# <em>comment</em>\n```\n\n```yaml\nkey: "#123" # color\n```',
   quotes: '> First paragraph\n>\n> > Nested quote\nlazy continuation\n>\n> - [ ] Item\n\nOutside the quote',
   'forward references': '[Docs][ref] and ![Image][ref]\n\nUnrelated paragraph.\n\n[ref]:\n  https://example.org/docs\n  "Reference title"',
@@ -178,7 +179,7 @@ test('keeps settled DOM and selection and preserves open code controls', async (
     const [currentSettledWrap, currentOpenWrap] = root.querySelectorAll('button[aria-pressed]');
     return {
       keptSettled: currentSettled === settled && currentSettledWrap === settledWrap,
-      updatedOpen: currentOpen !== open && currentOpen.textContent === 'const value = 42;\n',
+      updatedOpen: currentOpen === open && currentOpen.textContent === 'const value = 42;\n',
       keptWrap: currentOpenWrap === openWrap && openWrap.getAttribute('aria-pressed') === 'true'
         && settledWrap.getAttribute('aria-pressed') === 'false',
       keptFocus,
@@ -212,6 +213,32 @@ test('keeps a selected code line and its newline while the fence grows and close
     };
   });
   expect(result).toEqual({ correctLanguage: true, same: true, text: 'let n = 1;\n', matches: true });
+});
+
+test('keeps selection and horizontal scroll while highlighted fences grow', async ({ page }) => {
+  await page.addStyleTag({ content: 'pre { width: 200px; overflow-x: auto }' });
+  const result = await page.evaluate(() => {
+    const { update, full } = window.markdownFixture;
+    const root = document.querySelector('.markdown')!;
+    return ['sh', 'yml', 'diff'].map(lang => {
+      const lead = lang === 'diff' ? '~~~sh\n# earlier\n~~~\n' : '';
+      update(lead || '~~~' + lang[0]);
+      const prefix = lead + '~~~' + lang + '\n' + (lang === 'diff' ? '+' : '#') + 'keep ' + 'x'.repeat(200) + '\n';
+      update(prefix);
+      const pre = root.querySelector('pre:last-of-type')!;
+      pre.scrollLeft = 300;
+      const line = pre.querySelector('code span')!.firstChild!;
+      const selection = getSelection()!;
+      selection.setBaseAndExtent(line, 1, line, 5);
+      const next = prefix + '+more # <literal>\n';
+      return [next, next + '~~', next + '~~~', next + '~~~\n\nAfter.'].every(text => {
+        update(text);
+        return pre.isConnected && pre.scrollLeft === 300 && selection.toString() === 'keep'
+          && root.innerHTML === full(text);
+      });
+    });
+  });
+  expect(result).toEqual([true, true, true]);
 });
 
 test('retains completed list items and table rows while appending to the open block', async ({ page }) => {
