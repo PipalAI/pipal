@@ -718,10 +718,13 @@ test('can send a draft when tab storage is full', async ({page,harness,message})
   const warning = page.getByText('This browser could not save your draft for reload.');
   await expect(warning).toBeVisible();
   expect(await stored()).toHaveLength(0);
+  const canLeave = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await canLeave()).toBe(false);
   await page.getByRole('button', {name:'Send', exact:true}).click();
   await expect(page.locator('article.user')).toContainText('Keep working');
   await expect(message).toHaveValue('');
   await expect(warning).toHaveCount(0);
+  expect(await canLeave()).toBe(true);
 });
 
 test('switches prompt starters, restores edits after reload and sends the draft once', async ({page,harness,message}) => {
@@ -775,7 +778,15 @@ test('preserves the end of an oversized paste until the user shortens it', async
   const text = 'x'.repeat(messageLimit) + 'DO NOT RELEASE.';
   await page.goto(harness.url + '/chats/' + chat.id);
   await page.context().grantPermissions(['clipboard-write']);
-  await message.focus();
+  await message.fill('Pending review');
+  await page.evaluate(() => navigator.clipboard.writeText('x\n'.repeat(524288)));
+  await message.press('ControlOrMeta+v');
+  const warning = page.getByRole('dialog', { name: 'Too much text' });
+  await expect(warning).toBeVisible();
+  await expect(message).toHaveValue('Pending review');
+  await page.keyboard.press('Escape');
+  await expect(message).toBeFocused();
+  await message.selectText();
   await page.evaluate(value => navigator.clipboard.writeText(value), text);
   await message.press('ControlOrMeta+v');
   expect((await message.inputValue()).endsWith('DO NOT RELEASE.')).toBe(true);
@@ -3240,6 +3251,12 @@ test('schedules draft text directly without losing attached files or sending the
   const save = dialog.getByRole('button', { name:'Schedule message' });
   await expect(prompt).toHaveValue(draft);
   await expect(save).toBeEnabled();
+  await page.context().grantPermissions(['clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText('x'.repeat(200_000)));
+  await prompt.press('ControlOrMeta+v');
+  await page.getByRole('button', { name:'Back to editing' }).click();
+  await expect(prompt).toHaveValue(draft);
+  await expect(prompt).toBeFocused();
   await prompt.fill('x'.repeat(messageLimit));
   await prompt.press('ControlOrMeta+End');
   await prompt.press('y');

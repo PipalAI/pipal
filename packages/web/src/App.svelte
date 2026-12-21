@@ -69,6 +69,13 @@
   let menuButton = $state<HTMLButtonElement>(null!);
 
   $effect(() => {
+    if (!drafts.unsaved.size) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+
+  $effect(() => {
     if (!active.accepted || visibility !== 'visible') return;
     return onMissingUpdate(active.watch?.resync);
   });

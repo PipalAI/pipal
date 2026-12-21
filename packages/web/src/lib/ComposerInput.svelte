@@ -2,6 +2,7 @@
   import type { Draft } from './attachments';
   import { getAbortSignal, tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import PromptGuard from './PromptGuard.svelte';
   import { slashPrefix } from './commands';
   import { apiPath } from './api';
 
@@ -28,6 +29,7 @@
   const touch = matchMedia('(hover: none) and (pointer: coarse)');
   const listId = $props.id();
   let picker: HTMLInputElement;
+  let guard: ReturnType<typeof PromptGuard>;
   let attachButton: HTMLButtonElement;
   let { text: value, attachments } = $derived(draft);
   let filesDisabled = $derived(busy || archived || loadingFiles);
@@ -57,6 +59,7 @@
     return () => trigger.append(image);
   };
   function paste(event: ClipboardEvent) {
+    if (guard.reject(event)) return;
     const files = Array.from(event.clipboardData?.files ?? []);
     if (!files.length || filesDisabled) return;
     if (!event.clipboardData?.types.includes('text/plain')) event.preventDefault();
@@ -150,9 +153,10 @@
     aria-invalid={invalid} aria-describedby={invalid ? 'message-limit' : undefined}
     rows="1" bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
     placeholder={archived ? 'Restore this conversation to send a message.' : steering ? 'Steer the response…' : 'Write a message…'}
-    readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
+    readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste} ondrop={event => guard.reject(event)}
     onfocus={resetSuggestions} onblur={() => showSuggestions = false}
     oncompositionstart={() => composing = true} oncompositionend={() => composing = false}></textarea>
+  <PromptGuard bind:this={guard}/>
   <div class="controls">
     <input type="file" hidden multiple aria-label="Choose text files, images, or PDFs" bind:this={picker} disabled={filesDisabled}
       onchange={event => {

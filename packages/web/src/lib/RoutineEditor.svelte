@@ -6,10 +6,12 @@
   import { draftTitle, lengthWarning } from './drafts';
   import { browserTimezone } from './dates';
   import Icon from './Icon.svelte';
+  import PromptGuard from './PromptGuard.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
 
   const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
   let nameInput: HTMLInputElement;
+  let guard: ReturnType<typeof PromptGuard>;
   let dateInput = $state<HTMLInputElement>();
   onMount(() => { void tick().then(() => (source && initialName ? dateInput : nameInput)?.focus()); });
 
@@ -110,7 +112,9 @@
   <fieldset disabled={busy}>
     <label>Name<input bind:this={nameInput} required maxlength="160" bind:value={name} placeholder="Morning system report"/></label>
     <label>Prompt<textarea rows="3" required bind:value={prompt} placeholder="What should Pipal do?"
+      onpaste={event => guard.reject(event)} ondrop={event => guard.reject(event)}
       aria-invalid={!!tooLong} aria-describedby={tooLong ? 'routine-prompt-limit' : undefined}></textarea></label>
+    <PromptGuard bind:this={guard}/>
     {#if tooLong}<p role="alert" class="error" id="routine-prompt-limit">{tooLong}</p>{/if}
     {#if source?.attachments.length}
       <p class="preview">Only the text will be scheduled. Your draft and files will stay in the composer.</p>
