@@ -1,5 +1,6 @@
 <script>
   import { flushSync, onMount, tick } from 'svelte';
+  import { chatDate } from '../../lib/dates';
   import Icon from '../../lib/Icon.svelte';
   import { request, read, remember } from './notes/api.js';
 
@@ -16,7 +17,6 @@
   let listRequest, saveTimer, searchTimer, clipTimer, retryDelay = 1000, disposed = false;
   let returnFocus = null;
 
-  const dates = new Intl.DateTimeFormat(undefined, { month:'short', day:'numeric' });
   const transcript = () => document.querySelector('[data-pipal-region="transcript"]');
   const portal = element => {
     // Put Quote before the composer in tab order. Focusing the composer clears the selection.
@@ -460,7 +460,7 @@
         <button type="button" id={'shade-row-' + note.id} role="option" aria-selected={i === selected}
           class="row" disabled={busy || loading} onfocus={() => selected = i} onclick={() => enter('note', { id:note.id })}>
           <strong>{#if note.pinned}<span class="dot" aria-label="Pinned">◆ </span>{/if}{note.title || 'Untitled'}</strong>
-          <time datetime={new Date(note.updated_at).toISOString()}>{dates.format(note.updated_at)}</time>
+          <time datetime={new Date(note.updated_at).toISOString()}>{chatDate.format(note.updated_at)}</time>
           {#if note.snippet}<small>{note.snippet}</small>{/if}
         </button>
       {/each}
