@@ -5,9 +5,9 @@ type Page = Pick<ConversationSnapshot, 'messages' | 'before'>;
 export type ToolCall = NonNullable<ChatMessage['calls']>[number];
 type LiveTool = ConversationSnapshot['liveTools'][number];
 type Row =
-  | { kind: 'message'; key: string | symbol; message: ChatMessage }
-  | { kind: 'tools'; key: string; calls: ToolCall[] }
-  | { kind: 'gap'; key: 'gap' };
+  | ChatMessage
+  | { role: 'tools'; id: string; calls: ToolCall[] }
+  | { role: 'gap'; id: 'gap' };
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
   // Both ranges are ordered and pages never split an entry. Only the suffix can overlap.
@@ -39,8 +39,11 @@ export class Transcript {
 
   partialKey = $state.raw<symbol>();
 
-  // Stable row objects keep Svelte from updating every earlier entry on each append.
-  #messageRows = new WeakMap<ChatMessage, Row>();
+  // Saved messages are their own rows. Only a promoted reply needs a key other than its ID.
+  #promoted = new WeakMap<ChatMessage, symbol>();
+  assistantKey(message: ChatMessage | { id: undefined }) {
+    return message.id === undefined ? this.partialKey : this.#promoted.get(message) ?? message.id;
+  }
 
   // Render a call and its result in the assistant's original order. A page can start
   // with an orphan result, and providers can reuse call IDs in a later round.
@@ -52,7 +55,7 @@ export class Transcript {
     for (const message of messages) {
       if (!message) {
         round.clear(); // Never associate calls and results across a gap.
-        rows.push({ kind: 'gap', key: 'gap' });
+        rows.push({ role: 'gap', id: 'gap' });
         continue;
       }
       if (message.role !== 'tool') {
@@ -70,18 +73,11 @@ export class Transcript {
         }
       }
       const calls = message.role === 'assistant' && !message.artifact ? message.calls : undefined;
-      if (!calls || hasContent(message)) {
-        let row = this.#messageRows.get(message);
-        if (!row) {
-          row = { kind: 'message', key: message.id, message };
-          this.#messageRows.set(message, row);
-        }
-        rows.push(row);
-      }
+      if (!calls || hasContent(message)) rows.push(message);
       if (calls?.length) {
         const previous = rows.at(-1);
-        if (previous?.kind === 'tools') previous.calls.push(...calls);
-        else rows.push({ kind: 'tools', key: 'tools:' + message.id, calls: [...calls] });
+        if (previous?.role === 'tools') previous.calls.push(...calls);
+        else rows.push({ role: 'tools', id: 'tools:' + message.id, calls: [...calls] });
       }
     }
     return { rows, results, round };
@@ -122,7 +118,7 @@ export class Transcript {
       if (previous && tail?.role === 'assistant' && tail.text.startsWith(previous.partial)
         && next.messages.at(-2)?.id === lastId && (next.runId === undefined || next.runId === previous.runId)
         && !next.delegations?.length && !next.liveSearches?.length) {
-        this.#messageRows.set(tail, { kind: 'message', key: this.partialKey, message: tail });
+        this.#promoted.set(tail, this.partialKey);
       }
       this.partialKey = undefined;
     }

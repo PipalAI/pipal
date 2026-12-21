@@ -19,12 +19,15 @@
 
   let snapshot = $derived(transcript.snapshot);
   let delegations = $derived(snapshot?.delegations);
-  const live = { kind: 'live', key: Symbol() } as const;
+  const live = { role: 'live', id: Symbol() } as const;
   let hasActivity = $derived(!!(delegations?.length || snapshot?.liveSearches?.length));
-  let rows = $derived(hasActivity ? [...transcript.rows, live] : transcript.rows);
   // Keep the row stable across chunks. Only its text depends on the current snapshot.
-  const draft = { role: 'assistant' as const, get text() { return snapshot!.partial; } };
-  let partial = $derived(transcript.partialKey && { kind: 'message' as const, key: transcript.partialKey, message: draft });
+  const draft = { role: 'assistant' as const, id: undefined, get text() { return snapshot!.partial; } };
+  let rows = $derived.by(() => {
+    const saved = transcript.rows;
+    if (!hasActivity) return transcript.partialKey ? [...saved, draft] : saved;
+    return transcript.partialKey ? [...saved, live, draft] : [...saved, live];
+  });
   let delegateIds = $derived(delegations && new Set(delegations.map(child => child.conversationId)));
   let waitingOnCompaction = $derived(snapshot?.compactions?.some(task => task.blocking));
   let scheduled = $derived(!!(snapshot?.retry || snapshot?.compactions?.some(task => task.retry)));
@@ -39,24 +42,24 @@
   });
 </script>
 
-{#each partial ? [...rows, partial] : rows as row (row.key)}
-  {#if row.kind === 'live'}
+{#each rows as row (row.role === 'assistant' ? transcript.assistantKey(row) : row.id)}
+  {#if row.role === 'live'}
     {#if delegateActivity}
       {#each delegations ?? [] as child (child.conversationId)}
         {@render delegateActivity(child, child.status === 'running' || child.status === 'waiting' || child.status === 'stopping')}
       {/each}
     {/if}
     {#if snapshot?.liveSearches?.length}<SearchActivity searches={snapshot.liveSearches} live/>{/if}
-  {:else if row.kind === 'gap'}
+  {:else if row.role === 'gap'}
     {@render gap?.()}
-  {:else if row.kind === 'tools'}
+  {:else if row.role === 'tools'}
     <ToolGroup calls={row.calls} {transcript}/>
-  {:else if delegateActivity && row.message.role === 'tool' && row.message.delegation}
-    {#if !delegateIds?.has(row.message.delegation.conversationId)}
-      {@render delegateActivity(row.message.delegation, false, row.message.text)}
+  {:else if delegateActivity && row.role === 'tool' && row.delegation}
+    {#if !delegateIds?.has(row.delegation.conversationId)}
+      {@render delegateActivity(row.delegation, false, row.text)}
     {/if}
   {:else}
-    <ChatEntry msg={row.message} {assistantName} {userName} {anchor}/>
+    <ChatEntry msg={row} {assistantName} {userName} {anchor}/>
   {/if}
 {/each}
 {#if snapshot}
