@@ -38,7 +38,7 @@ async function start(home: string, { disabled, cache = '', exerciseAutomaticCach
   const entry = join(home, 'start.mjs');
   await copyFile(bootstrap, entry);
   await writeFile(join(home, 'package.json'), '{"type":"module"}\n');
-  await writeFile(join(home, 'main.ts'), `
+  await writeFile(join(home, 'host.ts'), `
     import { getCompileCacheDir } from 'node:module';
     export function start() { console.log(getCompileCacheDir() ?? 'uncached'); }
   `);
@@ -87,7 +87,7 @@ it.runIf(hasEffectiveUid).for(['1', ''])('leaves the cache absent with NODE_DISA
   await using home = await privateHome();
   if (!home) return skip('No writable directory with trusted ancestors for a private test home.');
   expect(await start(home.path, { disabled, exerciseAutomaticCache: true })).toBe('uncached');
-  expect((await readdir(home.path)).sort()).toEqual(['main.ts', 'package.json', 'start.mjs']);
+  expect((await readdir(home.path)).sort()).toEqual(['host.ts', 'package.json', 'start.mjs']);
 });
 
 it.runIf(hasEffectiveUid).for(['public leaf', 'writable parent', 'parent link', 'leaf link', 'version link'])(

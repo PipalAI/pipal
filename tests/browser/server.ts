@@ -15,8 +15,8 @@ export async function serverAddress(host = '127.0.0.1') {
 }
 
 export function launchServer(url: string, env: NodeJS.ProcessEnv) {
-  const child = spawn(process.execPath, ['packages/server/dist/server.mjs'], {
-    env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe']
+  const child = spawn(process.execPath, ['packages/server/src/main.ts'], {
+    env: { ...process.env, ...env, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe']
   });
   let diagnostics = '';
   child.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-4096); });

@@ -68,8 +68,8 @@ try {
     registerLazyOAuthFlows();
   }
   const { start } = useSource
-    ? await import(new URL('../src/main.ts', import.meta.url).href)
-    : await import('./main.ts');
+    ? await import(new URL('../src/host.ts', import.meta.url).href)
+    : await import('./host.ts');
   await start(file);
 } catch (error) {
   if (!import.meta.env?.SSR && error instanceof SyntaxError) throw error;

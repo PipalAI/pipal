@@ -53,7 +53,7 @@ it.each([
     chatgpt: { status: () => ({ connected }) }, closed: new Promise(() => {}), close: () => closed.resolve()
   });
 
-  const { start } = await import('../src/main.ts');
+  const { start } = await import('../src/host.ts');
   const running = start();
   await starting.promise;
   try {

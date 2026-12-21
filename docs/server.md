@@ -12,7 +12,7 @@ macOS skips the automatic cache because directory modes alone cannot establish w
 
 `pnpm build` produces the server and browser bundles. Stop the host before a full rebuild because it can still request files from the previous build. For a UI-only update, rebuild [just the web client](customization.md) and reload. Keep the checkout and installed dependencies available. The server loads worker files from source. If you enable a custom host module listed in `[extensions.modules]`, Pipal runs the source server so the modules share its Pi registries.
 
-`node packages/server/src/main.ts` starts the source server directly and uses Node’s normal environment settings. The packaged systemd unit runs the built entry point and supplies its own cache directory. [Linux deployment](deployment.md)
+The systemd unit sets `NODE_ENV=production` and supplies its own cache directory. With that environment, `node packages/server/src/main.ts` runs the same bundle as `pnpm start`. For development, `node packages/server/src/start.mjs` always runs the source server. [Linux deployment](deployment.md)
 
 ## Sign in with a passkey
 
