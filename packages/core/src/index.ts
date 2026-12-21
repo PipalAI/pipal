@@ -1,5 +1,5 @@
 import {
-  approvalDetails, approvalKey, approvalPark, waitingForUser, WorkspaceDecision, type ApprovalPark
+  approvalDetails, approvalKey, approvalPark, awaitingApproval, waitingForUser, WorkspaceDecision, type ApprovalPark
 } from './workspace-approval.ts';
 import { addAbortListener } from 'node:events';
 import { resolve } from 'node:path';
@@ -1016,9 +1016,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       let roots = 0;
       for (const id of new Set(pending.map(item => item.conversationId))) {
         if ((await tx.conversation(id))?.owner) continue;
-        const { tools } = await tx.doc(LiveDoc, id);
-        if (tools?.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')
-            || await waitingForUser(tx, id, tools)) continue;
+        // Stop can leave follow-ups and writes queued until the next input starts a run.
+        const { run, tools } = await tx.doc(LiveDoc, id);
+        if (!run || awaitingApproval(tools) || tools?.some(tool => tool.name === 'wait_delegate' && tool.status === 'sleeping')) continue;
         if (++roots >= maxConcurrentRuns) throw new AdmissionBusy(429, 'The concurrent run limit has been reached.');
       }
     }

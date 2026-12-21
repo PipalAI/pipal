@@ -897,7 +897,7 @@ it('keeps a Pi-only conversation private while it runs and across restart', asyn
 
 it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
   using harnessOpen = vi.spyOn(Harness, 'open');
-  let runtime = await open({ mockResponse: async (_, options) => {
+  let runtime = await open({ maxConcurrentRuns: 1, mockResponse: async (_, options) => {
     await waitForAbort(options?.signal);
     return fauxAssistantMessage('Stopped.');
   } });
