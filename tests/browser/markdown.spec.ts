@@ -248,19 +248,19 @@ test('retains completed list items and table rows while appending to the open bl
     return [
       ['li', '- Alpha\n- Beta\n- Gamma\n-', 'more text\n- Delta'],
       ['tbody tr', 'Name | Value\n--- | ---\nAlpha | One\nBeta | T', 'wo\nGamma | Three']
-    ].map(([selector, start, end]) => {
+    ].flatMap(([selector, start, end]) => ['', 'Intro.\n\n', '~~~js\nx\n~~~\n\n'].map(lead => {
       update('');
-      update(start);
+      update(lead + start);
       const first = root.querySelector(selector)!;
       const text = first.querySelector('td')?.firstChild ?? first.firstChild!;
       const selection = getSelection()!;
       selection.setBaseAndExtent(text, 0, text, 5);
-      update(start + end);
+      update(lead + start + end);
       return root.querySelector(selector) === first && selection.toString() === 'Alpha'
-        && root.innerHTML === full(start + end);
-    });
+        && root.innerHTML === full(lead + start + end);
+    }));
   });
-  expect(results).toEqual([true, true]);
+  expect(results).toEqual([true, true, true, true, true, true]);
 });
 
 test('sanitizes hostile content on append and on full fallback', async ({ page }) => {

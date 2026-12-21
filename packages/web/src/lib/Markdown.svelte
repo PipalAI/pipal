@@ -301,19 +301,14 @@
     const incremental = (append || (previous === undefined && streaming)) && tokens !== undefined && !requiresFullRender;
     // Re-lex the whole open block. A new delimiter can change its shape,
     // including whether every item in a list needs a paragraph wrapper.
-    const last = openBlock;
-    openBlock = undefined;
     const token = tokens?.[0] as MarkedToken | undefined;
-    if (incremental && last === 'code' && token?.type === 'code' && !token.text.includes('\0')
+    if (incremental && openBlock === 'code' && token?.type === 'code' && !token.text.includes('\0')
       && (tokens.length === 1 || (!token.codeBlockStyle && source.startsWith(token.raw)))) {
       const code = root.lastElementChild!.firstElementChild!;
       const language = openBars[0].firstElementChild!.textContent!;
       const body = !token.text || token.text.endsWith('\n') ? token.text : token.text + '\n';
       updateCode(code, body, highlighter(language));
-      if (tokens.length === 1) {
-        openBlock = 'code';
-        return;
-      }
+      if (tokens.length === 1) return;
       // A later block proves the fence has closed. Retain the selected code
       // and start rendering after it, even if the next block is another fence.
       settledLength += token.raw.length;
@@ -321,14 +316,10 @@
       openBars = [];
       source = source.slice(token.raw.length);
       tokens.shift();
-    } else if (incremental && tokens.length === 1 && (token?.type === 'list' || token?.type === 'table')) {
-      openBlock = token.type === 'table' ? 'table' : token.loose ? 'loose' : 'tight';
-      if (last === openBlock && !openBars.length && root.lastElementChild) {
-        const bars = updateRows(root.lastElementChild, token);
-        if (bars) { openBars = bars; return; }
-      }
     }
 
+    const last = openBlock;
+    openBlock = undefined;
     const retainedEnd = incremental ? settledEnd : null;
     // A rewrite can put unrelated code at the same index. Drop its old copy and wrap state.
     const bars = (!append ? [] : incremental ? openBars : root.querySelectorAll('.code-bar')).values();
@@ -337,10 +328,16 @@
     let prefix: DocumentFragment | undefined;
     let tail: DocumentFragment;
     if (incremental) {
-      const { end, count } = settledPrefix(source, tokens);
-      // A nonempty body fixes the language line, even if it arrived in pieces.
-      const block = tokens[count] as MarkedToken | undefined;
-      if (count + 1 === tokens.length && block?.type === 'code' && block.text && !block.text.includes('\0')) {
+      const { end, count } = tokens.length === 1 ? { end: 0, count: 0 } : settledPrefix(source, tokens);
+      const block = (count + 1 === tokens.length ? tokens[count] : undefined) as MarkedToken | undefined;
+      if (block?.type === 'list' || block?.type === 'table') {
+        openBlock = block.type === 'table' ? 'table' : block.loose ? 'loose' : 'tight';
+        if (!count && last === openBlock && !openBars.length && root.lastElementChild) {
+          const updated = updateRows(root.lastElementChild, block);
+          if (updated) { openBars = updated; return; }
+        }
+      } else if (block?.type === 'code' && block.text && !block.text.includes('\0')) {
+        // A nonempty body fixes the language line, even if it arrived in pieces.
         openBlock = 'code';
       }
       if (count) prefix = renderMarkdown(parser.parser(tokens.slice(0, count)), bars);
