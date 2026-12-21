@@ -10,7 +10,7 @@ import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
-  type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
+  type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
@@ -805,6 +805,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const sending = createContextKey<Send>('pipal.send');
   type Budget = { inputs: Map<SubmissionId, Send['title']>; timer?: { at: number; cancel(): void } };
   const budgets = new Map<ConversationId, Budget>();
+  // Admission also counts Pi-only conversations and queued writes, which have no Pipal deadline.
+  const pending = new Map<SubmissionId, ConversationId>();
   let closed: Promise<void> | undefined;
   function beginRun(meta: Metadata, timeoutMs: number) {
     meta.deadline = clock.now() + timeoutMs;
@@ -941,10 +943,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   function track(input: SubmissionRecord, source?: Context) {
-    if (input.type === 'write') return;
     const { conversationId, id } = input;
+    const unsettled = input.status === 'queued' || input.status === 'placed';
+    if (unsettled) pending.set(id, conversationId);
+    else pending.delete(id);
+    if (input.type === 'write') return;
     const current = budgets.get(conversationId);
-    if (input.status === 'queued' || input.status === 'placed') {
+    if (unsettled) {
       // A send can place older follow-ups in the same commit. Only return its own message ID.
       const send = source?.value(sending);
       const own = send && send.requestId === input.requestId ? send : undefined;
@@ -989,7 +994,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (change.type === 'submission') track(change.value, ctx);
       }
     },
-    end: clearBudgets
+    end() { clearBudgets(); pending.clear(); }
   });
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
@@ -1012,7 +1017,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return prior;
   }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
-  async function admission(tx: Tx, conv: Conversation, pending: HarnessInspection['submissions']) {
+  async function admission(tx: Tx, conv: Conversation) {
     const meta = await tx.doc(Chat, conv.id);
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
@@ -1023,10 +1028,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     const agent = await tx.doc(AgentDoc, conv.id);
     const model = getModel(`${agent.model?.provider}/${agent.model?.modelId}`);
-    if (pending.length >= maxConcurrentRuns) {
+    // Other Pi conversations can have earlier commits still awaiting publication.
+    await tx.waitForPriorCommits();
+    if (pending.size >= maxConcurrentRuns) {
       // Delegated tasks have a separate bounded pool. Waiting parents and approval waits hold no run slot.
       let roots = 0;
-      for (const id of new Set(pending.map(item => item.conversationId))) {
+      for (const id of new Set(pending.values())) {
         if ((await tx.conversation(id))?.owner) continue;
         // Stop can leave follow-ups and writes queued until the next input starts a run.
         const { run, tools } = await tx.doc(LiveDoc, id);
@@ -1058,9 +1065,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   async function prepareRoutineAdmission(conv: Conversation) {
     if (closed) return null;
-    const { submissions } = await harness.inspect(context);
     return async (tx: Tx, item: { id: string; name: string; prompt: string; workspace?: WorkspacePin }, scheduledAt: number) => {
-      const { place, meta } = await admission(tx, conv, submissions);
+      const { place, meta } = await admission(tx, conv);
       const pin = item.workspace;
       if (pin?.location && pin.location !== 'none' && !boundWorkspace(pin)) {
         throw new RuntimeError(409, 'The original routine workspace is unavailable.');
@@ -1109,7 +1115,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function admit() {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = typeof chat === 'string' ? await writable(chat) : chat;
-      const pending = steerId === undefined ? (await harness.inspect(context)).submissions : [];
       const send: Send = { requestId };
       const result = await conv.commit(async tx => {
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
@@ -1126,7 +1131,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           return { id, fresh: true };
         }
 
-        const { model, meta, agent, live, place } = await admission(tx, conv, pending);
+        const { model, meta, agent, live, place } = await admission(tx, conv);
         checkWorkspaceRevision(meta, typeof target === 'string' ? workspaceRevision : 0);
         if (typeof target !== 'string') {
           // A lost create reply may resolve to a chat another tab has already changed.
@@ -1187,11 +1192,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return exclusive(async () => {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = await writable(id);
-      const { submissions } = await harness.inspect(context);
       const result = await conv.commit(async tx => {
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
-        const { meta, live, place } = await admission(tx, conv, submissions);
+        const { meta, live, place } = await admission(tx, conv);
         const attempt = await lastAttempt(tx, conv.id, meta, live);
         if (!attempt || attempt.taskId !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
@@ -1320,8 +1324,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const conv = await dmChat;
       await exclusive(async () => {
         if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
-        const id = await direct.receive(harness, conv, { destination, messageId, text }, async (tx, submissions) => {
-          const { place } = await admission(tx, conv, submissions);
+        const id = await direct.receive(conv, { destination, messageId, text }, async tx => {
+          const { place } = await admission(tx, conv);
           return place({ content: text });
         });
         if (id) await checkRunDeadline(conv.id);

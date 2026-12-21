@@ -154,6 +154,31 @@ it('restores the same Telegram chat for a new DM and ignores redeliveries across
   ]);
 });
 
+it('counts a Pi input committed just ahead of a Telegram message', async () => {
+  using opening = vi.spyOn(Harness, 'open');
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  const runtime = await open({
+    maxConcurrentRuns: 1, directMessenger: { destination: 'test', send },
+    mockResponse: async (_, options) => {
+      await waitForAbort(options?.signal);
+      return fauxAssistantMessage('Stopped.');
+    }
+  });
+  const harness: Harness = await opening.mock.results[0].value;
+  await runtime.receiveDirectMessage(1, '/start');
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const other = await harness.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+  const internal = await harness.createConversation({
+    ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } }
+  }, BACKGROUND_CONTEXT);
+  // A group of unrelated writes lets Pi admit both callbacks before publishing the first input.
+  const writes = Array.from({ length: 8 }, () => other.commit(tx => tx.appendEntry(other.id, { kind: 'test.note' }), BACKGROUND_CONTEXT));
+  await Promise.all([...writes, internal.submit({ type: 'input', content: 'Hold' }, BACKGROUND_CONTEXT),
+    runtime.receiveDirectMessage(2, 'Next')]);
+  expect((await harness.inspect(BACKGROUND_CONTEXT)).submissions.map(s => s.conversationId)).toEqual([internal.id]);
+  await vi.waitFor(() => expect(send.mock.calls[1]?.[0].text).toMatch(/concurrent run limit/));
+});
+
 it('uses web approvals and busy replies for DMs and restores an archived chat on /start', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);

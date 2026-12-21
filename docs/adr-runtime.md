@@ -36,6 +36,8 @@ The same patch sends the first visible text update without waiting for the 100 m
 
 The SQLite part of the patch reads a document, its most recent checkpoint at the requested revision, and any later edits through that revision in one statement. This gives the reader a consistent snapshot while another connection holds the write lock. [Concurrent read test](../packages/core/test/sqlite.test.ts)
 
+The runtime patch exposes Pi’s existing wait for earlier commits as `tx.waitForPriorCommits()`. Admission uses it before reading the set of pending submissions maintained by the commit observer. This keeps concurrent web, scheduled and Telegram requests in sync without scanning all tasks on every send.
+
 For OpenAI Responses, Pipal also patches Pi AI 1.10.0. When the provider confirms completion and all streamed items have closed, Pi finishes the turn without waiting for the connection to close. A completed snapshot can supply a missing assistant answer or extend an exact prefix. It cannot replace conflicting text, replay commentary or create a tool call. [Pi AI patch](../patches/pi-ai-1.10.0-responses.patch) · [Stream tests](../packages/core/test/responses-final.test.ts)
 
 `pnpm spike` creates fresh temporary stores, runs the production adapter in child processes and removes the fixtures after verification. It uses Pi AI's local faux provider. The same scenarios run under `pnpm test`.
