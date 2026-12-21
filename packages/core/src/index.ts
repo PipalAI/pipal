@@ -461,7 +461,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const tail = view.entries.at(-1);
     let measured = tail && measurements.get(tail.id);
     if (tail && !measured) {
-      measured = await measureContext(conv, view.entries, tail.id);
+      measured = await measureContext(conv, view);
       measurements.set(tail.id, measured);
       if (measurements.size > 64) measurements.delete(measurements.keys().next().value!);
     }

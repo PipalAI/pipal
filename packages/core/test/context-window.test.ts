@@ -34,8 +34,38 @@ it.each(['toolUse', 'length'] as const)('measures %s rounds across artifacts and
       const active = await conv.context(context, { at });
       const { tokens } = estimateContextTokens(active.messages);
       read.mockClear();
-      expect(await measureContext(conv, entries.slice(0, index + 1), at)).toEqual({ used: tokens, reportedModel: null });
+      expect(await measureContext(conv, { entries: entries.slice(0, index + 1) })).toEqual({ used: tokens, reportedModel: null });
       expect(read).toHaveBeenCalledTimes(index === entries.length - 1 ? 1 : 0);
     }
+  } finally { await harness.close(context); }
+});
+
+it('measures the whole opening prompt locally and defers partial or edited windows to Pi', async () => {
+  const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
+  try {
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
+    using read = vi.spyOn(conv, 'context');
+    async function check(min: number, reads: number) {
+      const active = await conv.context(context);
+      const view = await conv.watch(context, { min });
+      try {
+        read.mockClear();
+        expect(await measureContext(conv, view.value)).toEqual({
+          used: estimateContextTokens(active.messages).tokens, reportedModel: null
+        });
+        expect(read).toHaveBeenCalledTimes(reads);
+      } finally { await view.stop(); }
+    }
+    const user = await conv.commit(tx => tx.appendEntry(conv.id, {
+      kind: 'pi.user', model: [{ role: 'user', content: 'Hello!', timestamp: 1 }]
+    }), context);
+    await check(1, 0);
+    await conv.commit(tx => tx.appendEntry(conv.id, {
+      kind: 'pi.system', model: [{ role: 'system', content: 'Help.', sections: { task: 'Answer briefly.' }, timestamp: 2 }]
+    }), context);
+    await check(2, 0);
+    await check(1, 1);
+    await conv.commit(tx => tx.appendEntry(conv.id, { kind: 'edit', edits: [{ target: user.id, action: 'omit' }] }), context);
+    await check(3, 1);
   } finally { await harness.close(context); }
 });

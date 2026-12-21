@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, estimateMessageTokens, estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
-import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationView } from '@earendil-works/pi-durable';
 
 // Pi Durable inserts this text for each unanswered call. The test compares
 // partial rounds with Pi's derived context so an upstream change is visible.
@@ -29,12 +29,14 @@ function measureResponse(message: AssistantMessage, trailing: number, isTail: bo
   };
 }
 
-export async function measureContext(conv: Conversation, entries: readonly EntryRecord[], at: EntryId) {
+export async function measureContext(conv: Conversation, { entries, before }: Pick<ConversationView, 'entries' | 'before'>) {
   // The latest completed response measures the prefix. Estimate just its
   // tool results and any subsequent user messages, even in a very long chat.
   let trailing = 0;
   let results: Set<string> | undefined;
-  for (let i = entries.length - 1; i >= 0; i--) {
+  let sawSystem = false;
+  let i = entries.length - 1;
+  for (; i >= 0; i--) {
     const entry = entries[i];
     if (entry.head !== undefined || entry.edits?.length) break;
     if (!entry.model?.length) continue;
@@ -45,20 +47,27 @@ export async function measureContext(conv: Conversation, entries: readonly Entry
       if (results.has(message.toolCallId)) break;
       results.add(message.toolCallId);
     }
-    if (message.role === 'user' || message.role === 'toolResult') {
+    if (message.role === 'system') {
+      if (before !== undefined || results) break;
+      sawSystem = true;
+    }
+    if (message.role !== 'assistant') {
       trailing += estimateMessageTokens(message);
       continue;
     }
-    if (message.role === 'assistant') {
-      // Durable removes these attempts before pairing calls with later results.
-      if (message.stopReason === 'aborted' || message.stopReason === 'error') continue;
-      const measured = measureResponse(message, trailing, i === entries.length - 1, results);
-      if (measured) return measured;
-    }
+    // Durable removes these attempts before pairing calls with later results.
+    if (message.stopReason === 'aborted' || message.stopReason === 'error') continue;
+    if (sawSystem) break;
+    const measured = measureResponse(message, trailing, i === entries.length - 1, results);
+    if (measured) return measured;
     break;
   }
 
-  const active = await conv.context(BACKGROUND_CONTEXT, { at });
+  // Pi may move the first system message ahead of the user. Order doesn't
+  // change the estimate when the watch contains the entire opening prompt.
+  if (i < 0 && before === undefined && !results) return { used: trailing, reportedModel: null };
+
+  const active = await conv.context(BACKGROUND_CONTEXT, { at: entries.at(-1)!.id });
   // Follow Durable's compaction estimator: only a response recorded after the
   // active head can measure this prefix. Include edits and reordered tool results.
   const after = active.head?.id ?? 0;
