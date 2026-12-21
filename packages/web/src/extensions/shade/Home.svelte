@@ -199,11 +199,11 @@
   }
   .readout {
     display:grid;
-    grid-template-columns:auto minmax(0,46ch);
+    grid-template-columns:auto minmax(0,50ch);
     align-items:center;
     justify-content:center;
     gap:clamp(1.5rem,6cqi,3rem);
-    font-size:var(--shade-ui,.8125rem);
+    font-size:clamp(.75rem,4cqi,var(--shade-ui,.8125rem));
     line-height:1.7;
   }
   .peepal {
@@ -253,6 +253,7 @@
   dt::before { content:"├─ " / ""; white-space:pre; color:var(--heading-ink); }
   .row:last-child dt::before { content:"└─ " / ""; }
   dd { min-width:0; overflow-wrap:anywhere; }
+  dd > .muted { display:inline-block; }
   .muted, .inventory p { color:var(--shade-subtle,var(--muted)); }
   .palette { display:flex; order:1; gap:1px; }
   .palette i { width:.74em; height:.85em; }
