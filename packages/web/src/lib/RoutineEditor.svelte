@@ -105,11 +105,11 @@
     {#if frequency !== 'once' && (serviceChecks || original?.condition)}
       <label>Run prompt<span class="select-wrap"><select bind:value={trigger}>
         <option value="schedule">At each scheduled time</option>
-        <option value="service">When a local service changes state</option>
+        <option value="service">On service state change</option>
       </select></span></label>
       {#if condition}
         <div class="fields">
-          <label>Service name<input required maxlength="255" bind:value={service} placeholder="caddy"/></label>
+          <label>Local service name<input required maxlength="255" bind:value={service} placeholder="caddy"/></label>
           <label>Service scope<span class="select-wrap"><select bind:value={scope}>
             <option value="system">System</option><option value="user">User</option>
           </select></span></label>
@@ -144,7 +144,7 @@
     border-radius:var(--radius); padding:.85rem; }
   .fields { display:flex; flex-wrap:wrap; gap:.65rem; }
   .fields label { flex:1 1 7.5rem; }
-  .fields label:has(input[type=datetime-local]) { flex-grow:1.5; flex-basis:12rem; }
+  .fields label:has(select,input[type=time],input[type=datetime-local]) { flex-basis:max-content; }
   .preview { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:.5rem; row-gap:.15rem; font-size:.78rem; }
   .preview :global(svg) { align-self:center; color:var(--pipal-accent); width:.95rem; }
   .preview span,p.preview { color:var(--muted); }
@@ -152,5 +152,8 @@
   .error { margin:0; }
   .buttons { display:flex; justify-content:flex-end; gap:.5rem; padding-top:.9rem; border-top:1px solid var(--line); }
   .buttons button { min-height:2.3rem; padding:.4rem .85rem; font-size:.85rem; }
+  @media(max-width:23rem) {
+    .timing { margin-inline:-1rem; padding-inline:1rem; border-inline:0; border-radius:0; }
+  }
   @media(pointer:coarse) { input,textarea,select { font-size:1rem; min-height:44px; } .buttons button { min-height:44px; } }
 </style>
