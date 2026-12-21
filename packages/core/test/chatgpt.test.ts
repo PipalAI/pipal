@@ -144,10 +144,11 @@ it('hides a disconnecting account immediately and revokes the latest token exact
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
     expect(transport.mock.calls[1][1].body.get('token')).toBe('rotated-refresh');
     expect(await registry.models.getAuth('openai')).toBeUndefined();
-    expect(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8')).not.toContain('rotated');
+    expect(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8')).toContain('rotated-refresh');
     await expect(registry.chatgpt.login(interaction)).rejects.toThrow('disconnect');
     confirmed.resolve(new Response(null, { status: 400 }));
     await disconnect;
+    expect(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8')).not.toContain('rotated');
     expect(registry.chatgpt.status().revoked).toBe(false);
     expect(transport).toHaveBeenCalledTimes(2);
   } finally {

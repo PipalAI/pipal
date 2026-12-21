@@ -32,7 +32,7 @@ export async function verifyChatGPT(grant: OAuthCredential, signal: AbortSignal)
     throw invalid;
   }
   const { payload } = await jwtVerify(idToken, createLocalJWKSet(await response.json()), {
-    issuer, audience: clientId, algorithms: ['RS256'], requiredClaims: ['exp', 'iat', 'sub']
+    issuer, audience: clientId, algorithms: ['RS256'], clockTolerance: 5, requiredClaims: ['exp', 'iat', 'sub']
   });
   if (payload.nonce !== nonce || typeof payload.sub !== 'string' || !payload.sub.trim() ||
       (payload.azp !== undefined && payload.azp !== clientId)) throw invalid;

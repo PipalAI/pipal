@@ -559,7 +559,7 @@ Tool calls in one conversation run one at a time, while calls in different conve
 - Tool calls of one round run in call order, each after the previous one settles, and their results keep that order.
 - A specialist’s answer and the parent’s wake signal commit together, so a parked parent cannot miss its child’s outcome, across restarts too.
 - A stop returns 202 only after every live, non-background task in the conversation’s ownership scope has ended.
-- Credential changes apply in queue order. Disconnect hides the account immediately, waits for any in-flight token rotation, deletes the saved tokens and [revokes the latest refresh token](../packages/core/src/chatgpt-session.ts). The host keeps the result in memory until the next sign-in.
+- Credential changes apply in queue order. Disconnect hides the account immediately, waits for any in-flight token rotation, [requests revocation of the latest refresh token](../packages/core/src/chatgpt-session.ts) and deletes the saved tokens even if OpenAI is unreachable. The host keeps the result in memory until the next sign-in.
 - Search requests run in arrival order, and each indexes every entry of the searched tab’s top-level chats that was committed before its pass begins.
 - A passkey challenge serves only the first verify request that presents its cookie with a valid body, whether or not that request succeeds.
 - Concurrent enrollments with one setup or recovery code race on verification. The first to finish claims the code, and the rest get 403.

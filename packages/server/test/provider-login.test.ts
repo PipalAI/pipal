@@ -25,7 +25,10 @@ it('relays Pi browser login to its initiating session and refreshes the provider
   let idToken = '';
   const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.href === 'https://auth.openai.com/.well-known/openid-configuration') return Response.json(idp.discovery);
+    if (url.href === 'https://auth.openai.com/.well-known/openid-configuration') {
+      return Response.json({ ...idp.discovery, revocation_endpoint: idp.discovery.issuer + '/api/accounts/oauth/revoke' });
+    }
+    if (url.href === idp.discovery.issuer + '/api/accounts/oauth/revoke') return new Response();
     if (url.href === idp.discovery.jwks_uri) return Response.json({ keys: idp.keys });
     if (url.href === 'https://auth.openai.com/api/accounts/oauth/token') {
       expect(init?.redirect).toBe('error');
@@ -154,7 +157,8 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     await vi.waitFor(async () => expect((await state()).attempt.status).toBe('failed'));
     expect((await state()).connected).toBe(false);
     expect(transport.mock.calls.map(([input]) => String(input))).toEqual([
-      issuer + '/api/accounts/oauth/token', issuer + '/.well-known/openid-configuration', idp.discovery.jwks_uri
+      issuer + '/api/accounts/oauth/token', issuer + '/.well-known/openid-configuration', idp.discovery.jwks_uri,
+      issuer + '/.well-known/openid-configuration', revoke
     ]);
     expect(JSON.stringify(await state())).not.toContain(idToken);
     await request(owner, 'POST', provider + '/login', {});

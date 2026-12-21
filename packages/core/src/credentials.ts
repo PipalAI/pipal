@@ -82,7 +82,7 @@ export class ChatGPTStore implements CredentialStore {
   }
 
   get disconnecting() { return !!this.removing; }
-  private get current() { return this.removing ? undefined : this.saved?.credential; }
+  private get current() { return this.removing || this.revoked !== undefined ? undefined : this.saved?.credential; }
   get catalog() { return this.current?.pipalModels; }
   get catalogFetchedAt() { return this.saved?.credential?.pipalModelsFetchedAt; }
 
@@ -113,18 +113,15 @@ export class ChatGPTStore implements CredentialStore {
       return next;
     });
   }
-  // A refresh already in the queue can rotate the token. Detach its result before contacting OpenAI.
+  // Hide the account now, then revoke the latest token once any pending rotation finishes.
   async delete(id: string, options?: AuthOperationOptions) {
     if (id !== 'openai') return;
     return this.removing ??= this.enqueue(async () => {
       options?.signal?.throwIfAborted();
       const credential = this.saved?.credential;
       if (!this.saved || !credential) return;
-      try { this.replace({ deviceId: this.saved.deviceId }); }
-      finally {
-        // A directory sync can fail after the rename has already removed the token.
-        if (!this.saved.credential) this.revoked = await revokeChatGPT(credential, options?.signal);
-      }
+      try { this.revoked = await revokeChatGPT(credential, options?.signal); }
+      finally { this.replace({ deviceId: this.saved.deviceId }); }
     }).finally(() => { this.removing = undefined; });
   }
   async drain() { await this.line; }

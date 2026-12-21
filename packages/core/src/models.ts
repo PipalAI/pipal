@@ -1,5 +1,5 @@
 import type { Api, AuthInteraction, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { verifyChatGPT } from './chatgpt-session.ts';
+import { revokeChatGPT, verifyChatGPT } from './chatgpt-session.ts';
 import { ChatGPTStore, type PlanModel } from './credentials.ts';
 import { createModels, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -156,11 +156,18 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
       ...oauth,
       async login(interaction, options) {
         const grant = await oauth.login(interaction, options);
-        const identity = await verifyChatGPT(grant, interaction.signal);
-        const { nonce: _, ...credential } = grant;
-        const catalog = await discoverModels(credential.access, supported, interaction.signal);
-        if (!catalog.pipalModels.length) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
-        return { ...credential, ...identity, ...catalog };
+        try {
+          const identity = await verifyChatGPT(grant, interaction.signal);
+          const { nonce: _, ...credential } = grant;
+          const catalog = await discoverModels(credential.access, supported, interaction.signal);
+          interaction.signal.throwIfAborted();
+          if (!catalog.pipalModels.length) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
+          return { ...credential, ...identity, ...catalog };
+        } catch (error) {
+          // The login itself may be cancelled, but the newly issued grant still needs closing.
+          await revokeChatGPT(grant, lifetime.signal);
+          throw error;
+        }
       },
       async refresh(credential, signal) {
         const refreshed = await oauth.refresh(credential, signal);
