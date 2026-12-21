@@ -43,7 +43,8 @@
   // The prompt and the first file are separated by a blank line when both are present.
   let messageLength = $derived(prompt.length + fileLength + (prompt && fileLength ? 2 : 0));
   let responseStatus = $derived(current?.status === 'stopped' ? describeStoppedResponse(delegations) :
-    current?.status === 'idle' && current.resumableRunId ? describeRunError('turn limit') :
+    current?.status === 'idle' && current.resumableRunId && !current.messages.findLast(m => m.role === 'assistant')?.outputLimited
+      ? describeRunError('turn limit') :
     current?.status === 'failed' && !current.error ? 'Response failed' : '');
   // A run that reached its time limit failed with an error. A run the user stopped has none.
   let runError = $derived(current?.error ? describeRunError(current.error, current.failureReason) : '');

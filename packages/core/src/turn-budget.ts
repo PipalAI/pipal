@@ -29,7 +29,24 @@ export function resumeInput(partial?: AssistantMessage) {
 // Restore only visible assistant text for both generation and summarization.
 function modelMessages(messages: readonly Message[], project: (message: Message) => Message) {
   const result: Message[] = [];
-  for (let message of messages) {
+  for (let i = 0; i < messages.length; i++) {
+    let message = messages[i];
+    if (message.role === 'assistant' && message.stopReason === 'length') {
+      // Pi orders results immediately after their calls, including synthetic ones.
+      // Replace only a whole skipped round. IDs can recur in later rounds.
+      const calls = message.content.filter(block => block.type === 'toolCall');
+      if (calls.length && calls.every((call, offset) => {
+        const next = messages[i + 1 + offset];
+        if (next?.role !== 'toolResult' || !next.isError || next.toolCallId !== call.id || next.toolName !== call.name) return false;
+        const { details } = next;
+        return details && typeof details === 'object' && 'reason' in details && details.reason === 'missing_result';
+      })) {
+        const note = '[Tool requests in this reply were cut short. None ran. Recheck state before acting.]';
+        const text = [contentText(message.content), note].filter(Boolean).join('\n\n');
+        message = { ...message, content: [{ type: 'text', text }] };
+        i += calls.length;
+      }
+    }
     if (message.role === 'user' && Array.isArray(message.content)) {
       const first = message.content[0];
       const draft: Draft | undefined = first?.type === 'text' ? first : undefined;

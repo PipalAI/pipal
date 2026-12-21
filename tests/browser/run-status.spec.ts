@@ -83,14 +83,16 @@ test('keeps steers across reload and removes one without interrupting the respon
 });
 
 test('labels calls skipped at the model output limit after a reload', async ({ page }) => {
-  let runs = 0;
+  let runs = 0, replies = 0;
   const check = defineExtension({ name: 'test.check', tools: [defineTool({
     name: 'check', description: 'Check the result.', parameters: obj({}),
     async execute() { runs++; return {}; }
   })] });
   await withBrowserHost({
     extensions: [check], agent: { instructions: '' },
-    mockResponse: () => fauxAssistantMessage([fauxToolCall('check', {}), fauxToolCall('check', {})], { stopReason: 'length' })
+    mockResponse: () => ++replies === 1
+      ? fauxAssistantMessage([fauxToolCall('check', {}), fauxToolCall('check', {})], { stopReason: 'length' })
+      : fauxAssistantMessage('Continued.')
   }, async host => {
     await openWorkspace(page, host);
     await send(page, 'Check both.');
@@ -102,6 +104,12 @@ test('labels calls skipped at the model output limit after a reload', async ({ p
     await expect(group).toContainText('2 not run');
     await group.click();
     await expect(page.locator('.tool-activity .status')).toHaveText(['· not run', '· not run']);
+    await expect(page.getByText(/reached its turn limit/)).toHaveCount(0);
+    const resume = page.getByRole('button', { name: 'Resume response' });
+    await resume.click();
+    await expect(page.getByText('Continued.')).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await expect(group).toContainText('2 not run');
     expect(runs).toBe(0);
   });
 });

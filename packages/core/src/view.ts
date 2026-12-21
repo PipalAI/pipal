@@ -137,7 +137,13 @@ export function summary(id: ConversationId, meta: Metadata, agent: AgentState, w
 export function resumableTask(meta: Metadata, live: LiveState, last?: EntryRecord): { taskId: TaskId; partial?: AssistantMessage } | undefined {
   if (live.run || meta.switchedSinceRun) return;
   const failure = live.runFailure;
-  if (!failure) return meta.closeoutRun && { taskId: meta.closeoutRun };
+  if (!failure) {
+    if (meta.closeoutRun) return { taskId: meta.closeoutRun };
+    // Pi keeps a length-limited answer in model context, so no excerpt is needed.
+    const message = last?.model?.[0];
+    if (last?.byTaskId && message?.role === 'assistant' && message.stopReason === 'length') return { taskId: last.byTaskId };
+    return;
+  }
   const { taskId, reason } = failure;
   if (reason === 'turn_limit') return { taskId };
   // Never offer a prior attempt's text for a later failure without output.
@@ -171,7 +177,7 @@ export function snapshot(
   const compactionFailure = live.compactionFailure;
   const partial = live.generation?.message;
   const { searches } = readSearchMetadata(partial);
-  const last = failure && view.entries.findLast(entry => !CompactionEntry.is(entry));
+  const last = live.run ? undefined : view.entries.findLast(entry => !CompactionEntry.is(entry));
   const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live, last);
   return {
     ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspace),

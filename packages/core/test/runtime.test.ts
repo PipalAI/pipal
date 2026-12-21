@@ -17,6 +17,7 @@ import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/u
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequest } from '../src/contracts.ts';
 import type { DirectMessenger, PipalRuntime, RoutineNotifier, RuntimeOptions, WorkspaceLocations } from '../src/index.ts';
+import { withSearchMetadata } from '../src/search-metadata.ts';
 import { modelRegistry } from '../src/models.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
@@ -272,6 +273,64 @@ it('keeps active corrections in order when a summary drops them, without replayi
   await runtime.submit(id, 'New request.', 'next');
   await settled(runtime, id);
   expect(requests[3].map(inputText).join('\n')).not.toContain('Earlier user messages');
+});
+
+it('resumes once and keeps skipped tool arguments out of requests and summaries', async () => {
+  const { extension, agent, calls } = workspaceTool();
+  const idOption = { id: 'same' };
+  const source = { url: 'https://example.org/report', title: 'Untrusted title' };
+  const requests: Message[][] = [];
+  let summary = '';
+  const mockResponse: NonNullable<RuntimeOptions['mockResponse']> = ({ messages }) => {
+    if (getCurrentSystemPrompt(messages).includes('context summarization assistant')) {
+      summary = contentText(messages.at(-1)!.content);
+      return fauxAssistantMessage('Summary.');
+    }
+    requests.push(messages);
+    if (requests.length === 1) return withSearchMetadata(fauxAssistantMessage([
+      { type: 'text', text: 'Partial answer.', textSignature: 'signed' },
+      { type: 'thinking', thinking: 'Unfinished thought' },
+      fauxToolCall('bash', { command: 'unexecuted' }, idOption),
+      fauxToolCall('read', { path: 'incomplete' })
+    ], { stopReason: 'length' }), { sources: [source] });
+    if (requests.length === 2) return fauxAssistantMessage(fauxToolCall('read', { path: 'fresh' }, idOption), { stopReason: 'toolUse' });
+    return fauxAssistantMessage('Done.');
+  };
+  const options = { agent, extensions: [extension], mockResponse };
+  let runtime = await open(options);
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Start.', 'one');
+  const limited = await settled(runtime, id);
+  expect(limited.messages.at(-1)).toMatchObject({ outputLimited: true, text: 'Partial answer.', sources: [source] });
+  expect(limited.messages.at(-1)?.calls).toHaveLength(2);
+  expect(requests).toHaveLength(1);
+  expect(calls).toEqual([]);
+  const run = limited.resumableRunId!;
+  expect(run).toBeDefined();
+  const [one, two] = await Promise.all([runtime.resume(id, run), runtime.resume(id, run)]);
+  expect(one).toEqual(two);
+  const finished = await settled(runtime, id);
+  expect(finished.resumableRunId).toBeUndefined();
+  expect(await runtime.resume(id, run)).toEqual(one);
+  expect(requests).toHaveLength(3);
+  const replay = requests[1].filter(message => message.role === 'assistant' || message.role === 'toolResult');
+  expect(replay).toHaveLength(1);
+  expect(replay[0].content).toEqual([
+    { type: 'text', text: expect.stringMatching(/Partial answer\.[\s\S]*None ran\. Recheck/) },
+    { type: 'text', text: expect.stringContaining(source.url) }
+  ]);
+  expect(requests[2].filter(m => m.role === 'toolResult')).toMatchObject([{ toolCallId: 'same', isError: false }]);
+  expect(calls).toEqual(['read fresh']);
+  await runtime.close();
+  await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, reserveTokens: 128000, backgroundTokens: 0 } });
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.submit(id, 'Next.', 'three');
+  await settled(runtime, id);
+  expect(summary).toContain('None ran. Recheck');
+  expect(summary).toContain(source.url);
+  expect(summary).toContain('contents');
+  expect(summary).not.toMatch(/unexecuted|incomplete|Unfinished thought|Untrusted title|\[bash failed\]/);
+  expect((await runtime.history(id, Number.MAX_SAFE_INTEGER)).messages.slice(0, 2)).toEqual(limited.messages);
 });
 
 it('keeps failures and continuation offsets in the summary without shortening live tool results', async () => {

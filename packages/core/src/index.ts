@@ -1128,9 +1128,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const { meta, live, place } = await admission(tx, conv, submissions);
         const failure = live.runFailure;
         let last: EntryRecord | undefined;
-        if (failure?.reason === 'aborted' || failure?.reason === 'model_error') {
+        if ((!failure && !meta.closeoutRun) || failure?.reason === 'aborted' || failure?.reason === 'model_error') {
           // A background summary can finish after the reply and append its own entry.
-          const query = { conversationId: conv.id, minEntryId: failure.first };
+          const query = { conversationId: conv.id, minEntryId: failure?.first };
           let page = await tx.scanEntries(query, 1);
           while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
           last = page.items[0];
