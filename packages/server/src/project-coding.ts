@@ -10,7 +10,7 @@ import { projectCodingName } from './extension-names.ts';
 import { images } from './images.ts';
 import { projectReadParameters } from './project-tool-definitions.ts';
 
-type ProjectFile = { data: Buffer; size: number; mtimeMs: number };
+type ProjectFile = { data: Buffer; mtimeMs: number };
 type Change = { edits: EditToolInput['edits'] } | { content: string };
 type Workspace = {
   root?(ctx: Context): string;
@@ -63,8 +63,8 @@ export function projectCoding({ file, root }: Workspace) {
     return result;
   }
   async function read(path: string, ctx: Context): Promise<ProjectFile> {
-    const { data, size, mtimeMs } = await request(path, ctx);
-    return { data: Buffer.from(data, 'base64'), size, mtimeMs };
+    const { data, mtimeMs } = await request(path, ctx);
+    return { data: Buffer.from(data, 'base64'), mtimeMs };
   }
   // Pi looks for alternate spellings when a file is missing. Try the literal path first.
   async function readFile(args: { path: string; offset?: number; limit?: number }, api: ToolExecutionApi, ctx: Context) {
@@ -75,7 +75,6 @@ export function projectCoding({ file, root }: Workspace) {
       return file;
     };
     const env = {
-      id: 'pipal.project',
       absolutePath: async () => ok(posix.resolve(root?.(ctx) ?? '/workspace', args.path)),
       async exists(path) {
         return ok(await load(path).then(() => true, error => {
@@ -84,9 +83,9 @@ export function projectCoding({ file, root }: Workspace) {
         }));
       },
       async openBinaryReader(path) {
-        const { data, size, mtimeMs } = await load(path);
+        const { data, mtimeMs } = await load(path);
         return ok({
-          async info() { return ok({ name: posix.basename(path), path, kind: 'file', size, mtimeMs }); },
+          async info() { return ok({ name: posix.basename(path), path, kind: 'file', size: data.length, mtimeMs }); },
           async read(offset, length) { return ok(data.subarray(offset, offset + length)); },
           async scanLines({ startLine, endLine }) { return ok(scanLines(data, startLine, endLine)); },
           async close() {}

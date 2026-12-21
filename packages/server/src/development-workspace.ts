@@ -58,9 +58,9 @@ function localProjectEnvironment() {
 
 async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, local?: { jobsDirectory: string; machine?: string }) {
   const runnerUrl = new URL('../src/development-runner.mjs', import.meta.url);
-  const [runner, fileWorker] = await Promise.all([runnerUrl, new URL('../src/project-files.mjs', import.meta.url)]
+  const [runner, fileWorker] = local ? [] : await Promise.all([runnerUrl, new URL('../src/project-files.mjs', import.meta.url)]
     .map(url => readFile(url, 'utf8')));
-  const runnerArgs = local ? ['--input-type=module', '-e', runner] : [
+  const runnerArgs = local ? [fileURLToPath(runnerUrl)] : [
     '-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes', '-oForwardAgent=no',
     '-oForwardX11=no', '-oConnectTimeout=8', '-oServerAliveInterval=10', '-oServerAliveCountMax=3',
     ...(config.ssh_config ? ['-F', config.ssh_config] : []), '-l', config.user, '--', config.host,
@@ -70,9 +70,8 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
     signal?: AbortSignal, output?: (text: string) => void) {
     if (lifecycle.signal) signal = signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal;
     signal?.throwIfAborted();
-    const directFile = local && (request.operation === 'read' || request.operation === 'change');
     const child = local
-      ? spawn(process.execPath, directFile ? [fileURLToPath(runnerUrl)] : runnerArgs, { env: localProjectEnvironment() })
+      ? spawn(process.execPath, runnerArgs, { env: localProjectEnvironment() })
       : spawn('ssh', runnerArgs, { windowsHide: true });
     let stdout = '', stderr = '', overflow = false;
     child.stdout.setEncoding('utf8').on('data', (part: string) => {
@@ -101,7 +100,9 @@ async function persistentTools(config: DevelopmentConfig, lifecycle: Lifecycle, 
       if (!local && !overflow) lifecycle.unavailable?.(error);
       throw error;
     }
-    if (directFile && code === 124) stderr = `Development command timed out after ${request.timeout} seconds.`;
+    if (code === 124 && local && (request.operation === 'read' || request.operation === 'change')) {
+      stderr = `Development command timed out after ${request.timeout} seconds.`;
+    }
     if (!local && code === 255) {
       // OpenSSH and Bash can both exit 255. A read-only probe distinguishes a lost
       // connection without repeating the command.

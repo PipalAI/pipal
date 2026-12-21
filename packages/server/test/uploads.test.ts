@@ -32,7 +32,7 @@ it('passes through a static PNG using one lazily shared processor across uploads
   const bytes = canvas.toBuffer('image/png');
   const data = bytes.toString('base64');
   const coding = projectCoding({
-    file: async () => ({ stdout: JSON.stringify({ data, size: bytes.length, mtimeMs: 0 }), stderr: '' })
+    file: async () => ({ stdout: JSON.stringify({ data, mtimeMs: 0 }), stderr: '' })
   });
   const read = coding.tools!.find(tool => tool.name === 'read')!;
   const { id } = await uploads.save('dot.png', 'image/png', bytes);

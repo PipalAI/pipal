@@ -122,7 +122,7 @@ async function perform(input) {
   if (content === undefined) {
     const file = await read(target);
     if (!edits) {
-      console.log(JSON.stringify({ data: file.bytes.toString('base64'), size: file.info.size, mtimeMs: file.info.mtimeMs }));
+      console.log(JSON.stringify({ data: file.bytes.toString('base64'), mtimeMs: file.info.mtimeMs }));
       return;
     }
     original = file.info;
