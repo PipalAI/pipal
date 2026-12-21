@@ -71,25 +71,28 @@ export function toolText(body: string) {
  * diagnostics (e.g. timeouts and file errors) in a final harness block. */
 export function toolOutcome(name: string, text: string, failed: boolean) {
   text = text.trimEnd();
-  const content = /[^\s[\]{}(),;]/;
-  const substantive = (line: string) => content.test(line);
-  const showTail = failed || name === 'bash' || name === 'powershell' || name === 'git_clone';
-  // A successful command or file read usually needs just one line of the log.
-  if (!failed && !text.endsWith('</harness>')) {
-    const at = showTail ? text.length : text.search(content);
-    const end = showTail ? -1 : text.indexOf('\n', at);
-    const line = text.slice(text.lastIndexOf('\n', at) + 1, end < 0 ? undefined : end);
-    if (substantive(line)) return excerpt(line);
+  let diagnostic: string | undefined;
+  if (text.endsWith('\n</harness>')) {
+    const block = text.lastIndexOf('\n<harness>\n') + 1;
+    if (block || text.startsWith('<harness>\n')) {
+      const lines = text.slice(block).split('\n').slice(1, -1);
+      diagnostic = (lines.find(line => line.startsWith('[error] ')) ?? lines[0])?.replace(/^\[\w+\] /, '');
+      text = text.slice(0, block);
+    }
   }
-  const lines = text.split('\n');
-  const block = lines.at(-1) === '</harness>' ? lines.lastIndexOf('<harness>') : -1;
-  const output = block < 0 ? lines : lines.slice(0, block);
-  const diagnostics = block < 0 ? [] : lines.slice(block + 1, -1);
-  const diagnostic = (diagnostics.find(line => line.startsWith('[error] ')) ?? diagnostics[0])?.replace(/^\[\w+\] /, '');
   if (failed && diagnostic && !/^Project command exited with code \d+\.$/.test(diagnostic)) return excerpt(diagnostic);
-  const error = failed && output.find(line => /\b(?:\w*error|fatal):\s/i.test(line));
-  if (error) return excerpt(error);
 
-  const line = showTail ? output.findLast(substantive) : output.find(substantive);
-  return excerpt(line ?? output.find(line => line.trim()) ?? diagnostic ?? '');
+  // Find a position on the preview line. A newline after "error:" doesn't count as a space.
+  let at = failed ? text.search(/(?:error|\bfatal):[^\S\n]/i) : -1;
+  if (at < 0) {
+    if (failed || name === 'bash' || name === 'powershell' || name === 'git_clone') {
+      // Match backwards from the end to skip trailing whitespace and delimiters in one pass.
+      const suffix = /(?<=([\s[\]{}(),;]*))$/.exec(text)![1];
+      at = text.length - suffix.length - 1;
+    } else at = text.search(/[^\s[\]{}(),;]/);
+  }
+  if (at < 0) at = text.search(/\S/);
+  if (at < 0) return excerpt(diagnostic ?? '');
+  const end = text.indexOf('\n', at);
+  return excerpt(text.slice(text.lastIndexOf('\n', at) + 1, end < 0 ? undefined : end));
 }

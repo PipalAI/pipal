@@ -24,3 +24,11 @@ it('keeps harness diagnostics out of successful previews and prioritizes actiona
   expect(toolOutcome('bash', output + 'Timed out.\n</harness>', true)).toBe('Timed out.');
   expect(toolOutcome('bash', output + 'Project command exited with code 1.\n</harness>', true)).toBe('fatal: unavailable');
 });
+
+it('keeps diagnostic markers and error matches on their own lines', () => {
+  expect(toolOutcome('bash', 'Error:\nnext\nlast', true)).toBe('last');
+  expect(toolOutcome('bash', 'ignored\nTypeError:\tbad input\nlast', true)).toBe('TypeError: bad input');
+  expect(toolOutcome('read', '<harness>\n[warn] first\n[error] second\n</harness>', false)).toBe('second');
+  expect(toolOutcome('bash', 'prefix<harness>\n[error] text\n</harness>', true)).toBe('</harness>');
+  expect(toolOutcome('bash', ' {\n];\n<harness>\n[warn] ignored\n</harness>', false)).toBe('{');
+});
