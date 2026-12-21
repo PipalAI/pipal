@@ -2,14 +2,12 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 const chat = 'https://shade.test/chats/fixture';
-const modules = new Map<string, string>(await Promise.all(['capture.js', 'markdown.js'].map(async name => [
-  '/notes/' + name, await readFile(new URL('../../packages/web/src/extensions/shade/notes/' + name, import.meta.url), 'utf8')
-] as const)));
+const capture = await readFile(new URL('../../packages/web/src/extensions/shade/notes/capture.js', import.meta.url), 'utf8');
 
 async function fixture(page: Page, rows: string, hash: string) {
   await page.route('https://shade.test/**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (modules.has(path)) return route.fulfill({ contentType: 'text/javascript', body: modules.get(path) });
+    if (path === '/notes/capture.js') return route.fulfill({ contentType: 'text/javascript', body: capture });
     if (path !== '/chats/fixture') return route.abort();
     return route.fulfill({
       contentType: 'text/html',

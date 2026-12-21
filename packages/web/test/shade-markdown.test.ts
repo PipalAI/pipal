@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { editorBlocks, highlight, renderMarkdown, toMarkdown, toggleTask, toggleTaskAt } from '../src/extensions/shade/notes/markdown.js';
+import { toMarkdown } from '../src/extensions/shade/notes/capture.js';
+import { editorBlocks, highlight, renderMarkdown, toggleTask, toggleTaskAt } from '../src/extensions/shade/notes/markdown.js';
 
 interface FixtureElement {
   nodeName: string;
@@ -17,6 +18,20 @@ function element(name: string, children: (string | FixtureElement)[], attributes
     getAttribute: key => attributes[key] ?? null
   };
 }
+
+test('visits each element once while keeping literal code and choosing longer delimiters', () => {
+  const row = element('article', [
+    element('p', ['See ', element('code', ['a`b'])]),
+    element('pre', [element('code', ['   ```\n', element('strong', ['literal ']), element('br', []), 'end\n'], { class: 'language-js' })])
+  ]);
+  const seen = new Set<FixtureElement>();
+  const markdown = toMarkdown(row, { skip(node) {
+    assert.ok(!seen.has(node));
+    seen.add(node);
+    return false;
+  } });
+  assert.equal(markdown, 'See `` a`b ``\n\n````js\n   ```\nliteral \nend\n````');
+});
 
 test('captures Pipal task glyphs as editable Markdown checkboxes', () => {
   const list = element('ul', [
