@@ -7,7 +7,10 @@ it('preserves attachments when adding and removing request-time context', () => 
   const message: UserMessage = { role: 'user', content: [image, { type: 'text', text: 'Explain this.' }], timestamp: Date.parse('2026-12-08T07:00:00Z') };
   const original = structuredClone(message);
   const annotated = withRequestTime(message);
-  expect(annotated.content).toEqual([expect.objectContaining({ type: 'text' }), ...message.content]);
+  expect(annotated.content).toEqual([
+    { type: 'text', text: '<pipal_request_time>2026-12-08T07:00:00.000Z (fixed UTC timestamp)</pipal_request_time>' },
+    ...message.content
+  ]);
   expect(withoutRequestTime(annotated)).toEqual(message.content);
   expect(message).toEqual(original);
 });

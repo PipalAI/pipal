@@ -4,7 +4,7 @@ function requestTimeContext(timestamp: number) {
   if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return;
   const time = new Date(timestamp);
   if (!Number.isFinite(time.getTime())) return;
-  return `<pipal_request_time>\nRequest received at ${time.toISOString()} (UTC). This is the fixed request time, not a live clock.\n</pipal_request_time>`;
+  return `<pipal_request_time>${time.toISOString()} (fixed UTC timestamp)</pipal_request_time>`;
 }
 
 /** Request-only context: old messages retain their original, cache-stable time. */
