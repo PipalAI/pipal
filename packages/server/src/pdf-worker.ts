@@ -27,7 +27,7 @@ const resources = dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.
 
 class PdfInputError extends Error {}
 
-function separator(previous: TextItem | undefined, item: TextItem) {
+function joinType(previous: TextItem | undefined, item: TextItem, wasRaised: boolean) {
   if (!previous) return '';
   if (previous.hasEOL) return '\n';
   if (!previous.str || !item.str || previous.str.endsWith(' ') || item.str.startsWith(' ')) return '';
@@ -40,20 +40,34 @@ function separator(previous: TextItem | undefined, item: TextItem) {
   const scale = Math.hypot(a, b);
   const height = Math.max(previous.height, item.height);
   if (!scale || !height) return ' ';
-  if (Math.abs(a * dy - b * dx) / scale > height * 0.75) return '\n';
+  const rise = (a * dy - b * dx) / scale;
+  if (Math.abs(rise) > height * 0.75) return '\n';
   const gap = (a * dx + b * dy) / scale - previous.width;
-  return Math.abs(gap) > height * 0.15 ? ' ' : '';
+  if (Math.abs(gap) > height * 0.15) return ' ';
+
+  // Preserve the typography of short raised numbers (10⁶, $25.00¹) without guessing their meaning.
+  // A font change can split the sign and digits. Leave explicit decimal separators alone.
+  const raised = rise >= height * 0.25 && item.height <= height * 0.8 && /[\p{L}\d)]$/u.test(previous.str);
+  if ((raised || (wasRaised && rise === 0)) && /^(?:[+−-]?\d{1,3}|[+−-])$/.test(item.str)) return 'superscript';
+  return '';
+}
+
+function superscript(char: string) {
+  return '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻'['0123456789+-−'.indexOf(char)];
 }
 
 async function pageText(page: PDFPageProxy, remaining: number) {
   const chunks: ReadableStream<TextContent> = page.streamTextContent();
   let text = '';
   let previous: TextItem | undefined;
+  let raised = false;
   // On a limit error, let document teardown stop PDF.js. Cancelling here races queued text chunks.
   for await (const chunk of chunks.values({ preventCancel: true })) {
     for (const item of chunk.items) {
       if (!('str' in item)) continue;
-      text += separator(previous, item) + item.str;
+      const join = joinType(previous, item, raised);
+      raised = join === 'superscript';
+      text += raised ? item.str.replace(/./g, superscript) : join + item.str;
       previous = item;
       if (text.length > remaining) {
         throw new PdfInputError('PDFs can contain up to 32,768 characters of selectable text. Try fewer pages.');

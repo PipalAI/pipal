@@ -68,6 +68,16 @@ it('keeps identifiers and URLs intact across font changes and preserves word and
   ]);
 });
 
+it('preserves raised numbers without merging them into amounts or changing decimal digits', async () => {
+  const page = 'BT /F1 10 Tf 5 85 Td (10) Tj /F1 7 Tf 4 Ts (-) Tj /F1 6 Tf (3) Tj ' +
+    '0 Ts /F1 10 Tf ( m) Tj /F1 7 Tf 4 Ts (2) Tj ' +
+    '0 Ts /F1 10 Tf 0 -18 Td ($25.00) Tj /F1 7 Tf 4 Ts (1) Tj ' +
+    '0 Ts /F1 10 Tf 0 -18 Td ($19.) Tj /F1 7 Tf 4 Ts (99) Tj ET';
+  expect(await convertPdf(pdf(page), false)).toEqual([
+    { type: 'text', text: 'Page 1\n10⁻³ m²\n$25.00¹\n$19.99' }
+  ]);
+});
+
 it('keeps separately positioned amounts apart even when columns are drawn right to left', async () => {
   const page = 'BT /F1 3 Tf 80 90 Td (20) Tj -40 0 Td (100.15) Tj -35 0 Td (Apples) Tj ' +
     '75 -5 Td (99) Tj -40 0 Td (7.80) Tj -35 0 Td (Pears) Tj ET';
