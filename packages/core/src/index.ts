@@ -479,8 +479,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   // Reopening a watch reads fresh objects for the same immutable entries. Keep
   // just the counters for recent entry IDs, never the entries or their attachments.
-  const measurements = new Map<EntryId, Awaited<ReturnType<typeof measureContext>>>();
-  async function readSnapshot(conv: Conversation, meta: Metadata, view: ConversationView, requests?: SpecialistRequests, transcript?: ChatMessage[]) {
+  type Measurement = Awaited<ReturnType<typeof measureContext>>;
+  const measurements = new Map<EntryId, Measurement>();
+  async function contextMeasurement(conv: Conversation, view: ConversationView) {
     const tail = view.entries.at(-1);
     let measured = tail && measurements.get(tail.id);
     if (tail && !measured) {
@@ -488,6 +489,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       measurements.set(tail.id, measured);
       if (measurements.size > 64) measurements.delete(measurements.keys().next().value!);
     }
+    return measured;
+  }
+  function readSnapshot(meta: Metadata, view: ConversationView, measured: Measurement | undefined, requests?: SpecialistRequests, transcript?: ChatMessage[]) {
     const ref = (view.docs['pi.agent'] as AgentState).model;
     const limit = ref && providers.recordedModel(ref.provider, ref.modelId)?.contextWindow;
     return snapshot(meta, view, {
@@ -522,6 +526,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         let shown = '';
         let previousEntries: readonly EntryRecord[] | undefined;
         let transcript: ChatMessage[] | undefined;
+        let measured: Measurement | undefined;
         while (!ended && !signal.aborted) {
           const send = changedHere;
           changedHere = false;
@@ -555,8 +560,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
                 transcript = transcript.concat(messages(entries.slice(previousEntries.length)));
               } else transcript = messages(entries);
               previousEntries = entries;
+              // A live watch can outlast the shared cache. Keep its counters with its entry window.
+              measured = await contextMeasurement(conv, current);
             }
-            yield await readSnapshot(conv, metadata, current, requests, transcript);
+            yield readSnapshot(metadata, current, measured, requests, transcript);
           }
           await next.promise;
           next = Promise.withResolvers<void>();
@@ -575,7 +582,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     try {
       const meta = (await harness.snapshot(Chat, conv.id, context))!;
       const children = activeDelegations(meta);
-      return await readSnapshot(conv, meta, view.value, children.length ? await specialistRequests(children) : undefined);
+      const current = view.value;
+      const requests = children.length ? await specialistRequests(children) : undefined;
+      return readSnapshot(meta, current, await contextMeasurement(conv, current), requests);
     } finally { await view.stop(); }
   }
 

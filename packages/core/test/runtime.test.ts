@@ -21,6 +21,7 @@ import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequ
 import type { DirectMessenger, PipalRuntime, RoutineNotifier, RuntimeOptions, WorkspaceLocations } from '../src/index.ts';
 import { withSearchMetadata } from '../src/search-metadata.ts';
 import { modelRegistry } from '../src/models.ts';
+import { Chat } from '../src/chat.ts';
 import { RuntimeError } from '../src/errors.ts';
 import * as routines from '../src/routines.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
@@ -1862,6 +1863,20 @@ it('reuses the context estimate across reopened watches until a new entry arrive
   await append(id, 'Another reply');
   expect((await settled(runtime, id)).contextWindow.used).toBeGreaterThan(first.used);
   expect(read).toHaveBeenCalledTimes(3);
+
+  // A live watch can outlast the cache of recently opened chats.
+  const stream = follow(runtime, id);
+  try {
+    const before = await stream.until('baseline', s => s.contextWindow);
+    for (let i = 0; i < 64; i++) {
+      await append(other.id, 'reply');
+      await runtime.get(other.id);
+    }
+    read.mockClear();
+    await harness.commit(async tx => { (await tx.doc(Chat, Number(id) as ConversationId)).title = 'Renamed'; }, BACKGROUND_CONTEXT);
+    expect(await stream.until('rename', s => s.title === 'Renamed' ? s.contextWindow : undefined)).toEqual(before);
+    expect(read).not.toHaveBeenCalled();
+  } finally { await stream.close(); }
 });
 
 it('retains idle Pi contexts for one minute', async () => {
