@@ -53,8 +53,17 @@
           ? [{ ...chat, routines: await request<Routine[]>(url, { signal }) }]
           : await request<RoutineGroup[]>(url, { signal });
         if (signal.aborted) return;
+        // A refresh can push the focused action offscreen or detach its row while reordering.
+        const focused = dialog.querySelector<HTMLElement>('section :focus, .foot :focus');
+        const top = focused?.offsetTop;
         groups = result.filter(group => group.routines.length);
         stale = ''; failures = 0;
+        if (focused) {
+          await tick();
+          if (signal.aborted) return;
+          if (document.activeElement === document.body && focused.isConnected) focused.focus();
+          else if (document.activeElement === focused && focused.offsetTop !== top) focused.scrollIntoView({ block: 'nearest' });
+        }
       } catch (e) {
         if (signal.aborted || handleUnauthorized(e)) return;
         stale = e instanceof Error ? e.message : 'Could not reach Pipal.';
@@ -255,7 +264,7 @@
 
 <style>
   .routines { width:min(34rem,calc(100% - 2rem)); padding:1.25rem; border:1px solid var(--control-border);
-    background:var(--pipal-background); box-shadow:0 16px 60px #0003; }
+    scroll-padding-block:.5rem; background:var(--pipal-background); box-shadow:0 16px 60px #0003; }
   .heading { display:flex; align-items:center; gap:.75rem; padding-bottom:1rem; margin-bottom:1rem; border-bottom:1px solid var(--line); }
   .heading-icon { display:grid; place-items:center; flex:none; width:2.35rem; height:2.35rem; border-radius:var(--radius);
     background:var(--tint); color:var(--pipal-accent); }
