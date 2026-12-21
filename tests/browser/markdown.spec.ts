@@ -124,6 +124,23 @@ test('rebuilds a rewritten reply and can settle subsequent appends', async ({ pa
   expect(result).toEqual({ replaced: true, retained: true, matches: true });
 });
 
+test('keeps step numbers, inline notation and line breaks in copied code', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { copied = text; } } });
+    window.markdownFixture.update([
+      '1. Set up\n2. Run', '<pre><code>echo one<br>echo two</code></pre>',
+      '3. Verify 2<sup>10</sup>\n4. Check H<sub>2</sub>O', '> 0. Start here'
+    ].join('\n\n'));
+    document.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click();
+    return {
+      starts: Array.from(document.querySelectorAll('ol'), list => list.start),
+      sup: document.querySelector('sup')?.textContent, sub: document.querySelector('sub')?.textContent, copied
+    };
+  });
+  expect(result).toEqual({ starts: [1, 3, 0], sup: '10', sub: '2', copied: 'echo one\necho two' });
+});
+
 test('clears code copy feedback when a reply is rewritten', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { update } = window.markdownFixture;

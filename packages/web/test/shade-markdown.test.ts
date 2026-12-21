@@ -33,6 +33,11 @@ test('visits each element once while keeping literal code and choosing longer de
   assert.equal(markdown, 'See `` a`b ``\n\n````js\n   ```\nliteral \nend\n````');
 });
 
+test('retains exponents and subscripts when quoting a numbered step', () => {
+  const step = element('li', ['2', element('sup', ['10']), ' and H', element('sub', ['2']), 'O']);
+  assert.equal(toMarkdown(element('ol', [step], { start: '3' })), '3. 2<sup>10</sup> and H<sub>2</sub>O');
+});
+
 test('captures Pipal task glyphs as editable Markdown checkboxes', () => {
   const list = element('ul', [
     element('li', ['☑ Done']),

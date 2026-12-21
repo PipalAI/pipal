@@ -100,9 +100,9 @@ const BLOCK = new Set([
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 // Spaces around emphasis go outside its markers: "a<b> b </b>c" is "a **b** c".
-const wrapIn = (text, mark) => {
+const wrapIn = (text, mark, end = mark) => {
   const [, lead, inner, trail] = text.match(/^(\s*)([\s\S]*?)(\s*)$/);
-  return inner ? `${lead}${mark}${inner}${mark}${trail}` : text;
+  return inner ? `${lead}${mark}${inner}${end}${trail}` : text;
 };
 function backticks(text, minimum) {
   let size = minimum;
@@ -149,6 +149,8 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       case "STRONG": case "B": return wrapIn(contents(n), "**");
       case "EM": case "I": case "CITE": case "DFN": return wrapIn(contents(n), "_");
       case "DEL": case "S": case "STRIKE": return wrapIn(contents(n), "~~");
+      case "SUB": return wrapIn(contents(n), "<sub>", "</sub>");
+      case "SUP": return wrapIn(contents(n), "<sup>", "</sup>");
       case "CODE": case "KBD": case "SAMP": return codeSpan(contents(n, true));
       case "INPUT": return "";
       case "A": {

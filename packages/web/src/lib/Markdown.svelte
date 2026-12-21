@@ -138,9 +138,10 @@
   }
   function renderMarkdown(html: string, bars: Iterator<Element, undefined>) {
     const content = DOMPurify.sanitize(html, {
-      ALLOWED_TAGS: ['p','em','strong','del','a','ul','ol','li','h1','h2','h3','h4','h5','h6','pre','code','br','hr','blockquote','table','tr','th','td','thead','tbody'],
+      ALLOWED_TAGS: ['p','em','strong','del','sub','sup','a','ul','ol','li','h1','h2','h3','h4','h5','h6','pre','code','br','hr','blockquote','table','tr','th','td','thead','tbody'],
       ALLOWED_ATTR: ['href','title'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
-      ADD_ATTR: (name, tag) => (tag === 'code' && name === 'class') || ((tag === 'th' || tag === 'td') && name === 'align'),
+      ADD_ATTR: (name, tag) => (tag === 'code' && name === 'class') || (tag === 'ol' && name === 'start')
+        || ((tag === 'th' || tag === 'td') && name === 'align'),
       RETURN_DOM_FRAGMENT: true
     }) ?? document.createDocumentFragment();
     for (const link of content.querySelectorAll('a[href]')) {
@@ -153,6 +154,8 @@
       table.before(scroll);
       scroll.append(table);
     }
+    // Highlighting and Copy code both read textContent, which skips line breaks.
+    for (const br of content.querySelectorAll('pre br')) br.replaceWith('\n');
     // Read Marked's fence language, then discard every content-supplied class before mounting.
     const languages = new Map<Element, string>();
     for (const code of content.querySelectorAll('code[class]')) {
