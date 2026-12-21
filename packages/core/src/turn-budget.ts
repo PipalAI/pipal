@@ -152,7 +152,8 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           const available = maxTurns && run?.taskId === api.taskId ? Math.max(1, maxTurns - 1) - run.turns : undefined;
           if (run?.turns === 0) delete chat.closeoutRun;
           if (run && available !== undefined && available <= 0) chat.closeoutRun = run.taskId;
-          const earlier = chat.interactive && run?.taskId === api.taskId && (run.turns > 0 || run.inputs.length > 1)
+          // An onYield continuation resets turns but keeps the same inputs. Check the compaction head instead.
+          const earlier = chat.interactive && run?.taskId === api.taskId
             ? await earlierInstructions(tx, id, run, chat.attachmentInput) : undefined;
           const limit = earlier && model ? api.models.getModel(model.provider, model.modelId)?.contextWindow : undefined;
           return { earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };

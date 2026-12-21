@@ -279,6 +279,34 @@ it('keeps active corrections in order when a summary drops them, without replayi
   expect(requests[3].map(inputText).join('\n')).not.toContain('Earlier user messages');
 });
 
+it('keeps the active request when Pi compacts before an onYield continuation', async () => {
+  let runtime = await open();
+  const { id } = await runtime.create();
+  await runtime.close();
+  await storeAgentChange(roots[0], id, { compaction: { keepRecentTokens: 1, reserveTokens: 128000, backgroundTokens: 0 } });
+
+  const requests: string[][] = [];
+  const extension = defineExtension({ name: 'test.yield', hooks: [hook(GenerationTask, {
+    onYield() {
+      if (requests.length === 1) return { kind: 'continue', continue: 'Finish the report.' };
+    }
+  })] });
+  runtime = await open({ dataDir: roots[0], extensions: [extension], mockResponse: ({ messages }) => {
+    if (getCurrentSystemPrompt(messages).includes('context summarization assistant')) return fauxAssistantMessage('Draft saved.');
+    requests.push(messages.filter(m => m.role === 'user').map(inputText));
+    return fauxAssistantMessage('Done.');
+  } });
+  const instruction = 'Do not edit any files. Report as JSON.';
+  await runtime.submit(id, instruction, 'first');
+  await settled(runtime, id);
+  expect(requests[1]).toEqual([expect.stringContaining('Draft saved.'), 'Finish the report.']);
+  expect(requests[1][0]).toContain(instruction);
+
+  await runtime.submit(id, 'New request.', 'next');
+  await settled(runtime, id);
+  expect(requests[2].join('\n')).not.toContain(instruction);
+});
+
 it('resumes once and keeps skipped tool arguments out of requests and summaries', async () => {
   const { extension, agent, calls } = workspaceTool();
   const idOption = { id: 'same' };
