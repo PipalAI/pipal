@@ -30,6 +30,7 @@
   const mobile = new MediaQuery('(max-width: 760px)');
   const chatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
   const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const gregorian = day.resolvedOptions().calendar === 'gregory';
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
   const seconds = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
   const dayAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
@@ -78,20 +79,33 @@
     return Array.from(Map.groupBy(rows, row => row.createdAt >= today ? 'Today' : 'Earlier'),
       ([label, rows]) => ({ label, rows }));
   });
-  let duplicateFormats = $derived.by(() => {
+  let duplicateFormat = $derived.by(() => {
+    const titles = Map.groupBy(visible, row => row.title);
+    if (titles.size === visible.length) return () => undefined;
+    for (const [title, chats] of titles) if (chats.length === 1) titles.delete(title);
     const formats = new Map<string, Intl.DateTimeFormat>();
-    for (const chats of Map.groupBy(visible, row => row.title).values()) {
-      if (chats.length === 1) continue;
-      const firstDay = new Date(chats[0].createdAt).toDateString();
-      const sameDay = chats.every(row => new Date(row.createdAt).toDateString() === firstDay);
-      const format = sameDay ? clock : day;
-      // Add detail only where a short label would still be ambiguous.
-      for (const matches of Map.groupBy(chats, row => format.format(row.createdAt)).values()) {
-        const detail = matches.length === 1 ? format : sameDay ? seconds : dayAndTime;
-        for (const row of matches) formats.set(row.id, detail);
+    return (row: ConversationSummary) => {
+      // Compare across every batch, but format a title only once it appears.
+      const chats = titles.get(row.title);
+      if (!chats) return formats.get(row.id);
+      titles.delete(row.title);
+      const first = new Date(chats[0].createdAt);
+      const start = first.setHours(0, 0, 0, 0);
+      const end = first.setHours(24, 0, 0, 0);
+      const sameDay = chats.every(row => row.createdAt >= start && row.createdAt < end);
+      // Group by the fields a short label displays. Other calendars can have different month boundaries.
+      const groups = Map.groupBy(chats, row => {
+        const date = new Date(row.createdAt);
+        if (sameDay) return date.getHours() * 60 + date.getMinutes();
+        return gregorian ? date.getMonth() * 100 + date.getDate() : day.format(date);
+      });
+      const short = sameDay ? clock : day;
+      for (const matches of groups.values()) {
+        const format = matches.length === 1 ? short : sameDay ? seconds : dayAndTime;
+        for (const row of matches) formats.set(row.id, format);
       }
-    }
-    return formats;
+      return formats.get(row.id);
+    };
   });
 
   $effect(() => {
@@ -200,7 +214,7 @@
     {#each historyGroups as group (group.label)}
       <h2 class="list-heading">{group.label}</h2>
       {#each group.rows as row (row.id)}
-        {const format = $derived(duplicateFormats.get(row.id))}
+        {const format = $derived(duplicateFormat(row))}
         {const created = $derived(format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) })}
         {const hash = $derived(row.snippet && row.messageId ? '#message-' + row.messageId : '')}
         <div class="chat-row">
