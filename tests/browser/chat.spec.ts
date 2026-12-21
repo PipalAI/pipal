@@ -786,7 +786,7 @@ test('sends a text diff to the model and keeps its contents collapsed in chat af
   const snapshot: ConversationSnapshot = await (await page.request.get(harness.url + '/api/v1/conversations/' + id)).json();
   const [user, assistant] = snapshot.messages;
   expect(user.text).toBe(prompt);
-  expect(user.textFiles).toEqual([{name:'fix.diff', text:patch}]);
+  expect(user.attachments).toEqual([{name:'fix.diff', text:patch}]);
   expect(assistant.text).toBe('Local echo: ' + prompt + '\n\nFile: "fix.diff"\n<file>\n' + patch + '\n</file>');
 });
 
@@ -816,7 +816,7 @@ test('keeps the instruction and image together when pasting over a selection', a
   const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
   await page.getByRole('button', {name:'Send', exact:true}).click();
   expect((await submitted).postDataJSON()).toMatchObject({
-    text:'Compare only 2025 in this chart.', attachmentIds:[expect.any(String)]
+    text:'Compare only 2025 in this chart.', attachments:[expect.any(String)]
   });
 });
 
@@ -837,13 +837,13 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   });
   const chips = page.getByRole('list', {name:'Attached files'});
   await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 12);
-  await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
-    name:'pear report.pdf', mimeType:'application/pdf', buffer:pdf
-  });
+  const note = {name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('Pear target: 57')};
+  const picker = page.getByLabel('Choose text files, images, or PDFs');
+  await picker.setInputFiles([note, {name:'pear report.pdf', mimeType:'application/pdf', buffer:pdf}]);
   await expect(chips).toContainText('Page text and images');
   let uploads = 0;
   page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/api/v1/uploads')) uploads++; });
-  const submissions: {text:string; requestId:string; attachmentIds:string[]}[] = [];
+  const submissions: {text:string; requestId:string; attachments:unknown[]}[] = [];
   await page.route('**/conversations/*/messages', async route => {
     submissions.push(route.request().postDataJSON());
     if (submissions.length === 1) await route.fulfill({status:503, json:{error:'Please retry.'}});
@@ -854,16 +854,18 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   await expect(page.getByRole('alert')).toHaveText('Please retry.');
   await page.reload();
   await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 12);
+  await picker.setInputFiles(note);
   await send.click();
-  await expect(page.locator('.markdown')).toContainText('A report about pears');
+  await expect(page.locator('.markdown')).toHaveText(/clipboard\.png[\s\S]*Pear target: 57[\s\S]*A report about pears/);
   expect(uploads).toBe(2);
   expect(submissions).toHaveLength(2);
   expect(submissions[0].text).toBe('');
-  expect(submissions[0].attachmentIds).toHaveLength(2);
+  expect(submissions[0].attachments).toEqual([expect.any(String), { name: 'note.txt', text: 'Pear target: 57' }, expect.any(String)]);
   expect(submissions[1]).toEqual(submissions[0]);
 
   await page.reload();
   const received = page.getByRole('list', {name:'Message attachments'});
+  await expect(received.locator('a, summary')).toHaveText(['clipboard.png', 'note.txt', 'pear report.pdf']);
   await expect(received.getByRole('link', {name:'clipboard.png'})).toBeVisible();
   await expect(received.locator('img')).toHaveJSProperty('naturalWidth', 12);
   const documentLink = received.getByRole('link', {name:'pear report.pdf'});

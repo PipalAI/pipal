@@ -52,7 +52,7 @@ it('streams through Pi AI’s OpenAI Responses adapter and persists a model chan
     const { id, model: defaultModel } = await runtime.create();
     expect(defaultModel).toBe('openai/' + model);
     await runtime.configure(id, { model: 'openai/' + model, thinkingLevel: 'high' });
-    await runtime.submit(id, 'Hello', 'openai-adapter-test', { ids: ['test-image'], prepare: async () => [{
+    await runtime.submit(id, 'Hello', 'openai-adapter-test', { attachments: ['test-image'], prepare: async () => [{
       id: 'test-image', name: 'pixel.png', mimeType: 'image/png', parts: [{ type: 'image', mimeType: 'image/png', data: imageData }]
     }] });
     const signal = AbortSignal.timeout(3000);

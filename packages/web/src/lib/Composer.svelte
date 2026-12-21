@@ -4,7 +4,7 @@
   import { formatMessageText, messageLimit } from '@pipal/core/contracts';
   import type { ChatWorkspace } from './chat-workspace.svelte';
   import { api } from './api';
-  import { addAttachment, draftTextFiles, readAttachment } from './attachments';
+  import { addAttachment, readAttachment } from './attachments';
   import { slashCommands, type Action } from './commands';
   import { describeRunError, describeStoppedResponse } from './status-text';
   import { workspaceLabel } from './workspace-choice';
@@ -37,8 +37,7 @@
   let hasBinary = $derived(attachments.some(file => file.kind === 'upload'));
   let needsVision = $derived(!activeModel?.supportsImages && attachments.some(file =>
     file.kind === 'upload' && file.mimeType.startsWith('image/')));
-  let textFiles = $derived(draftTextFiles(attachments));
-  let fileLength = $derived(formatMessageText('', textFiles).length);
+  let fileLength = $derived(formatMessageText('', attachments).length);
   let prompt = $derived(draft.text.trim());
   // The prompt and the first file are separated by a blank line when both are present.
   let messageLength = $derived(prompt.length + fileLength + (prompt && fileLength ? 2 : 0));

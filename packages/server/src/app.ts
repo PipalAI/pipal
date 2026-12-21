@@ -4,8 +4,8 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type PipalRuntime, RuntimeError } from '@pipal/core';
-import { attachmentCount, thinkingLevels, workspaceLocations } from '@pipal/core/contracts';
-import { arr, bool, int, nullable, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { thinkingLevels, workspaceLocations } from '@pipal/core/contracts';
+import { arr, bool, int, nullable, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { createUploads } from './uploads.ts';
 import { providerLogin } from './provider-login.ts';
 import { cookieName, sessions, sessionSeconds } from './auth.ts';
@@ -72,8 +72,7 @@ const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision
 const message = compileRequest(obj({
   workspaceRevision, steerId: opt(taskId),
   text: str(),
-  textFiles: opt(arr(obj({ name: str({ minLength: 1 }), text: str() }))),
-  attachmentIds: opt(arr(uuid, { maxItems: attachmentCount, uniqueItems: true })),
+  attachments: opt(arr(union([uuid, obj({ name: str({ minLength: 1 }), text: str() })]))),
   timezone: opt(timezone),
   requestId: str({ pattern: '^[a-zA-Z0-9_-]{1,128}$' })
 }));
@@ -181,7 +180,7 @@ export function createApp(options: {
     trimConversation(input);
     if (!firstMessage) return c.json(await runtime.create(input, requestId), 201);
     if (!requestId) throw new RuntimeError(400, 'Supply a request ID for the first message.');
-    return c.json(await runtime.submit(input, firstMessage.text, requestId.toLowerCase(), undefined, undefined, firstMessage.timezone), 201);
+    return c.json(await runtime.submit(input, firstMessage.text, requestId.toLowerCase(), { timezone: firstMessage.timezone }), 201);
   });
   api.get('/conversations/search', compress(), async c => {
     const query = c.req.query('q') ?? '';
@@ -221,9 +220,8 @@ export function createApp(options: {
     return c.text(artifact.html);
   });
   chat.post('/messages', async c => {
-    const { text, requestId, attachmentIds, textFiles, timezone, workspaceRevision, steerId } = await body(c, message);
-    const files = attachmentIds?.length ? { ids: attachmentIds, prepare: (vision: boolean) => uploads.prepare(attachmentIds, vision) } : undefined;
-    return c.json(await runtime.submit(c.req.param('id'), text, requestId, files, textFiles, timezone?.trim(), workspaceRevision, steerId), 202);
+    const { text, requestId, ...options } = await body(c, message);
+    return c.json(await runtime.submit(c.req.param('id'), text, requestId, { ...options, prepare: uploads.prepare }), 202);
   });
   chat.delete('/steering/:submission', async c => {
     await runtime.removeSteer(c.req.param('id'), c.req.param('submission'));

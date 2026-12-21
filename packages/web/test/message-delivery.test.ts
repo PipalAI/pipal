@@ -197,7 +197,7 @@ it('reuses acknowledged uploads and the original admission after their replies s
   expect(request.mock.calls[2][1]?.body).toBe(files[1]);
   expect(timeout.mock.lastCall![0]).toBeGreaterThan(80_000);
   const body = request.mock.lastCall![1]?.body;
-  expect(JSON.parse(String(body))).toMatchObject({ attachmentIds: ids, workspaceRevision: 3 });
+  expect(JSON.parse(String(body))).toMatchObject({ attachments: ids, workspaceRevision: 3 });
 
   request.mockResolvedValueOnce(Response.json({ messageId: '1.0' }));
   await expect(send(drafts, 4)).resolves.toEqual({ messageId: '1.0' });

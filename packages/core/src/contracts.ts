@@ -43,6 +43,9 @@ export type ApiErrorCode = 'routine_revision_conflict' | 'workspace_revision_con
 export const timeLimitError = 'time limit reached';
 
 export type TextFile = { name: string; text: string };
+/** Upload IDs and inline files stay in the order selected by the user. */
+export type AttachmentInput = string | TextFile;
+export type MessageAttachment = AttachmentInfo | TextFile;
 
 export type RoutineSchedule =
   | { kind: 'once'; localTime: string; timezone: string }
@@ -94,10 +97,14 @@ export function sameRoutineCondition(a?: RoutineCondition, b?: RoutineCondition)
   return a?.kind === b?.kind && a?.name === b?.name && (a?.scope ?? 'system') === (b?.scope ?? 'system');
 }
 
-export function formatMessageText(text: string, textFiles: readonly TextFile[] = []) {
-  if (!textFiles.length) return text;
-  const files = textFiles.map(file => `File: ${file.name}\n${file.text}`);
-  return [text, ...files].filter(Boolean).join('\n\n');
+// The text limit, transcript search and clipboard include only inline files.
+export function formatMessageText(text: string, attachments: readonly (string | { name: string; text?: string })[] = []) {
+  for (const file of attachments) {
+    if (typeof file !== 'string' && file.text !== undefined) {
+      text += (text ? '\n\n' : '') + 'File: ' + file.name + '\n' + file.text;
+    }
+  }
+  return text;
 }
 
 export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -217,8 +224,7 @@ export interface ChatMessage extends HostedSearchMetadata {
   workspaceChange?: true;
   routineName?: string;
   workspaceName?: string;
-  textFiles?: TextFile[];
-  attachments?: AttachmentInfo[];
+  attachments?: MessageAttachment[];
   timestamp?: number;
   name?: string;
   /** Provider call ID on a tool result. Match within the assistant's tool round. */

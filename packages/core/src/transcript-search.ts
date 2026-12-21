@@ -88,7 +88,7 @@ function createScope(harness: Harness, archived: boolean) {
   function indexEntry(rows: number[], entry: EntryRecord) {
     if (!entry.model || CompactionEntry.is(entry) || ResetEntry.is(entry)) return;
     // Attachments and resumes expose one user message. Never index extracted PDFs or the resume prompt.
-    const userText = AttachmentMessage.is(entry) ? formatMessageText(entry.data.text, entry.data.textFiles)
+    const userText = AttachmentMessage.is(entry) ? formatMessageText(entry.data.text, entry.data.attachments)
       : ResumeMessage.is(entry) ? resumeLabel : undefined;
     for (let index = 0; index < entry.model.length; index++) {
       const message = entry.model[index];

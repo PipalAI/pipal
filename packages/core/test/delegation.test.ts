@@ -247,13 +247,13 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   };
   let runtime = await open({ agent: { instructions: 'First instructions.' }, extensions: [capability('old_tool')], mockResponse });
   const parent = await runtime.create({ thinkingLevel: 'off' });
-  await runtime.submit(parent.id, 'start', 'start', undefined, [], 'Asia/Kolkata');
+  await runtime.submit(parent.id, 'start', 'start', { timezone: 'Asia/Kolkata' });
   await finished(runtime, parent.id);
   const original = child;
   await runtime.close();
   runtime = await open({ dataDir: roots[0], agent: { instructions: 'New instructions.' },
     routinesEnabled: false, extensions: [capability('new_tool'), capability('update_routine')], mockResponse });
-  await runtime.submit(parent.id, 'follow', 'follow', undefined, [], 'Europe/London');
+  await runtime.submit(parent.id, 'follow', 'follow', { timezone: 'Europe/London' });
   const result = await finished(runtime, parent.id);
   expect(child).toBe(original);
   expect(result.messages.findLast(m => m.name === 'wait_delegate')?.text).toContain('second child turn');

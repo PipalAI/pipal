@@ -451,7 +451,7 @@ it.each([
   ['liveSearches', 'not an array'],
   ['liveSearches', [{ id: 'search', status: 'running', queries: [42] }]],
   ['messages', [{ ...first.messages[0], timestamp: 'now' }]],
-  ['messages', [{ ...first.messages[0], textFiles: [{ name: 'file.txt', text: null }] }]],
+  ['messages', [{ ...first.messages[0], attachments: [{ name: 'file.txt', text: null }] }]],
   ['messages', [{ ...first.messages[0], attachments: [{ id: 'a', name: 'file.txt', mimeType: 'text/plain', mode: true }] }]],
   ['messages', [{ ...first.messages[1], calls: [{ id: 'call', name: 'tool', arguments: {} }] }]],
   ['messages', [{ ...first.messages[1], sources: [{ url: true }] }]],

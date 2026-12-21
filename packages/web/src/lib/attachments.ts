@@ -23,10 +23,6 @@ const fileTypes = new Map([
 const binaryTypes = new Set(fileTypes.values());
 const fileHint = 'Choose UTF-8 text, a PNG, JPEG, GIF, WebP, or a PDF.';
 
-export function draftTextFiles(attachments: DraftAttachment[]) {
-  return attachments.flatMap(item => item.kind === 'text' ? [{ name: item.name, text: item.text }] : []);
-}
-
 export async function readAttachment(file: File): Promise<DraftAttachment> {
   const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
   const type = !file.type || file.type === 'application/octet-stream' ? fileTypes.get(extension) : file.type;
@@ -54,7 +50,7 @@ export function addAttachment(attachments: DraftAttachment[], added: DraftAttach
   if (binaries.reduce((bytes, item) => bytes + item.size, 0) > attachmentBatchLimit) {
     throw new Error('The attached images and PDFs must total 20 MiB or less.');
   }
-  if (formatMessageText(text.trim(), draftTextFiles(attachments)).length > messageLimit) throw new Error('The message and text files must fit within 32,768 characters.');
+  if (formatMessageText(text.trim(), attachments).length > messageLimit) throw new Error('The message and text files must fit within 32,768 characters.');
 }
 
 export async function uploadAttachment(item: Extract<DraftAttachment, { kind: 'upload' }>, signal: AbortSignal) {

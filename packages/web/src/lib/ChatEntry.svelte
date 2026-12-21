@@ -37,7 +37,7 @@
 {:else}
   <article id={messageId && 'message-' + messageId} data-message-id={messageId} class={{ user: msg.role === 'user' }}>
     {#if msg.role === 'user'}
-      <SentMessage {messageId} text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments} textFiles={msg.textFiles}
+      <SentMessage {messageId} text={msg.text} timestamp={msg.timestamp} attachments={msg.attachments}
         speaker={msg.routineName ? ['Routine', msg.routineName, msg.workspaceName].filter(Boolean).join(' · ') : userName}/>
     {:else if msg.workspaceChange}
       <div class="workspace-change">{msg.text}</div>

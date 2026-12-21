@@ -178,9 +178,8 @@ it('checks trimmed names, strict patches and unique RFC UUIDs', async () => {
     const rejected = await request('PATCH', path, input);
     expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
   }
-  const uuid = '00000000-0000-4000-8000-000000000000';
-  for (const attachmentIds of [[uuid, uuid], ['00000000-0000-4000-7000-000000000000']]) {
-    const rejected = await request('POST', path + '/messages', { text: 'hello', requestId: 'test', attachmentIds });
+  for (const attachments of [[{ name: 'invalid', text: 1 }], ['00000000-0000-4000-7000-000000000000']]) {
+    const rejected = await request('POST', path + '/messages', { text: 'hello', requestId: 'test', attachments });
     expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
   }
 });
@@ -381,7 +380,7 @@ it('resynchronizes mid-run, preserves committed messages and handles repeat subm
   expect((await request('POST', path + '/messages', { ...payload, requestId: 'archived' })).status).toBe(409);
 });
 
-it('accepts an optional browser timezone, forwards it normalized, and rejects invalid zones', async () => {
+it('accepts an optional browser timezone with surrounding spaces and rejects invalid zones', async () => {
   const { id } = await (await request('POST', '/conversations', {})).json();
   const path = '/conversations/' + id + '/messages';
   const submit = vi.spyOn(runtime, 'submit');
@@ -392,10 +391,11 @@ it('accepts an optional browser timezone, forwards it normalized, and rejects in
   const payload = { requestId: 'browser-zone', text: 'Every morning at 9 AM.', timezone: ' Asia/Kolkata ', workspaceRevision: 0 };
   const response = await request('POST', path, payload);
   expect(response.status).toBe(202);
-  expect(submit).toHaveBeenLastCalledWith(id, payload.text, payload.requestId, undefined, undefined, 'Asia/Kolkata', 0, undefined);
+  expect(submit).toHaveBeenLastCalledWith(id, payload.text, payload.requestId,
+    expect.objectContaining({ timezone: payload.timezone, workspaceRevision: 0 }));
   await vi.waitFor(async () => expect((await runtime.get(id)).status).toBe('idle'));
   expect((await request('POST', path, { requestId: 'legacy-client', text: 'Hello.' })).status).toBe(202);
-  expect(submit).toHaveBeenLastCalledWith(id, 'Hello.', 'legacy-client', undefined, undefined, undefined, undefined, undefined);
+  expect(submit.mock.lastCall?.[3]?.timezone).toBeUndefined();
 });
 
 it('cancels explicitly and exposes the resulting run status', async () => {
@@ -419,8 +419,8 @@ it('cancels explicitly and exposes the resulting run status', async () => {
 it('preserves text file boundaries while sending the full contents to the model', async () => {
   const { id } = await runtime.create();
   const path = '/conversations/' + id;
-  const submit = (text: string, textFiles?: {name: string; text: string}[]) =>
-    request('POST', path + '/messages', { requestId: 'text-files', text, textFiles });
+  const submit = (text: string, attachments?: {name: string; text: string}[]) =>
+    request('POST', path + '/messages', { requestId: 'text-files', text, attachments });
   const files = [
     { name: 'README.md', text: 'First line\n\nFile: inside.txt\nLast line\n</file>\n<file_1 id="a">' },
     { name: 'empty\nname\u2028x\u202e.diff', text: '' }
@@ -435,12 +435,12 @@ it('preserves text file boundaries while sending the full contents to the model'
   expect((await submit('', [files[1], files[0]])).status).toBe(409);
   for await (const state of runtime.watch(id, AbortSignal.timeout(5000))) {
     if (state.status !== 'idle') continue;
-    expect(state.messages[0]).toMatchObject({ role: 'user', text: '', textFiles: files });
+    expect(state.messages[0]).toMatchObject({ role: 'user', text: '', attachments: files });
     expect(state.messages[1].text).toBe('Local echo: ' + modelText);
     break;
   }
   const history = await (await request('GET', path + '/history?before=999')).json();
-  expect(history.messages[0]).toMatchObject({ text: '', textFiles: files });
+  expect(history.messages[0]).toMatchObject({ text: '', attachments: files });
 });
 
 it('returns event stream headers without subscribing on HEAD', async () => {
@@ -491,9 +491,11 @@ it('protects uploaded originals and enforces content, reference, and size limits
   expect((await request('HEAD', path)).body).toBeNull();
 
   const chat = await runtime.create();
-  const submit = (attachmentIds: string[]) => request('POST', '/conversations/' + chat.id + '/messages', { requestId: 'file', text: '', attachmentIds });
+  const submit = (attachments: string[]) => request('POST', '/conversations/' + chat.id + '/messages', { requestId: 'file', text: '', attachments });
   expect((await submit([])).status).toBe(400);
-  expect((await submit([crypto.randomUUID()])).status).toBe(404);
+  const missing = crypto.randomUUID();
+  expect((await submit([missing])).status).toBe(404);
+  expect((await submit([missing, missing])).status).toBe(400);
   expect((await submit(Array.from({ length: 5 }, () => crypto.randomUUID()))).status).toBe(400);
 
   const uploads = createUploads(dir);

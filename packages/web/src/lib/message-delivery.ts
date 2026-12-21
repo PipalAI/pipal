@@ -1,6 +1,6 @@
-import type { ConversationSnapshot } from '@pipal/core/contracts';
+import type { AttachmentInput, ConversationSnapshot } from '@pipal/core/contracts';
 import { api, ApiError } from './api';
-import { draftTextFiles, uploadAttachment, type Draft, type DraftSettings } from './attachments';
+import { uploadAttachment, type Draft, type DraftSettings } from './attachments';
 import { messageDigest, type Drafts } from './drafts';
 
 const sendTimeout = 30_000;
@@ -102,9 +102,14 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
   const { workspaceRevision, steerId } = options;
   let pending = draft;
   try {
-    const ids: string[] = [];
+    const attachments: AttachmentInput[] = [];
+    let uploads = 0;
     for (const item of draft.attachments) {
-      if (item.kind !== 'upload') continue;
+      if (item.kind === 'missing') throw new Error('Reattach ' + item.name + ' before sending.');
+      if (item.kind === 'text') {
+        attachments.push({ name: item.name, text: item.text });
+        continue;
+      }
       if (!item.uploadId) {
         // Allow a slow mobile uplink (40 KiB/s) without making small files wait minutes.
         const transferMs = Math.ceil(item.size / (40 * 1024)) * 1000;
@@ -114,11 +119,11 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
         item.uploadId = uploadId;
         drafts.set(id, draft);
       }
-      ids.push(item.uploadId);
+      attachments.push(item.uploadId);
+      uploads++;
     }
     options.onUploaded();
-    const files = draftTextFiles(draft.attachments);
-    const message = { text: draft.text.trim(), ...(files.length && { textFiles: files }), ...(ids.length && { attachmentIds: ids }) };
+    const message = { text: draft.text.trim(), ...(attachments.length && { attachments }) };
     const digest = await messageDigest(message);
     if (drafts.get(id) !== draft) return;
     // Keep the original target and timezone across retries, even after a reload.
@@ -131,7 +136,7 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     const revision = attempt.workspaceRevision ?? (workspaceRevision === undefined ? undefined : 0);
     const body = { ...message, workspaceRevision: revision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
     // Admission can process four PDFs sequentially, up to 20 seconds each.
-    const receipt = await sendRequest(sendTimeout + ids.length * 20_000, 'Send timed out. Check this chat before retrying.',
+    const receipt = await sendRequest(sendTimeout + uploads * 20_000, 'Send timed out. Check this chat before retrying.',
       signal => api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST', body, signal));
     if (drafts.get(id) !== pending) return;
     drafts.delete(id);

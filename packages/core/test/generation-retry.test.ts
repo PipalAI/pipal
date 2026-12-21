@@ -96,7 +96,7 @@ it('uses the instruction below a link and leaves attachment contents out of the 
   runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
   const title = 'https://example.org/garden';
   const { id } = await runtime.create({ title, autoTitle: true });
-  await runtime.submit(id, title + '\n\nSave to reading list', 'one', undefined, [{ name: 'draft.txt', text: 'Private draft' }]);
+  await runtime.submit(id, title + '\n\nSave to reading list', 'one', { attachments: [{ name: 'draft.txt', text: 'Private draft' }] });
   await vi.waitFor(async () => expect((await runtime!.get(id)).title).toBe('Save garden guide to reading list'));
   const input = JSON.stringify(requests[1].body.input);
   expect(input).toContain('Save to reading list');

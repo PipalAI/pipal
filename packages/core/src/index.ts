@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import { attachmentMessage, sameAttachments, type PreparedAttachment } from './attachments.ts';
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
@@ -19,10 +19,10 @@ import { readSearchMetadata } from './search-metadata.ts';
 import { createTurnContext, followUpInput } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
-  AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, TextFile, ThinkingLevel,
+  AttachmentInput, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
+import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
@@ -49,23 +49,14 @@ export type * from './contracts.ts';
 export type { RoutineNotification, RoutineNotifier } from './routine-notifications.ts';
 export type { DirectMessenger } from './direct-messages.ts';
 
-export type PreparedAttachment = AttachmentInfo & { parts: (TextContent | ImageContent)[] };
-export type AttachmentBatch = {
-  ids: readonly string[];
-  prepare(supportsImages: boolean): Promise<readonly PreparedAttachment[]>;
-};
+export { modelFilename, type PreparedAttachment } from './attachments.ts';
 
-// Keep filenames on one line in model inputs. Display and retry identity use the originals.
-export function modelFilename(name: string) {
-  return JSON.stringify(name).replace(/[\u0085\u2028\u2029\p{Bidi_Control}]/gu, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
-}
-
-function modelFile({ name, text }: TextFile): TextFile {
-  const label = modelFilename(name);
-  const tags = new Set(Array.from((label + '\n' + text).matchAll(/<\/?(file(?:_\d+)?)[\s/>]/gu), match => match[1]));
-  let tag = 'file';
-  for (let n = 1; tags.has(tag); n++) tag = 'file_' + n;
-  return { name: label, text: `<${tag}>\n${text}\n</${tag}>` };
+interface SubmitOptions {
+  timezone?: string;
+  workspaceRevision?: number;
+  steerId?: string;
+  attachments?: readonly AttachmentInput[];
+  prepare?(ids: readonly string[], supportsImages: boolean): Promise<readonly PreparedAttachment[]>;
 }
 
 // Pi loads model content, including image bytes, for every entry in a transcript window.
@@ -996,7 +987,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     end() { clearBudgets(); pending.clear(); }
   });
-  async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
+  async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachments: readonly AttachmentInput[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
     if (!prior) return;
     if (prior.status === 'unanswered' && !prior.entry) throw new RuntimeError(409, 'This queued message was cancelled. Send it again to retry.');
@@ -1006,13 +997,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const entry = queued?.entry ?? placed;
     const message = placed?.model?.[0];
     const content = queued?.content ?? (message?.role === 'user' ? message.content : undefined);
-    // Upload IDs identify immutable originals. A retry may prepare them differently after a model change.
     const sameInput = isAttachmentInput(entry)
-      ? entry.data.text === text && entry.data.attachments.length === attachmentIds.length
-        && entry.data.attachments.every((file, i) => file.id === attachmentIds[i])
-        && (entry.data.textFiles?.length ?? 0) === textFiles.length
-        && (entry.data.textFiles ?? []).every((file, i) => file.name === textFiles[i].name && file.text === textFiles[i].text)
-      : !attachmentIds.length && !textFiles.length && content === text;
+      ? entry.data.text === text && sameAttachments(entry.data.attachments, attachments)
+      : !attachments.length && content === text;
     if (!sameInput) throw new RuntimeError(409, 'Request ID was already used for another message.');
     return prior;
   }
@@ -1044,7 +1031,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
-      if (isAttachmentInput(draft.entry) && (draft.entry.data.attachments.length || draft.entry.data.textFiles?.length)) {
+      if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
         meta.attachmentInput = id;
       } else delete meta.attachmentInput;
       // Reapply current grants, including revocations. Pi records no change for equal values.
@@ -1091,18 +1078,21 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return resumableTask(meta, live, last);
   }
-  async function submit(target: string | ConversationInput, text: string, requestId: string, attachments?: AttachmentBatch,
-    textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number, steerId?: string) {
+  async function submit(target: string | ConversationInput, text: string, requestId: string, options: SubmitOptions = {}) {
+    const { attachments = [], prepare, timezone, workspaceRevision, steerId } = options;
     validateRequestId(requestId);
     const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
-    const attachmentIds = attachments?.ids ?? [];
-    const userText = formatMessageText(text, textFiles);
+    const attachmentIds = attachments.filter(item => typeof item === 'string');
+    if (attachmentIds.length > attachmentCount || (attachmentIds.length > 1 && new Set(attachmentIds).size !== attachmentIds.length)) {
+      throw new RuntimeError(400, 'Attach up to four distinct images or PDFs per message.');
+    }
+    const userText = formatMessageText(text, attachments);
     if ((!userText.trim() && !attachmentIds.length) || userText.length > messageLimit || !requestId.length || requestId.length > 128) {
       throw new RuntimeError(400, 'Supply a message up to 32768 characters and a request ID up to 128 characters.');
     }
     if (requestId.startsWith('routine:')) throw new RuntimeError(400, 'Request IDs that start with routine: belong to scheduled prompts.');
     if (requestId.startsWith('resume:')) throw new RuntimeError(400, 'Request IDs that start with resume: belong to resumed responses.');
-    if (steerId !== undefined && (attachments || textFiles.length)) throw new RuntimeError(400, 'Steering accepts text only.');
+    if (steerId !== undefined && attachments.length) throw new RuntimeError(400, 'Steering accepts text only.');
     // The first send uses one UUID in two independent receipt scopes. Require explicit
     // settings so a creation retry cannot inherit a later model or permission change.
     if (typeof target !== 'string' && (!target.model || target.thinkingLevel === undefined || target.yolo === undefined)) {
@@ -1117,7 +1107,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const conv = typeof chat === 'string' ? await writable(chat) : chat;
       const send: Send = { requestId };
       const result = await conv.commit(async tx => {
-        const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
+        const prior = await previousSubmission(tx, conv.id, requestId, text, attachments);
         if (prior) return { id: prior.id, entry: prior.entry, fresh: false };
 
         if (steerId !== undefined) {
@@ -1142,24 +1132,19 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           }
         }
         const supportsImages = model.input.includes('image');
-        if (attachments && preparedFor !== supportsImages) {
-          return { supportsImages, prepare: () => attachments.prepare(supportsImages) };
+        if (attachmentIds.length && preparedFor !== supportsImages) {
+          if (!prepare) throw new RuntimeError(400, 'Uploads are unavailable.');
+          return { supportsImages, prepare: () => prepare(attachmentIds, supportsImages) };
         }
         if (!supportsImages && files.some(file => file.parts.some(part => part.type === 'image'))) {
           throw new RuntimeError(400, 'Select a model that supports images to send this attachment.');
         }
-        const modelText = textFiles.length ? formatMessageText(text, textFiles.map(modelFile)) : text;
-        const prompt = files.length
-          ? [...(modelText ? [{ type: 'text' as const, text: modelText }] : []), ...files.flatMap(file => file.parts)]
-          : modelText;
+        const message = attachments.length ? attachmentMessage(text, attachments, files) : undefined;
         // A typed follow-up can refer to the same visible text as Resume, with its own instructions.
         const partial = meta.interactive && live.runFailure ? (await lastAttempt(tx, conv.id, meta, live))?.partial : undefined;
-        const content = followUpInput(partial, prompt);
+        const content = followUpInput(partial, message?.prompt ?? text);
         // Persist the original prompt separately whenever there is model-only context.
-        const entry = content !== text ? { kind: AttachmentMessage.kind, data: {
-          text, ...(textFiles.length && { textFiles: [...textFiles] }),
-          attachments: files.map(({ id, name, mimeType, mode }) => ({ id, name, mimeType, ...(mode && { mode }) }))
-        } } : undefined;
+        const entry = content !== text ? { kind: AttachmentMessage.kind, data: { text, attachments: message?.attachments ?? [] } } : undefined;
         // Only a fresh accepted message updates the default. Replays and rejected sends
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
