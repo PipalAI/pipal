@@ -2919,8 +2919,23 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await reload.click();
   await expect(name).toHaveValue('Saved by another editor');
   await name.fill('Weekly report');
-  await form.getByRole('combobox', { name: 'Schedule', exact: true }).selectOption('weekly');
-  await form.getByRole('combobox', { name: 'Day', exact: true }).selectOption('5');
+  const schedule = form.getByRole('combobox', { name: 'Schedule', exact: true });
+  const day = form.getByRole('combobox', { name: 'Day', exact: true });
+  const time = form.getByLabel('Local time', { exact: true });
+  const cron = form.getByLabel('Cron expression');
+  await schedule.selectOption('weekly');
+  await day.selectOption('3');
+  await time.fill('16:35');
+  await schedule.selectOption('cron');
+  await expect(cron).toHaveValue('35 16 * * 3');
+  await cron.fill('30 8 * * 1,3,5');
+  await schedule.selectOption('daily');
+  await schedule.selectOption('cron');
+  await expect(cron).toHaveValue('30 8 * * 1,3,5');
+  await cron.fill('0 9 * * 5');
+  await schedule.selectOption('weekly');
+  await expect(day).toHaveValue('5');
+  await expect(time).toHaveValue('09:00');
   // Saving keeps the pause, so the preview shows what resuming now would schedule.
   await expect(form.getByRole('status')).toContainText('If resumed now');
   await save.click();

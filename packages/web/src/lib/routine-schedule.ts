@@ -22,7 +22,7 @@ export function frequencyOf(schedule?: RoutineSchedule): { frequency: Frequency;
   if (!schedule) return { frequency: 'weekdays', ...defaults };
   if (schedule.kind === 'once') return { frequency: 'once', ...defaults };
   const match = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(schedule.expression);
-  if (!match) return { frequency: 'cron', ...defaults };
+  if (!match || Number(match[1]) > 59 || Number(match[2]) > 23) return { frequency: 'cron', ...defaults };
   const [, minute, hour, day] = match;
   return { frequency: day === '*' ? 'daily' : day === '1-5' ? 'weekdays' : 'weekly',
     time: hour.padStart(2, '0') + ':' + minute.padStart(2, '0'), day };

@@ -25,7 +25,7 @@
   let frequency = $state<Frequency>(untrack(() => once) ? 'once' : preset.frequency);
   let timezone = $state(original?.schedule.timezone ?? browserTimezone() ?? '');
   let localTime = $state(original?.schedule.kind === 'once' ? original.schedule.localTime : localDefault);
-  let expression = $state(original?.schedule.kind === 'cron' ? original.schedule.expression : '0 9 * * 1-5');
+  let expression = $state(preset.frequency === 'cron' && original?.schedule.kind === 'cron' ? original.schedule.expression : '');
   let time = $state(preset.time);
   let day = $state(preset.frequency === 'weekly' ? preset.day : '1');
   let trigger = $state(original?.condition ? 'service' : 'schedule');
@@ -33,13 +33,30 @@
   let scope = $state<'system' | 'user'>(original?.condition?.scope ?? 'system');
   let condition: RoutineCondition | undefined = $derived(frequency !== 'once' && trigger === 'service'
     ? { kind: 'service', name: service.trim(), scope } : undefined);
-  let schedule: RoutineSchedule = $derived.by(() => {
-    const zone = timezone.trim();
-    if (frequency === 'once') return { kind: 'once', localTime, timezone: zone };
+  let presetCron = $derived.by(() => {
+    if (!time) return '';
     const [hour, minute] = time.split(':').map(Number);
-    const weekday = frequency === 'daily' ? '*' : frequency === 'weekdays' ? '1-5' : day;
-    return { kind: 'cron', timezone: zone, expression: frequency === 'cron' ? expression.trim() : [minute, hour, '*', '*', weekday].join(' ') };
+    const weekday = frequency === 'weekly' ? day : frequency === 'weekdays' ? '1-5' : '*';
+    return [minute, hour, '*', '*', weekday].join(' ');
   });
+  let schedule: RoutineSchedule = $derived(frequency === 'once'
+    ? { kind: 'once', localTime, timezone: timezone.trim() }
+    : { kind: 'cron', expression: frequency === 'cron' ? expression.trim() : presetCron, timezone: timezone.trim() });
+
+  function chooseFrequency(next: Frequency) {
+    if (frequency === 'once' && localTime) time = localTime.slice(11, 16);
+    if (frequency === 'cron') {
+      // Keep a custom pattern intact if the presets cannot express it.
+      const parsed = frequencyOf(schedule);
+      if (parsed.frequency !== 'cron') {
+        time = parsed.time;
+        if (parsed.frequency === 'weekly') day = parsed.day;
+        expression = '';
+      }
+    }
+    if (next === 'cron' && !expression) expression = presetCron;
+    frequency = next;
+  }
   const startingSchedule = original?.schedule ?? untrack(() => schedule);
   let scheduleChanged = $derived(!sameSchedule(startingSchedule, schedule));
   let unchanged = $derived(!!original && !scheduleChanged);
@@ -85,7 +102,7 @@
     <label>Prompt<textarea rows="3" required maxlength={messageLimit} bind:value={prompt} placeholder="What should Pipal do?"></textarea></label>
     <div class="timing">
     <div class="fields">
-      <label>Schedule<span class="select-wrap"><select bind:value={frequency}>
+      <label>Schedule<span class="select-wrap"><select bind:value={() => frequency, chooseFrequency}>
         <option value="once">Once</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option>
         <option value="weekly">Weekly</option><option value="cron">Custom cron</option>
       </select></span></label>
