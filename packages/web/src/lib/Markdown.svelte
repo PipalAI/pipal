@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import DOMPurify from 'dompurify';
+  import createDOMPurify, { type Config } from 'dompurify';
   import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
   import { paths } from './Icon.svelte';
   const parser = new Marked({ renderer: {
@@ -8,6 +8,18 @@
       return this.link({ ...token, type: 'link' });
     }
   } });
+  // Cache the allowlist on a private instance. Passing it to sanitize also selects
+  // the DocumentFragment overload, even though setConfig fixes the policy at runtime.
+  const purifier = createDOMPurify();
+  const policy = {
+    ALLOWED_TAGS: ['p','em','strong','del','sub','sup','a','ul','ol','li','h1','h2','h3','h4','h5','h6','pre','code','br','hr','blockquote','table','tr','th','td','thead','tbody'],
+    ALLOWED_ATTR: ['href','title'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+    ADD_ATTR: (name, tag) => (tag === 'code' && name === 'class') || (tag === 'ol' && name === 'start')
+      || ((tag === 'th' || tag === 'td') && name === 'align'),
+    RETURN_DOM_FRAGMENT: true
+  } satisfies Config;
+  purifier.setConfig(policy);
+
   const languageNames = new Map(Object.entries({
     js: 'javascript', ts: 'typescript', py: 'python', sh: 'shell', rb: 'ruby',
     md: 'markdown', yml: 'yaml', txt: 'text', plaintext: 'text'
@@ -120,14 +132,8 @@
     bar.append(language, wrap, copy);
     return bar;
   }
-  function renderMarkdown(html: string, bars: Iterator<Element, undefined>) {
-    const content = DOMPurify.sanitize(html, {
-      ALLOWED_TAGS: ['p','em','strong','del','sub','sup','a','ul','ol','li','h1','h2','h3','h4','h5','h6','pre','code','br','hr','blockquote','table','tr','th','td','thead','tbody'],
-      ALLOWED_ATTR: ['href','title'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
-      ADD_ATTR: (name, tag) => (tag === 'code' && name === 'class') || (tag === 'ol' && name === 'start')
-        || ((tag === 'th' || tag === 'td') && name === 'align'),
-      RETURN_DOM_FRAGMENT: true
-    }) ?? document.createDocumentFragment();
+  function renderMarkdown(tokens: Token[], bars: Iterator<Element, undefined>, collected?: Element[]) {
+    const content = purifier.sanitize(parser.parser(tokens), policy) ?? document.createDocumentFragment();
     for (const link of content.querySelectorAll('a[href]')) {
       if (!link.textContent.trim()) link.textContent = link.getAttribute('href')!;
       link.setAttribute('target', '_blank');
@@ -162,6 +168,7 @@
       const bar = bars.next().value ?? createToolbar();
       bar.firstElementChild!.textContent = languages.get(pre) ?? 'text';
       pre.before(bar);
+      collected?.push(bar);
     }
     return content;
   }
@@ -215,10 +222,10 @@
     const keep = parent.childElementCount - (list ? 2 : 1);
     if (keep < 1 || (list ? token.items : token.rows).length <= keep) return;
     const slice = list ? { ...token, items: token.items.slice(keep) } : { ...token, rows: token.rows.slice(keep) };
-    const fresh = renderMarkdown(parser.parser([slice]), [].values());
+    const bars: Element[] = [];
+    const fresh = renderMarkdown([slice], [].values(), bars);
     const rows = list ? fresh.firstElementChild : fresh.querySelector('tbody');
     if (!rows) return;
-    const bars = Array.from(fresh.querySelectorAll('.code-bar'));
     const first = parent.children[keep];
     while (parent.lastChild !== first) parent.lastChild!.remove();
     first.remove();
@@ -327,6 +334,7 @@
 
     let prefix: DocumentFragment | undefined;
     let tail: DocumentFragment;
+    const nextBars: Element[] = [];
     if (incremental) {
       const { end, count } = tokens.length === 1 ? { end: 0, count: 0 } : settledPrefix(source, tokens);
       const block = (count + 1 === tokens.length ? tokens[count] : undefined) as MarkedToken | undefined;
@@ -340,15 +348,15 @@
         // A nonempty body fixes the language line, even if it arrived in pieces.
         openBlock = 'code';
       }
-      if (count) prefix = renderMarkdown(parser.parser(tokens.slice(0, count)), bars);
-      tail = renderMarkdown(parser.parser(tokens.slice(count)), bars);
+      if (count) prefix = renderMarkdown(tokens.slice(0, count), bars);
+      tail = renderMarkdown(tokens.slice(count), bars, nextBars);
       settledLength += end;
     } else {
-      tail = renderMarkdown(tokens && source === text ? parser.parser(tokens) : parser.parse(text, { async: false }), bars);
+      tail = renderMarkdown(tokens && source === text ? tokens : parser.lexer(text), bars, nextBars);
       settledLength = 0;
     }
 
-    openBars = Array.from(tail.querySelectorAll('.code-bar'));
+    openBars = nextBars;
     settledEnd = prefix?.lastChild ?? retainedEnd;
     prefix?.append(tail);
     const content = prefix ?? tail;
