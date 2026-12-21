@@ -66,6 +66,46 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+it.each([
+  ['retry-after', '42'], ['retry-after', new Date(Date.now() + 3600_000).toUTCString()], ['retry-after-ms', '6000']
+])('stops at the durable retry budget for %s %s', async (header, value) => {
+  reply = res => {
+    res.writeHead(429, { [header]: value, 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Too many requests' } }));
+  };
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', hostedSearchEnabled: true });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Try once', 'one');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).failureReason).toBe('rate_limit'), { timeout: 4000 });
+  expect(requests).toHaveLength(1);
+});
+
+it('keeps a retry delay across restart and isolates it from other chats', async () => {
+  reply = (res, n) => {
+    if (n > 2) return answer(res);
+    res.writeHead(503, { 'Retry-After': n === 1 ? '3' : 'invalid', 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Unavailable' } }));
+  };
+  const options = { dataDir, openaiModel: 'gpt-5-mini' };
+  runtime = await createRuntime(options);
+  const a = await runtime.create();
+  await runtime.submit(a.id, 'Later', 'one');
+  const wait = () => vi.waitFor(async () => {
+    const { retry } = await runtime!.get(a.id);
+    expect(retry!.at - retry!.from).toBe(3000);
+    return retry;
+  });
+  const scheduled = await wait();
+  await runtime.close();
+  runtime = await createRuntime(options);
+  expect(await wait()).toEqual(scheduled);
+  const b = await runtime.create();
+  await runtime.submit(b.id, 'Sooner', 'two');
+  await vi.waitFor(async () => expect((await runtime!.get(b.id)).status).toBe('idle'), { timeout: 2000 });
+  await runtime.stop(a.id);
+  expect(requests).toHaveLength(3);
+});
+
 it('sends the current configured model and thinking setting only in the request prompt', async () => {
   reply = (res, n) => answer(res, requests[n - 1].body.model === 'deepseek-flash');
   const options = { dataDir, openaiModel: 'gpt-5-mini', deepseekModel: 'deepseek-flash' };

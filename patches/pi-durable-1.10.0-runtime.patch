@@ -1,18 +1,45 @@
 diff --git a/dist/harness/generation.js b/dist/harness/generation.js
 --- a/dist/harness/generation.js
 +++ b/dist/harness/generation.js
-@@ -153,8 +153,8 @@
+@@ -1,6 +1,6 @@
+ import { copyJson } from "@earendil-works/chord/json";
+ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+-import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
++import { retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+ import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.js";
+ import { defineTask } from "../tasks.js";
+@@ -10,7 +10,7 @@
+ import { cutOffCount, cutOffTooOften, endRun, LiveDoc, PROGRESS_COMMIT, salvageable, } from "./live.js";
+ import { PartialChanges } from "./partial-changes.js";
+ import { planSystemEntry, renderSections, replaySections } from "./prompt.js";
+-import { ensureProviderSessionId } from "./provider.js";
++import { ensureProviderSessionId, providerAttempt, providerRetryDelay } from "./provider.js";
+ import { endedByCrashes } from "./scheduler.js";
+ import { appendToolResult, harnessError, ToolTask } from "./tool.js";
+ import { recordUsage } from "./usage.js";
+@@ -145,16 +145,18 @@
+                 if (replaced !== undefined)
+                     messages = replaced.messages;
+             });
++            const transport = providerAttempt();
+             const options = {
+                 ...streamOptions,
++                fetch: transport.fetch,
+                 signal: runtime.signal,
+                 telemetry: context.telemetry,
+                 sessionId: await ensureProviderSessionId(runtime, context),
                  ...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
                  onPayload: (payload) => providerPayload(runtime, model, payload, context),
              };
 -            const message = await streamResponse(runtime, model, messages, options, attempt, context);
 -            const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
 +            const { message, committed } = await streamResponse(runtime, model, messages, options, attempt, context);
-+            const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages, committed };
++            const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages, committed, retryAfterMs: transport.retryAfterMs };
              await classify(runtime, request, message, context);
          },
          /** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
-@@ -544,14 +544,19 @@
+@@ -544,14 +546,19 @@
      return current;
  }
  /**
@@ -34,7 +61,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      let pending;
      let timer;
      let inFlight;
-@@ -559,6 +564,7 @@
+@@ -559,6 +566,7 @@
      const changes = new PartialChanges();
      const flush = () => {
          timer = undefined;
@@ -42,7 +69,7 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
          const partial = pending;
          pending = undefined;
          if (partial === undefined || stopped)
-@@ -589,22 +595,31 @@
+@@ -589,22 +597,31 @@
              .finally(() => {
              inFlight = undefined;
              if (pending !== undefined && !stopped)
@@ -77,25 +104,34 @@ diff --git a/dist/harness/generation.js b/dist/harness/generation.js
      }
      finally {
          stopped = true;
-@@ -650,7 +665,8 @@
+@@ -650,7 +667,9 @@
      }
      // The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
      const settings = runtime.settings;
 -    const overflow = message.stopReason === "error" && isContextOverflow(message);
 +    const replayableError = message.stopReason === "error" && !request.committed;
-+    const overflow = replayableError && isContextOverflow(message);
++    // A 429 like 'too many tokens per minute' must not trigger another call for a summary.
++    const overflow = replayableError && !request.retryAfterMs && isContextOverflow(message);
      const compaction = overflow && compacted === undefined
          ? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction)
          : undefined;
-@@ -671,7 +687,7 @@
+@@ -671,13 +690,10 @@
      }
      const policy = settings.retry;
      // An overflow is never retried: only a compaction can make the next request fit.
 -    const retry = message.stopReason === "error" &&
-+    const retry = replayableError &&
-         !overflow &&
-         isRetryableAssistantError(message) &&
-         policy.enabled &&
+-        !overflow &&
+-        isRetryableAssistantError(message) &&
+-        policy.enabled &&
+-        attempt <= policy.maxRetries;
++    const delay = replayableError && !overflow ? providerRetryDelay(policy, attempt, message, request.retryAfterMs) : undefined;
++    const retry = delay !== undefined;
+     const from = runtime.now();
+-    const until = retry ? from + retryDelayMs(policy, attempt) : 0;
++    const until = retry ? from + delay : 0;
+     await runtime.commit(async (tx) => {
+         // Read before the first table write; only a failure uses it.
+         const failure = retry ? undefined : await prepareFailure(tx, runtime);
 diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
 --- a/dist/harness/types.d.ts
 +++ b/dist/harness/types.d.ts
@@ -211,7 +247,19 @@ diff --git a/dist/harness/scheduler.d.ts b/dist/harness/scheduler.d.ts
 diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
 --- a/dist/harness/compaction.js
 +++ b/dist/harness/compaction.js
-@@ -111,12 +111,18 @@
+@@ -1,10 +1,9 @@
+ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+-import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { CompactionEntry } from "../entries.js";
+ import { defineTask } from "../tasks.js";
+ import { orderToolResults } from "./context.js";
+ import { addCompactionStatus, compactionStatus, cutOffCount, cutOffTooOften, failCompactionStatus, LiveDoc, removeCompactionStatus, } from "./live.js";
+-import { ensureProviderSessionId } from "./provider.js";
++import { ensureProviderSessionId, providerAttempt, providerRetryDelay } from "./provider.js";
+ import { admitSubmission } from "./submissions.js";
+ import { recordUsage } from "./usage.js";
+ /** Longest tool result text a serialized summary source keeps. */
+@@ -111,18 +110,26 @@
              // The context at `tail` is immutable, so this is the range `select` chose.
              const view = await runtime.context(runtime.conversationId, context, { at: tail });
              const cut = view.entries.findIndex((entry) => entry.id === firstKept);
@@ -231,6 +279,30 @@ diff --git a/dist/harness/compaction.js b/dist/harness/compaction.js
                      timestamp: now,
                  },
              ];
+             const { deferred: _deferred, ...forwarded } = streamOptions;
++            const transport = providerAttempt();
+             const options = {
+                 ...forwarded,
++                fetch: transport.fetch,
+                 cacheRetention: "none",
+                 maxTokens,
+                 signal: runtime.signal,
+@@ -135,12 +142,10 @@
+             runtime.signal.throwIfAborted();
+             const summary = summaryText(message);
+             const policy = runtime.settings.retry;
+-            const retry = message.stopReason === "error" &&
+-                isRetryableAssistantError(message) &&
+-                policy.enabled &&
+-                attempt <= policy.maxRetries;
++            const delay = providerRetryDelay(policy, attempt, message, transport.retryAfterMs);
++            const retry = delay !== undefined;
+             const from = runtime.now();
+-            const until = retry ? from + retryDelayMs(policy, attempt) : 0;
++            const until = retry ? from + delay : 0;
+             await runtime.commit(async (tx, current) => {
+                 await recordUsage(tx, runtime.conversationId, "models", `${message.provider}/${message.model}`, message.usage);
+                 const live = await tx.doc(LiveDoc, runtime.conversationId);
 diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
 --- a/dist/storage/sqlite/storage.js
 +++ b/dist/storage/sqlite/storage.js
@@ -400,3 +472,41 @@ diff --git a/dist/tools/image-processor.js b/dist/tools/image-processor.js
 +        return bytes.toBase64();
      const parts = [];
      for (let i = 0; i < bytes.length; i += 8192) {
+diff --git a/dist/harness/provider.js b/dist/harness/provider.js
+--- a/dist/harness/provider.js
++++ b/dist/harness/provider.js
+@@ -1,5 +1,34 @@
++import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS, isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
+ import { defineDoc } from "../documents.js";
++function retryAfterMs(headers) {
++    const ms = headers.get("retry-after-ms");
++    if (/^\d+$/.test(ms) && Number(ms) > 0)
++        return Number(ms);
++    const value = headers.get("retry-after");
++    if (/^\d+$/.test(value))
++        return Number(value) * 1000;
++    const at = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(value) ? Date.parse(value) : NaN;
++    return Math.max(0, at - Date.now()) || 0;
++}
++// Per attempt, outside the checkpoint. Google GenAI strips failed response headers before onResponse.
++export function providerAttempt() {
++    const current = {
++        retryAfterMs: 0,
++        async fetch(...args) {
++            const response = await globalThis.fetch(...args);
++            current.retryAfterMs = retryAfterMs(response.headers);
++            return response;
++        },
++    };
++    return current;
++}
++export function providerRetryDelay(policy, attempt, message, afterMs = 0) {
++    if (!policy.enabled || attempt > policy.maxRetries ||
++        afterMs > (policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS) || !isRetryableAssistantError(message))
++        return undefined;
++    return Math.max(retryDelayMs(policy, attempt), afterMs);
++}
+ /** Built-in provider state; every fork starts with a fresh identity instead of copying its parent. */
+ export const ProviderDoc = defineDoc({
+     kind: "pi.provider",
