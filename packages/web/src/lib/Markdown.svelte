@@ -5,8 +5,7 @@
   const parser = new Marked({ renderer: {
     checkbox: ({ checked }) => checked ? '☑ ' : '☐ ',
     image(token) {
-      return this.link({ ...token, type: 'link', tokens: token.tokens?.length ? token.tokens
-        : [{ type: 'text', raw: token.href, text: token.href }] });
+      return this.link({ ...token, type: 'link' });
     }
   } });
   const languageNames = new Map(Object.entries({
@@ -130,6 +129,7 @@
       RETURN_DOM_FRAGMENT: true
     }) ?? document.createDocumentFragment();
     for (const link of content.querySelectorAll('a[href]')) {
+      if (!link.textContent.trim()) link.textContent = link.getAttribute('href')!;
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener noreferrer');
     }
