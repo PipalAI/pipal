@@ -17,8 +17,9 @@ beforeEach(async ({ onTestFinished }) => {
   uploads = createUploads(dir.path);
 });
 
-async function prepareImage(id: string) {
+async function prepareImage(id: string, label?: string) {
   const [attachment] = await uploads.prepare([id], true);
+  if (label !== undefined) expect(attachment.parts[0]).toEqual({ type: 'text', text: label });
   const image = attachment.parts[1];
   if (image?.type !== 'image') throw new Error('Expected an image attachment.');
   return image;
@@ -61,22 +62,36 @@ it.each(['image/jpeg', 'image/webp'] as const)('keeps a small static %s byte-for
   const ctx = canvas.getContext('2d');
   ctx.fillRect(0, 0, 2, 2);
   const bytes = canvas.toBuffer(mimeType);
-  const { id } = await uploads.save('static.' + mimeType.split('/')[1], mimeType, bytes);
-  expect(await prepareImage(id)).toEqual({ type: 'image', mimeType, data: bytes.toString('base64') });
+  const name = 'static.' + mimeType.split('/')[1];
+  const { id } = await uploads.save(name, mimeType, bytes);
+  const image = await prepareImage(id, `File: "${name}" (original 2×2 px)`);
+  expect(image).toEqual({ type: 'image', mimeType, data: bytes.toString('base64') });
 });
 
-it('applies EXIF orientation to a model JPEG even when it already fits', async () => {
-  const canvas = createCanvas(2, 3);
+it.each([
+  { width: 2, height: 3, prepared: [3, 2], label: 'File: "rotated.jpg" (original 3×2 px)' },
+  { width: 100, height: 3000, prepared: [2000, 67], label: 'File: "rotated.jpg" (resized from 3000×100 to 2000×67 px)' }
+])('applies EXIF orientation before labeling a $width×$height JPEG', async ({ width, height, prepared, label }) => {
+  const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
-  ctx.fillRect(0, 0, 2, 3);
+  ctx.fillRect(0, 0, width, height);
   const jpeg = canvas.toBuffer('image/jpeg');
   // EXIF orientation 6 rotates the stored image 90° clockwise.
   const exif = Buffer.from('ffe100224578696600004d4d002a00000008000101120003000000010006000000000000', 'hex');
   const bytes = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
   const { id } = await uploads.save('rotated.jpg', 'image/jpeg', bytes);
-  const image = await prepareImage(id);
+  const image = await prepareImage(id, label);
   const decoded = await loadImage(Buffer.from(image.data, 'base64'));
   expect(image.mimeType).toBe('image/jpeg');
+  expect([decoded.width, decoded.height]).toEqual(prepared);
+});
+
+it('uses the upright dimensions when Pi converts an EXIF-rotated WebP', async () => {
+  // A 2×3 WebP with EXIF orientation 6.
+  const bytes = Buffer.from('UklGRnIAAABXRUJQVlA4WAoAAAAIAAAAAQAAAgAAVlA4IDIAAADwAQCdASoCAAMAAIAOJaACdLoB+AAEgwAA/vwwu//oxP9Cy/oxP/0Yn/9CTsHB/tAAAEVYSUYaAAAASUkqAAgAAAABABIBAwABAAAABgAAAAAAAAA=', 'base64');
+  const { id } = await uploads.save('shot.webp', 'image/webp', bytes);
+  const image = await prepareImage(id, 'File: "shot.webp" (original 3×2 px)');
+  const decoded = await loadImage(Buffer.from(image.data, 'base64'));
   expect([decoded.width, decoded.height]).toEqual([3, 2]);
 });
 

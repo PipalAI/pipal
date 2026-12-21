@@ -8,7 +8,7 @@ import { HTTPException } from 'hono/http-exception';
 import { images } from './images.ts';
 import { processPdf } from './pdf.ts';
 
-type Upload = AttachmentInfo & { size: number };
+type Upload = AttachmentInfo & { size: number; pixels?: string };
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 
 function contentType(bytes: Buffer) {
@@ -29,6 +29,17 @@ function uploadName(encoded?: string) {
   return name;
 }
 
+async function imagePixels(bytes: Buffer) {
+  const { imageSize } = await import('image-size');
+  let dimensions;
+  try { dimensions = imageSize(bytes); } catch { throw new RuntimeError(400, 'The image header is unreadable.'); }
+  if (!dimensions.width || !dimensions.height || dimensions.width * dimensions.height > 32_000_000) {
+    throw new RuntimeError(400, 'Choose an image with valid dimensions up to 32 megapixels.');
+  }
+  const { width, height, orientation = 1 } = dimensions;
+  return orientation >= 5 && orientation <= 8 ? `${height}×${width}` : `${width}×${height}`;
+}
+
 export function createUploads(dataDir: string) {
   const root = join(dataDir, 'uploads');
   let preparing = 0;
@@ -40,14 +51,7 @@ export function createUploads(dataDir: string) {
     if (!mimeType || mimeType !== declaredType?.split(';')[0].trim().toLowerCase()) {
       throw new HTTPException(415, { message: 'Choose a PNG, JPEG, WebP, GIF, or PDF matching its content type.' });
     }
-    if (mimeType.startsWith('image/')) {
-      const { imageSize } = await import('image-size');
-      let dimensions;
-      try { dimensions = imageSize(bytes); } catch { throw new RuntimeError(400, 'The image header is unreadable.'); }
-      if (!dimensions.width || !dimensions.height || dimensions.width * dimensions.height > 32_000_000) {
-        throw new RuntimeError(400, 'Choose an image with valid dimensions up to 32 megapixels.');
-      }
-    }
+    const pixels = mimeType.startsWith('image/') ? await imagePixels(bytes) : undefined;
     const id = randomUUID();
     const info: Upload = { id, name, mimeType, size: bytes.length };
     const dir = join(root, id);
@@ -55,7 +59,7 @@ export function createUploads(dataDir: string) {
     await mkdir(dir, { mode: 0o700 });
     try {
       await writeFile(join(dir, 'original'), bytes, { mode: 0o600 });
-      await writeFile(join(dir, 'metadata.json'), JSON.stringify(info), { mode: 0o600 });
+      await writeFile(join(dir, 'metadata.json'), JSON.stringify({ ...info, pixels }), { mode: 0o600 });
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
       throw error;
@@ -91,6 +95,7 @@ export function createUploads(dataDir: string) {
       let preparedBytes = 0;
       for (const file of uploads) {
         const { id, name, mimeType } = file;
+        let label = 'File: ' + modelFilename(name);
         let parts: PreparedAttachment['parts'];
         let mode: string | undefined;
         if (mimeType === 'application/pdf') {
@@ -106,9 +111,18 @@ export function createUploads(dataDir: string) {
             maxWidth: 2000, maxHeight: 2000, maxBytes: 2 * 1024 * 1024
           });
           if (!image) throw new RuntimeError(400, name + ' could not be decoded as an image.');
+          if (image.resized) {
+            const { from, to } = image.resized;
+            label += ` (resized from ${from.width}×${from.height} to ${to.width}×${to.height} px)`;
+          } else {
+            // The header reader omits WebP orientation. Pi converts rotated WebP to PNG or JPEG.
+            const pixels = mimeType === 'image/webp' && image.convertedFrom
+              ? await imagePixels(Buffer.from(image.data, 'base64')) : file.pixels;
+            if (pixels) label += ` (original ${pixels} px)`;
+          }
           parts = [{ type: 'image', data: image.data, mimeType: image.mimeType }];
         }
-        parts.unshift({ type: 'text', text: 'File: ' + modelFilename(name) });
+        parts.unshift({ type: 'text', text: label });
         preparedBytes += parts.reduce((sum, part) => sum + (part.type === 'image' ? part.data.length : Buffer.byteLength(part.text)), 0);
         if (preparedBytes > 12 * 1024 * 1024) {
           throw new HTTPException(413, { message: 'The prepared attachments are too large. Send fewer pages or files together.' });
