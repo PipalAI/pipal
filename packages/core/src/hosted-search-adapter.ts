@@ -54,13 +54,23 @@ export abstract class HostedSearchAdapter {
     this.metadata.searches = updated;
   }
 
-  protected cite(value: unknown, label?: unknown) {
+  protected cite(value: unknown, label?: unknown, publish = true): WebSource | undefined {
     const url = text(value);
     if (!url) return;
     const previous = this.citations?.get(url);
     const title = text(label);
-    if (previous ? !title || previous.title === title : !isCitationUrl(url)) return;
-    (this.citations ??= new Map()).set(url, { url, ...(title && { title }) });
-    this.sourcesChanged = true;
+    if (previous && previous.title === title) return previous;
+    if (!previous && !isCitationUrl(url)) return;
+    const source = { url, ...(title && { title }) };
+    if (publish && (!previous || title)) {
+      (this.citations ??= new Map()).set(url, source);
+      this.sourcesChanged = true;
+    }
+    return source;
+  }
+
+  protected replaceCitations(sources: WebSource[]) {
+    this.citations = new Map(sources.map(source => [source.url, source]));
+    this.sourcesChanged = !isDeepStrictEqual(this.metadata.sources ?? [], sources);
   }
 }

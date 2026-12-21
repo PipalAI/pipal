@@ -62,6 +62,51 @@ it('ignores a snapshot from a different response', async () => {
   expect(readSearchMetadata(result)).toEqual({});
 });
 
+const workerSource = { url: 'https://example.org/draft' };
+const worker = { ...answer, id: 'msg_child', agent: '/worker', content: [{ type: 'output_text', text: 'Draft.',
+  annotations: [{ type: 'url_citation', ...workerSource }] }] };
+const opened = { ...added, output_index: 0, item: { ...worker, status: 'in_progress', content: [] } };
+
+it('keeps citations for streamed worker text that Pi displays', async () => {
+  const result = await reply([opened, { ...done, output_index: 0, item: worker }], [worker, answer]);
+  expect(result.content).toMatchObject([{ text: 'Draft.' }, { text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([workerSource, source]);
+});
+
+it('drops provisional citations when an empty worker item replaces the streamed text', async () => {
+  const marked = { type: 'response.content_part.done', output_index: 0, part: worker.content[0] };
+  const empty = { ...done, output_index: 0, item: { ...worker, content: [] } };
+  const result = await reply([opened, { ...delta, output_index: 0 }, marked, empty], [worker, answer]);
+  expect(result.content).toMatchObject([{ text: '' }, { text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
+});
+
+it.each([worker.id, undefined])('tracks hidden citations by ID or slot when a worker opens with ID %s', async id => {
+  const result = await reply([{ ...opened, item: { ...opened.item, id } },
+    { type: 'response.output_text.annotation.added', output_index: 0, item_id: worker.id, annotation: worker.content[0].annotations[0] },
+    { type: 'response.content_part.done', output_index: 0, part: worker.content[0] },
+    added, delta
+  ], [answer, { ...worker, agent: undefined }]);
+  expect(result.content).toMatchObject([{ text: '' }, { text: answer.content[0].text }]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
+});
+
+it('retracts only hidden references when the snapshot first identifies the worker', async () => {
+  const cite = (item_id: string, link: { url: string; title?: string }) => ({
+    type: 'response.output_text.annotation.added', item_id, annotation: { type: 'url_citation', ...link }
+  });
+  const other = { url: 'https://example.org/other' };
+  const result = await reply([
+    cite(worker.id, source), cite(answer.id, other), cite(answer.id, source), cite(worker.id, { ...source, title: 'Draft' })
+  ], [worker, { ...answer, content: [{ type: 'output_text', text: answer.content[0].text }] }]);
+  expect(readSearchMetadata(result).sources).toEqual([other, source]);
+});
+
+it('ignores terminal-only workers and commentary while keeping root citations', async () => {
+  const result = await reply([], [worker, { ...worker, id: 'msg_3', agent: '/root', phase: 'commentary' }, answer]);
+  expect(readSearchMetadata(result).sources).toEqual([source]);
+});
+
 it('ignores terminal-only commentary, child messages, incomplete replies and tool calls', async () => {
   const result = await reply([], [
     { ...answer, phase: 'commentary' }, { ...answer, agent: '/worker' }, { ...answer, status: 'incomplete' },
