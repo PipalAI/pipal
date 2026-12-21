@@ -19,7 +19,7 @@ type Launch = (request: {
   timeout: number; command: string; job: { worker: string; directory: string; lifetime: number };
 }, signal?: AbortSignal) => Promise<{ code: number; stderr: string }>;
 type JobStatus = {
-  id: string; state: string; updatedAt: number; description?: string; outputTail?: string;
+  id: string; state: string; updatedAt: number; description?: string; outputTail?: string; outputTruncated?: true;
   exitCode?: number | null; signal?: string | null; error?: string;
 };
 
@@ -28,7 +28,8 @@ async function readStatus(directory: string): Promise<JobStatus | undefined> {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
-function visible(status: JobStatus): JobStatus {
+function visible(status: JobStatus) {
+  if (status.state === 'exited') return { outcome: status.exitCode === 0 && !status.signal ? 'succeeded' : 'failed', ...status };
   // A worker writes every second. Leave room for startup, a busy machine, and suspend/resume.
   return !terminal.has(status.state) && Date.now() - status.updatedAt > 15_000
     ? { ...status, state: 'lost' }
@@ -36,7 +37,7 @@ function visible(status: JobStatus): JobStatus {
 }
 
 function summary(status: JobStatus) {
-  const { outputTail: _outputTail, ...details } = visible(status);
+  const { outputTail: _outputTail, outputTruncated: _truncated, ...details } = visible(status);
   return details;
 }
 
@@ -100,7 +101,10 @@ export function localBackgroundJobTools(root: string, binding: (ctx: Context) =>
         await writeFile(join(directory, stopFile), '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'EEXIST') throw error;
         });
-        return jsonToolResult({ id, stopRequested: true });
+        // The worker may have finished while the stop request was being recorded.
+        const latest = await readStatus(directory);
+        if (latest && terminal.has(latest.state)) return jsonToolResult(summary(latest));
+        return jsonToolResult({ id, stopRequested: true, final: false, verify: 'background_jobs' });
       }
     })
   ];

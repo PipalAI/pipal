@@ -278,9 +278,11 @@ localTest('approves and starts a local job, then inspects and stops it from anot
   await start(second.id, 'stop_background_job', { id });
   const stop = await approval(second.id);
   await runtime.approveWorkspace(second.id, stop.taskId, true, stop.park);
-  expect((await settled(second.id)).messages.findLast(msg => msg.role === 'tool')).toMatchObject({
-    failed: false, text: expect.stringContaining('"stopRequested":true')
-  });
+  const result = (await settled(second.id)).messages.findLast(msg => msg.role === 'tool')!;
+  expect(result.failed).toBe(false);
+  const reply = JSON.parse(result.text);
+  expect(reply).toMatchObject(reply.stopRequested
+    ? { id, final: false, verify: 'background_jobs' } : { id, state: 'stopped' });
   await waitForJob(second.id, id, { state: 'stopped', outputTail: 'building\n' });
 }, 30_000);
 
@@ -292,9 +294,22 @@ localTest('preserves the exit code and bounded tail of local jobs and enforces t
     command: 'printf "first line\\n%17000s\\nlast line\\n" x; exit 7'
   }));
   const status = await waitForJob(chat, finished.id, { state: 'exited', exitCode: 7 });
+  expect(status).toMatchObject({ outcome: 'failed', outputTruncated: true });
   expect(status.outputTail).toContain('last line\n');
   expect(status.outputTail).not.toContain('first line');
   expect(Buffer.byteLength(status.outputTail)).toBe(16 * 1024);
+
+  const stop = JSON.parse(await run(chat, 'stop_background_job', { id: finished.id }));
+  expect(stop).toMatchObject({ state: 'exited', exitCode: 7, outcome: 'failed' });
+  expect(stop).not.toHaveProperty('outputTail');
+
+  const success = JSON.parse(await run(chat, 'bash_background', { command: 'printf "%16384s" x' }));
+  const exact = await waitForJob(chat, success.id, { state: 'exited', exitCode: 0 });
+  expect(exact.outcome).toBe('succeeded');
+  expect(exact.outputTruncated).toBeUndefined();
+  const { jobs } = JSON.parse(await run(chat, 'background_jobs', {}));
+  expect(jobs).toMatchObject([{ id: success.id, outcome: 'succeeded' }, { id: finished.id, outcome: 'failed' }]);
+  expect(jobs[0]).not.toHaveProperty('outputTail');
 
   const expired = JSON.parse(await run(chat, 'bash_background', { command: 'exec sleep 30', timeout: 1 }));
   await waitForJob(chat, expired.id, { state: 'timed-out' });

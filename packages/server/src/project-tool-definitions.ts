@@ -77,7 +77,7 @@ export const bashBackgroundDefinition = {
 const jobId = str({ description: 'Job ID returned by bash_background or background_jobs.' });
 export const backgroundJobsDefinition = {
   name: 'background_jobs',
-  description: 'List recent background jobs in this local project, or inspect one job with its latest output by ID.',
+  description: 'List the latest 20 local project jobs, newest first. Pass an ID to read that job’s output tail.',
   parameters: obj({ id: opt(jobId) }),
   replay: 'safe',
   // A 16 KiB tail can expand to six times its size when JSON escapes control bytes.

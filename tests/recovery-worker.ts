@@ -77,7 +77,10 @@ if (scenario === 'background') {
     assert.equal(phase, 'resume');
     assert.notEqual(chat.id, conversationId);
     await waitForJob(submissionId, 'running');
-    assert.deepEqual(await call('stop_background_job', { id: submissionId }), { id: submissionId, stopRequested: true });
+    const stop = await call('stop_background_job', { id: submissionId });
+    assert.equal(stop.id, submissionId);
+    if (stop.stopRequested) assert.equal(stop.final, false);
+    else assert.equal(stop.state, 'stopped');
     await waitForJob(submissionId, 'stopped');
   } finally {
     await runtime.close();

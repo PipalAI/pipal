@@ -18,10 +18,14 @@ const guardCommand = `
   exec /bin/bash --noprofile --norc -c "$1"
 `;
 let tail = Buffer.alloc(0);
+let truncated = false;
 
 function record(state, details = {}) {
+  // A bounded tail can start in the middle of a UTF-8 character.
+  let start = 0;
+  if (truncated) while (start < 3 && (tail[start] & 0xc0) === 0x80) start++;
   writeFileSync(pendingPath, JSON.stringify({ ...initial, state, updatedAt: Date.now(), ...details,
-    outputTail: tail.toString('utf8') }), { mode: 0o600 });
+    ...(truncated && { outputTruncated: true }), outputTail: tail.toString('utf8', start) }), { mode: 0o600 });
   renameSync(pendingPath, statusPath);
 }
 
@@ -30,7 +34,8 @@ async function supervise() {
   const child = spawn('/bin/bash', ['--noprofile', '--norc', '-c', guardCommand, 'pipal-job', command],
     { detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
   const capture = chunk => {
-    tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + chunk.length - tailBytes)), chunk.subarray(-tailBytes)]);
+    if (tail.length + chunk.length > tailBytes) truncated = true;
+    tail = chunk.length >= tailBytes ? chunk.subarray(-tailBytes) : Buffer.concat([tail.subarray(chunk.length - tailBytes), chunk]);
   };
   child.stdout.on('data', capture);
   child.stderr.on('data', capture);
@@ -50,6 +55,8 @@ async function supervise() {
 
   let reason, failure;
   function stop(state) {
+    // The command can exit before its output pipes close. A later request cannot stop it.
+    if (child.exitCode !== null || child.signalCode !== null) return;
     reason ??= state;
     killGroup();
   }
@@ -71,7 +78,8 @@ async function supervise() {
     update();
     const [exitCode, signal] = await completion;
     if (failure) throw failure;
-    record(reason ?? 'exited', { exitCode, signal });
+    // A normal exit can also win the race before Node delivers the exit event.
+    record(reason && signal === 'SIGKILL' ? reason : 'exited', { exitCode, signal });
   } finally {
     clearTimeout(timeout);
     clearInterval(heartbeat);
