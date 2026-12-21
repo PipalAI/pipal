@@ -176,11 +176,13 @@
   function updateCode(pre: Element, text: string) {
     const node = pre.firstElementChild?.firstChild;
     if (!(node instanceof Text) || node.nextSibling || node.length < 2 || !text || text.includes('\0')) return false;
-    // Marked supplies a final newline even for an incomplete line. Preserve
-    // the selection through that newline once it belongs to the source.
-    const end = text[node.length - 1] === '\n' ? node.length : node.length - 1;
+    // A split closing fence can shorten the code. Keep the shared prefix,
+    // including Marked's final newline when it becomes part of the source.
+    const end = Math.min(node.length - 1, text.length);
     if (text.slice(0, end) !== node.data.slice(0, end)) return false;
-    node.replaceData(end, node.length - end, text.slice(end) + (text.endsWith('\n') ? '' : '\n'));
+    const rest = text.slice(end) + (text.endsWith('\n') ? '' : '\n');
+    const keep = rest[0] === node.data[end] ? 1 : 0;
+    node.replaceData(end + keep, node.length - end - keep, rest.slice(keep));
     return true;
   }
 

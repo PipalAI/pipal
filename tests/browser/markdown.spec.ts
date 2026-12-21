@@ -187,6 +187,7 @@ test('keeps a selected code line and its newline while the fence grows and close
     selection.setBaseAndExtent(line, 0, line, first.length);
     const next = prefix + 'let m = 2;\n';
     update(next);
+    update(next + '~~');
     update(next + '~~~');
     return {
       correctLanguage, same: line === root.querySelector('code')!.firstChild,
