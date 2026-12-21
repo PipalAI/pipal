@@ -7,11 +7,12 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 // Only these operations reach Pi's read tool. A future tool change cannot acquire writes or process execution.
 export function codingEnvironment(cwd: string, dataDir: string) {
   const host = new NodeExecutionEnv({ cwd });
-  const reader = {
-    absolutePath: host.absolutePath.bind(host),
+  // Keep paths from find and grep literal before Pi tries alternate spellings.
+  const reader = (literal: string) => ({
+    absolutePath: (_path, ctx) => host.absolutePath(literal, ctx),
     exists: async (path, ctx) => host.exists(await projectPath(path), ctx),
     openBinaryReader: async (path, _options, ctx) => host.openBinaryReader(await projectPath(path), { noFollow: true }, ctx)
-  } satisfies Partial<ExecutionEnv>;
+  } satisfies Partial<ExecutionEnv>);
 
   // The project and its parent directories are controlled by the operator.
   async function projectPath(path: string) {

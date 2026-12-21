@@ -19,7 +19,7 @@ export async function createProjectReadExtension(directory: string, dataDir: str
   const read: typeof tool = {
     ...tool, parameters: projectReadParameters, replay: 'safe',
     execute(args, api, context) {
-      return tool.execute(args, Object.create(api, { env: { value: environment.reader } }), context);
+      return tool.execute(args, Object.create(api, { env: { value: environment.reader(args.path) } }), context);
     }
   };
   return defineExtension({

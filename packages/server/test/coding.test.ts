@@ -68,6 +68,14 @@ it('lets Pipal inspect project files and rejects legacy writes and shell calls',
   expect(await readFile(join(project, 'feature.txt'), 'utf8')).toBe('original\n');
 });
 
+it('reads literal names even when Pi would normalize them to a different file', async () => {
+  await writeFile(join(project, 'test file'), 'other');
+  const names = ['@test file', 'test\u00a0file'];
+  for (const name of names) await writeFile(join(project, name), name);
+  const { results } = await run(names.map(path => fauxToolCall('read', { path })));
+  expect(results.map(result => result.text)).toEqual(names);
+});
+
 it('keeps host project access read-only and denies paths into private storage', async () => {
   await writeFile(join(data, 'sentinel.txt'), 'private');
   await writeFile(join(project, '.gitignore'), 'node_modules\n');
