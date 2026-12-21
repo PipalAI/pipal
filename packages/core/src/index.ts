@@ -838,7 +838,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (run && !(await harness.getTask(run.taskId, context))?.abortRequested) return;
     const inbox = await harness.snapshot(InboxDoc, id, context);
     if (inbox?.items.length && await harness.snapshot(Chat, id, context)) {
-      for (const item of inbox.items) if (item.mode === 'steer') await harness.abortSubmission(item.id, context);
+      for (const item of inbox.items) if (item.mode === 'steer' && item.onAbort !== 'keep') await harness.abortSubmission(item.id, context);
     }
   }
 
@@ -854,18 +854,24 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
       const now = clock.now();
       if (deadline > now) return deadline;
-      // A settlement can be in flight. Check for a pending input in the transaction that marks the timeout.
-      let receipt;
-      for (const id of budget.inputs.keys()) {
-        const input = await tx.submission(id);
-        if (input?.status === 'placed' || input?.status === 'queued') {
-          receipt = input;
-          break;
-        }
-      }
-      if (!receipt) return;
-      // The decision arms the deadline again.
+      // Pi can place a retained follow-up ahead of this admission. Only inputs still
+      // in the run or subject to withdrawal in its inbox share this timeout.
       const live = await tx.doc(LiveDoc, conversationId);
+      const queued: SubmissionId[] = [];
+      const scheduled: SubmissionId[] = [];
+      const { items } = await tx.doc(InboxDoc, conversationId);
+      for (const item of items) {
+        if (item.mode === 'write' || item.onAbort === 'keep') continue;
+        queued.push(item.id);
+        if (item.entry?.kind === RoutineMessage.kind) scheduled.push(item.id);
+      }
+      if (!live.run?.inputs.length && !queued.length) {
+        // Pi settles the answer before afterRun. Stop that hook before it can
+        // start a retained input without a timer. Leave the saved answer intact.
+        if (live.run && items.some(item => item.mode !== 'write')) return { task: live.run.taskId, queued };
+        return;
+      }
+      // The decision arms the deadline again.
       if (await waitingForUser(tx, conversationId, live.tools)) return;
       // A committed partial can survive a crash. Only a live reply earns the single finishing window.
       if (!recovering && meta.replyGraceMs && deadline + meta.replyGraceMs > now
@@ -875,25 +881,25 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         return meta.deadline;
       }
       meta.timeLimit = true;
-      // Only a scheduled input can own a routine. Opening the document otherwise would create it.
-      const inputs = [receipt.id, ...live.run?.inputs ?? []];
-      for (const id of inputs) {
-        const input = id === receipt.id ? receipt : await tx.submission(id);
-        if (!input?.requestId?.startsWith('routine:')) continue;
-        await routines.timeLimit(tx, conversationId, inputs);
+      for (const id of live.run?.inputs ?? []) {
+        if (!(await tx.submission(id))?.requestId?.startsWith('routine:')) continue;
+        scheduled.push(id);
         if (live.run && options.routineNotifier) {
           (await tx.doc(RoutineDeadline, conversationId, String(live.run.taskId), null)).expired = true;
         }
         break;
       }
-      return 'expired';
+      if (scheduled.length) await routines.timeLimit(tx, conversationId, scheduled);
+      return { task: live.run?.taskId, queued };
     }, context);
-    if (state === 'expired') {
-      if (recovering) {
-        const run = (await harness.snapshot(LiveDoc, conversationId, context))?.run;
-        if (run) await harness.abortTask(run.taskId, context);
-      } else await (await harness.conversation(conversationId, context))?.abort(context);
-    } else if (state !== undefined && budget.inputs.size) armDeadline(conversationId, state);
+    if (state === undefined) return;
+    if (typeof state === 'number') {
+      if (budget.inputs.size) armDeadline(conversationId, state);
+    } else if (recovering) {
+      // abortTask leaves the inbox intact. Withdraw expired inputs before resuming Pi.
+      for (const id of state.queued) await harness.abortSubmission(id, context);
+      if (state.task !== undefined) await harness.abortTask(state.task, context);
+    } else await (await harness.conversation(conversationId, context))?.abort(context);
   }
   function armDeadline(conversationId: ConversationId, at: number) {
     const budget = budgets.get(conversationId);
@@ -941,12 +947,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const send = source?.value(sending);
       const own = send && send.requestId === input.requestId ? send : undefined;
       if (own) own.entry = input.entry;
-      if (closed || current?.inputs.has(id)) return;
+      if (closed) return;
       const budget: Budget = current ?? { inputs: new Map() };
-      budget.inputs.set(id, own?.title);
-      budgets.set(conversationId, budget);
-      // A retained follow-up can outlive a timer. Also check fresh admissions outside
-      // submit, without creating a chat for a Pi extension's private conversation.
+      if (budget.inputs.has(id)) {
+        // A Pi write can place a retained input after its timer has fired.
+        if (input.status !== 'placed' || budget.timer) return;
+      } else {
+        budget.inputs.set(id, own?.title);
+        budgets.set(conversationId, budget);
+      }
+      // Check external admissions without creating a chat for a private Pi conversation.
       if (source && !send) void exclusive(async () => {
         if (closed || !budget.inputs.size) return;
         if ((await harness.snapshot(Chat, conversationId, context))?.deadline) await checkRunDeadline(conversationId);
@@ -1006,7 +1016,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const live = await tx.doc(LiveDoc, conv.id);
     if (live.run) throw new AdmissionBusy(409, 'This conversation is already running.', live.run.taskId);
     // A new send can race cleanup even after an answered run stops in an afterRun hook.
-    if ((await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer')) {
+    if ((await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer' && item.onAbort !== 'keep')) {
       throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
     }
     const agent = await tx.doc(AgentDoc, conv.id);

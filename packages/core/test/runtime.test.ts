@@ -895,9 +895,10 @@ it('keeps a Pi-only conversation private while it runs and across restart', asyn
   await expect(runtime.get(String(internal.id))).rejects.toMatchObject({ status: 404 });
 });
 
-it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
+async function retainInputs(whenBusy: 'followUp' | 'steer', ...inputs: string[]) {
   using harnessOpen = vi.spyOn(Harness, 'open');
-  let runtime = await open({ maxConcurrentRuns: 1, mockResponse: async (_, options) => {
+  const clock = manualClock();
+  const runtime = await open({ clock, runTimeoutMs: 60_000, maxConcurrentRuns: 1, mockResponse: async (_, options) => {
     await waitForAbort(options?.signal);
     return fauxAssistantMessage('Stopped.');
   } });
@@ -905,9 +906,51 @@ it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi f
   const harness: Harness = await harnessOpen.mock.results[0].value;
   const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
   await runtime.submit(id, 'Start', 'first');
-  await chat!.submit({ type: 'input', content: 'Earlier', whenBusy: 'followUp', onAbort: 'keep' }, BACKGROUND_CONTEXT);
-  await runtime.stop(id);
+  for (const content of inputs) await chat!.submit({ type: 'input', content, whenBusy, onAbort: 'keep' }, BACKGROUND_CONTEXT);
+  return { runtime, id, clock, chat: chat! };
+}
 
+it('keeps extension steers marked for replay across a timeout', async () => {
+  const { runtime, id, clock } = await retainInputs('steer', 'Keep');
+  await clock.advance(60_000);
+  await runtime.close();
+  const reopened = await open({ clock, dataDir: roots[0] });
+  await reopened.submit(id, 'Fresh', 'next');
+  const users = (await settled(reopened, id)).messages.filter(message => message.role === 'user');
+  expect(users.map(message => message.text)).toEqual(['Start', 'Keep', 'Fresh']);
+});
+
+it('applies an expired deadline when a Pi write places a retained follow-up', async () => {
+  const { runtime, id, clock, chat } = await retainInputs('followUp', 'Later');
+  await runtime.stop(id);
+  await clock.advance(60_000);
+  await chat.submit({ type: 'write', entry: { kind: 'test.write', model: [] } }, BACKGROUND_CONTEXT);
+  await until(runtime, id, 'timeout', state => state.status === 'failed' ? state : undefined);
+  expect((await runtime.get(id)).error).toBe('time limit reached');
+});
+
+it.each(['live', 'recovered'])('expires a %s routine queued behind a retained Pi follow-up', async mode => {
+  const { runtime, id, clock } = await retainInputs('followUp', 'Earlier', 'Later');
+  await runtime.stop(id);
+  await runtime.routines.create(id, { name: 'Due', prompt: 'Scheduled', schedule: onceIn(250) });
+  await until(runtime, id, 'first follow-up', state => state.messages.find(m => m.text === 'Earlier'));
+  if (mode === 'recovered') await runtime.close();
+  await clock.advance(60_000);
+  if (mode === 'live') {
+    expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+    await runtime.close();
+  }
+  const reopened = await open({ clock, dataDir: roots[0] });
+  expect(await settled(reopened, id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+  expect.soft((await reopened.routines.list(id))[0].lastRun).toMatchObject({ status: 'failed', reason: 'time limit reached' });
+  await reopened.submit(id, 'Fresh', 'new');
+  const users = (await settled(reopened, id)).messages.filter(message => message.role === 'user');
+  expect(users.map(message => message.text)).toEqual(['Start', 'Earlier', 'Later', 'Fresh']);
+});
+
+it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
+  let { runtime, id } = await retainInputs('followUp', 'Earlier');
+  await runtime.stop(id);
   const upload = { id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf', parts: [{ type: 'text' as const, text: 'Page' }] };
   const prepare = vi.fn(async () => [upload]);
   const batch = kind === 'attachments' ? { ids: [upload.id], prepare } : undefined;
