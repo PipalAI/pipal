@@ -398,6 +398,7 @@ it('requires a first snapshot and recovers a silent visible stream while leaving
     expect(Source.opened).toHaveLength(2);
     await advance(750);
     expect(reconnecting).toHaveBeenCalledOnce();
+    expect(stop.refreshPending()).toBe(false); // The notice already triggered a refresh.
     const healthy = Source.opened[1];
     healthy.send('snapshot', { version: 1, snapshot: first });
     await advance(timeout - 1);
@@ -412,9 +413,13 @@ it('requires a first snapshot and recovers a silent visible stream while leaving
     await advance(timeout * 2);
     expect(Source.opened).toHaveLength(3);
     refresh.mockClear();
+    // A focus event on either side of visibilitychange can rely on this refresh.
+    expect(stop.refreshPending()).toBe(true);
     setHidden(false);
+    expect(stop.refreshPending()).toBe(true);
     expect(Source.opened).toHaveLength(4);
     Source.opened[3].send('snapshot', { version: 1, snapshot: first });
+    expect(stop.refreshPending()).toBe(false);
     await advance(1000);
     expect(reconnecting).toHaveBeenCalledOnce();
     expect(refresh).toHaveBeenCalledOnce();

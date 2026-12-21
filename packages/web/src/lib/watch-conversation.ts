@@ -264,6 +264,8 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
   document.addEventListener('visibilitychange', visibilityChanged);
   connect();
   return Object.assign(stop, {
+    // On tab resume either the first snapshot or the 750 ms notice refreshes the workspace.
+    refreshPending: () => document.hidden || recovery?.notice !== undefined,
     resync() {
       // Even a tab's freshly opened connection can hang before its baseline.
       // Allow one replacement for an accepted send, without bypassing a pending retry.

@@ -260,7 +260,9 @@
   {/if}
 {/snippet}
 
-<svelte:window onfocus={checkWorkspace} onstorage={event => { if (event.key === workspaceSettingsKey) checkWorkspace(); }} onpopstate={() => { if (stage === 'ready') workspace.restore(); }} onkeydown={workspaceKeys} onresize={() => {
+<svelte:window onfocus={() => { if (!active.watch?.refreshPending()) checkWorkspace(); }}
+  onstorage={event => { if (event.key === workspaceSettingsKey) checkWorkspace(); }}
+  onpopstate={() => { if (stage === 'ready') workspace.restore(); }} onkeydown={workspaceKeys} onresize={() => {
   if (drawer && !menuButton?.getClientRects().length) drawer = false;
 }} />
 <svelte:document bind:visibilityState={visibility} />
