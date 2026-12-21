@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { posix } from 'node:path';
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { FileError, LineScanner, ok, type BinaryReader, type ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { FileError, ok, startsWithBom, type BinaryReader, type ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { createEditTool, createReadTool, createWriteTool, type EditToolInput } from '@earendil-works/pi-durable/tools';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { artifactId, publishProjectFile } from '@pipal/core/web-artifacts';
@@ -17,8 +17,22 @@ type Workspace = {
   file(path: string, ctx: Context, change?: Change): Promise<{ stdout: string; stderr: string }>;
 };
 
-function requireText(data: Uint8Array) {
+// The worker returns the whole file. Valid UTF-8 byte ranges already have their decoded sizes.
+function scanLines(data: Buffer, startLine: number, endLine = Infinity) {
   if (data.includes(0) || !isUtf8(data)) throw new Error('Binary or non-UTF-8 data. Use a UTF-8 text file.');
+  let newlines = 0, start = startLine ? data.length : 0, end = data.length;
+  let firstLineEnd = end, lastLineStart = 0;
+  for (let i = data.indexOf(10); i >= 0 && i < data.length; i++) {
+    if (data[i] !== 10) continue;
+    if (newlines === startLine) firstLineEnd = i;
+    newlines++;
+    if (newlines === startLine) start = i + 1;
+    if (newlines === endLine) end = i;
+    if (newlines < endLine) lastLineStart = i + 1;
+  }
+  const from = start === 0 && startsWithBom(data) ? 3 : start;
+  return { newlines, start, end, firstLineEnd, lastLineStart: Math.max(start, lastLineStart),
+    selectedBytes: end - from, firstLineBytes: firstLineEnd - from };
 }
 
 const reader = {
@@ -74,12 +88,7 @@ export function projectCoding({ file, root }: Workspace) {
         return ok({
           async info() { return ok({ name: posix.basename(path), path, kind: 'file', size, mtimeMs }); },
           async read(offset, length) { return ok(data.subarray(offset, offset + length)); },
-          async scanLines({ startLine, endLine }) {
-            requireText(data);
-            const scanner = new LineScanner(startLine, endLine);
-            scanner.push(data);
-            return ok(scanner.finish());
-          },
+          async scanLines({ startLine, endLine }) { return ok(scanLines(data, startLine, endLine)); },
           async close() {}
         } satisfies BinaryReader);
       }

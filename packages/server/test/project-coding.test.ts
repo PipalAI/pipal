@@ -177,7 +177,7 @@ it('updates a published file while preserving both versions and checking revisio
 });
 
 it('rejects invalid read ranges before opening a file and accepts a corrected page', async () => {
-  await writeFile(join(root, 'notes.txt'), 'first\nsecond\nthird');
+  await writeFile(join(root, 'notes.txt'), '🎵\r\nsecond\nthird');
   const page = (args: Record<string, number>) => fauxToolCall('read', { path: 'notes.txt', ...args });
   const results = await run(page({ start_line: 2 }), page({ limit: -1 }), page({ limit: 0 }),
     page({ offset: 0 }), page({ offset: 1.5 }), page({ offset: 2 ** 53 }), page({ offset: 2, limit: 1 }));
@@ -189,7 +189,7 @@ it('rejects invalid read ranges before opening a file and accepts a corrected pa
 it('keeps binary and invalid UTF-8 bytes out of read results while preserving valid Unicode', async () => {
   await writeFile(join(root, 'cache.db'), Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(64 * 1024)]));
   await writeFile(join(root, 'latin.txt'), Buffer.from('El Niño', 'latin1'));
-  await writeFile(join(root, 'unicode.txt'), 'El Niño ☃ �');
+  await writeFile(join(root, 'unicode.txt'), '\uFEFFEl Niño ☃ �');
   const results = await run(...['cache.db', 'latin.txt', 'unicode.txt'].map(path => fauxToolCall('read', { path })));
   expect(results.map(result => result.failed)).toEqual([true, true, false]);
   for (const result of results.slice(0, 2)) {
