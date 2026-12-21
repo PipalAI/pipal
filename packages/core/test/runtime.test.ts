@@ -1,4 +1,6 @@
+import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -2601,6 +2603,44 @@ it('keeps an observed service change through a restart while its chat waits for 
   const inputs = (await runtime.get(id)).messages.filter(message => message.routineName === serviceRoutine.name);
   expect(inputs.map(message => message.text)).toEqual([expect.stringContaining('changed from active to inactive')]);
 }, 15_000);
+
+it('keeps the chat scheduled after three crashes during the same service check', async () => {
+  const start = Date.parse('2027-01-01T00:00:00Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const routineServiceCheck = vi.fn<NonNullable<RuntimeOptions['routineServiceCheck']>>().mockResolvedValue('active');
+  let runtime = await open({ routineServiceCheck });
+  const { id } = await runtime.create();
+  await runtime.routines.create(id, serviceRoutine);
+  await runtime.routines.create(id, { name: 'Report', prompt: 'Report', schedule: onceIn(90_000) });
+  await runtime.close();
+
+  clock.mockReturnValue(start + 91_000);
+  let dataDir = roots[0];
+  for (let i = 0; i < 3; i++) {
+    const checking = Promise.withResolvers<void>();
+    runtime = await open({ dataDir, routineServiceCheck: async (_, signal) => {
+      checking.resolve();
+      await waitForAbort(signal);
+      return 'active';
+    } });
+    await checking.promise;
+    // Preserve the running alarm before graceful close writes it back as pending.
+    using db = new DatabaseSync(join(dataDir, 'durable.sqlite'), { readOnly: true });
+    dataDir = await mkdtemp(join(roots[0], 'crash-'));
+    await backup(db, join(dataDir, 'durable.sqlite'));
+    await runtime.close();
+  }
+
+  runtime = await open({ dataDir, routineServiceCheck });
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([
+    { lastCheck: { status: 'active' }, nextRunAt: start + 120_000 },
+    { state: 'finished', lastRun: { status: 'completed' } }
+  ]));
+  await runtime.close();
+  runtime = await open({ dataDir, routineServiceCheck });
+  expect(routineServiceCheck).toHaveBeenCalledTimes(1);
+  expect((await runtime.get(id)).messages.map(m => m.routineName ?? m.text)).toEqual(['Report', 'Local echo: Report']);
+});
 
 it('resumes an overdue routine once, keeps its receipt and pauses the next alarm when archived', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:30Z'));

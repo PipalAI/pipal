@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
   AgentDoc, LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationHandle, type ConversationId, type Harness, type SubmissionId,
-  type TaskId, type ToolExecutionApi, type Tx
+  type TaskId, type TaskInspection, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { bool, lit, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import {
@@ -191,8 +191,8 @@ export function createRoutines(options: {
   const Notify = routineNotificationTask(options.notifier);
   // One background alarm per chat. Editing or pausing wakes the superseded alarm, even if the
   // host dies during the change. An already-woken invocation checks its identity in the dispatch commit.
-  const Alarm = defineTask<{ at: number }, AlarmCheckpoint, null>({
-    name: 'pipal.routine-alarm', version: 1, initial: () => ({ phase: 'wait' }),
+  const Alarm = defineTask<{ at: number; checkpoint?: AlarmCheckpoint }, AlarmCheckpoint, null>({
+    name: 'pipal.routine-alarm', version: 1, initial: input => input.checkpoint ?? { phase: 'wait' },
     phases: {
       wait: (task, runtime, ctx) => runtime.commit(() => ({
         status: 'sleeping', until: task.input.at, signals: [Changed.key('changed')], checkpoint: { phase: 'dispatch' }
@@ -302,6 +302,9 @@ export function createRoutines(options: {
     abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx)
   });
 
+  function arm(tx: Tx, conversationId: ConversationId, at: number, checkpoint?: AlarmCheckpoint) {
+    return tx.createTask(Alarm, { at, ...(checkpoint && { checkpoint }) }, { conversationId, ownership: { kind: 'conversation' }, background: true });
+  }
   async function rearm(tx: Tx, conversationId: ConversationId, state: RoutineState) {
     // A faulted alarm never wakes. Replace it, even when the time is unchanged.
     if (state.alarm && (await tx.task(state.alarm.id))?.state.status === 'terminal') delete state.alarm;
@@ -309,10 +312,7 @@ export function createRoutines(options: {
     if (at === state.alarm?.at) return;
     if (state.alarm) await tx.signal(state.alarm.id, Changed, 'changed', {});
     if (at === undefined) delete state.alarm;
-    else {
-      const id = await tx.createTask(Alarm, { at }, { conversationId, ownership: { kind: 'conversation' }, background: true });
-      state.alarm = { id, at };
-    }
+    else state.alarm = { id: await arm(tx, conversationId, at), at };
   }
   async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false) {
     const state = await tx.doc(Routines, id);
@@ -472,6 +472,19 @@ export function createRoutines(options: {
   const controls = (extension.tools ?? []).filter(tool => tool.name !== 'create_routine' && tool.name !== 'list_routines');
   return {
     extension, controls,
+    // At the restart limit Pi faults the task on resume, before either phase can run.
+    // Replace only the current alarm and retain any service change waiting for admission.
+    async recover(harness: Harness, tasks: readonly TaskInspection[], restartLimit: number) {
+      for (const { record } of tasks) {
+        if (record.kind !== Alarm.definition.name || record.version !== Alarm.definition.version
+            || (record.restarts ?? 0) < restartLimit || record.state.status !== 'pending' || record.abortRequested) continue;
+        const checkpoint = record.state.checkpoint as AlarmCheckpoint;
+        await harness.commit(async tx => {
+          const { alarm } = await tx.doc(Routines, record.conversationId);
+          if (alarm?.id === record.id) alarm.id = await arm(tx, record.conversationId, alarm.at, checkpoint);
+        }, context);
+      }
+    },
     /** Pause the routines of an archived chat. Only for a chat with routines (`hasRoutines()`): this creates the document. */
     async archive(tx: Tx, id: ConversationId) {
       const state = await tx.doc(Routines, id);

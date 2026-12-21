@@ -384,6 +384,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const databasePath = resolve(options.dataDir, 'durable.sqlite');
   const readSessionInfo = createSessionInfoReader(databasePath, providers.recordedModel);
   settings({ thinkingLevel: agent.thinkingLevel });
+  const restartLimit = 3;
   const harness = await Harness.open(await openNodeSqliteStorage(databasePath), {
     models: providers.models, registry, setTimer: wallClockTimer,
     // Pi never runs a faulted task again, such as a routine alarm. Log it and a task's own error report, without user content.
@@ -408,7 +409,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             || message.content.some(block => block.type === 'text' && block.text.length > 0);
         }
       },
-      restartLimit: 3, toolExecution: 'sequential', contextRetentionMs: 60_000
+      restartLimit, toolExecution: 'sequential', contextRetentionMs: 60_000
     }
   }, context);
 
@@ -1265,7 +1266,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       await interruptLocations(workspaceLocations.filter(id => !preferences.enabled.includes(id)));
     }
     await exclusive(async () => {
-      const { submissions } = await harness.inspect(context);
+      const { tasks, submissions } = await harness.inspect(context);
+      await routines.recover(harness, tasks, restartLimit);
       const queued = new Set<ConversationId>();
       for (const input of submissions) {
         track(input);
