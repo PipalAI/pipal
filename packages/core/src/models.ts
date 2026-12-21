@@ -175,7 +175,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
   function catalog(): ModelInfo[] {
     return models.getModels().map(model => ({
       id: `${model.provider}/${model.id}`, provider: model.provider,
-      name: model.provider === 'faux' ? 'Local echo' : model.name,
+      name: model.provider === 'faux' ? 'Local echo' : model.provider === 'openrouter' ? 'OpenRouter · ' + model.name : model.name,
       reasoning: model.reasoning, supportsImages: model.input.includes('image'), thinkingLevels: getSupportedThinkingLevels(model)
     }));
   }

@@ -12,8 +12,8 @@
     { id: 'yolo', name: 'YOLO in this chat' }
   ];
   let {
-    agent, models, activeModel, model, thinkingLevel, disabled, usingChatGPTPlan,
-    location, locations, workspaceUnavailable, project, projectLocked, yolo, change, onopen
+    agent, models, activeModel, model, thinkingLevel, disabled, chatGPT,
+    location, locations, workspaceUnavailable, project, selected, yolo, change, onopen
   }: {
     agent?: AgentInfo;
     models: ModelInfo[];
@@ -21,14 +21,14 @@
     model: string;
     thinkingLevel: ThinkingLevel | null;
     disabled: boolean;
-    usingChatGPTPlan: boolean;
+    chatGPT: boolean;
     location?: WorkspaceChoice;
     locations: Choice[];
     workspaceUnavailable: boolean;
     project?: string;
-    projectLocked: boolean;
+    selected: string;
     yolo?: boolean;
-    change: (patch: ConversationPatch) => void;
+    change: (patch: ConversationPatch) => Promise<void>;
     onopen: () => void;
   } = $props();
 
@@ -40,12 +40,43 @@
   let trigger: HTMLButtonElement;
   let panel: HTMLDivElement;
   let visible = $state(false);
+  let review = $state<{ chat: string; from: string; to: string }>();
+  let target = $derived(review && review.chat === selected && review.from === model
+    ? models.find(item => item.id === review?.to) : undefined);
+  let cancel = $state<HTMLButtonElement>();
+  function account(provider: string) {
+    switch (provider) {
+      case 'openai': return chatGPT ? 'ChatGPT' : 'OpenAI API';
+      case 'anthropic': return 'Claude API';
+      case 'google': return 'Gemini API';
+      case 'openrouter': return 'OpenRouter';
+      case 'deepseek': return 'DeepSeek API';
+      default: return provider;
+    }
+  }
+  async function selectModel(id: string) {
+    const provider = id.split('/', 1)[0];
+    if (!selected || provider === 'faux' || provider === model.split('/', 1)[0]) {
+      await change({ model: id });
+      return;
+    }
+    review = { chat: selected, from: model, to: id };
+    await tick();
+    cancel?.focus({ preventScroll: true });
+  }
+
+  async function finishReview(next?: ModelInfo) {
+    review = undefined;
+    if (next) await change({ model: next.id });
+    await tick();
+    if (panel.matches(':popover-open')) await open();
+  }
   let access = $derived(projectAccess(agent, location));
-  let canName = $derived(!projectLocked && !!access?.canCreateProjects);
+  let canName = $derived(!selected && !!access?.canCreateProjects);
   let hasWorkspace = $derived(!!location && location !== 'none');
   let destination = $derived(location && workspaceLabel(location, project));
   let projectNames = $derived.by(() => {
-    if (projectLocked) return project ? [project] : [];
+    if (selected) return project ? [project] : [];
     const projects = access?.projects ?? [];
     return canName ? [defaultDevelopmentProject, ...projects.filter(id => id !== defaultDevelopmentProject)] : projects;
   });
@@ -112,10 +143,22 @@
 </button>
 <div bind:this={panel} id={panelId} popover="auto" class="runtime-panel" role="dialog" aria-label="Runtime settings" aria-describedby={panelId + '-hint'}
   onbeforetoggle={event => {
+    review = undefined;
     visible = event.newState === 'open';
     if (visible) onopen();
   }}>
-  {#if visible}{@render controls()}{/if}
+  {#if visible && target}
+    <div class="review">
+      <h2>Switch to {target.name}?</h2>
+      <p id={panelId + '-hint'}>Future replies and scheduled prompts can send earlier messages, files and tool results to {account(target.provider)}.</p>
+      <div>
+        <button type="button" bind:this={cancel} onclick={() => finishReview()}>Cancel</button>
+        <button type="button" class="primary" {disabled} onclick={() => finishReview(target)}>Switch to {account(target.provider)}</button>
+      </div>
+    </div>
+  {:else if visible}
+    {@render controls()}
+  {/if}
 </div>
 
 {#snippet controls()}
@@ -151,7 +194,7 @@
   {:else if projectNames.length}
     {@render field('Project', project ?? '', projectNames.map(id => ({ id, name: id })), project => change({ project }))}
   {/if}
-  {@render field('Model', model, models, model => change({ model }))}
+  {@render field('Model', model, models, selectModel)}
   {#if levels.length}
     {@render field('Thinking', thinkingLevel ?? '', thinkingOptions, id => change({ thinkingLevel: levels.find(level => level === id) ?? null }))}
   {/if}
@@ -162,8 +205,10 @@
       <p class="project-hint" id={panelId + '-local'}>YOLO skips approval for edits and commands. {localShellHint}</p>
     {/if}
   {/if}
-  {#if usingChatGPTPlan}
+  {#if activeModel?.provider === 'openai' && chatGPT}
     <p class="plan-usage">Using ChatGPT plan · <ChatGPTUsage/></p>
+  {:else if activeModel && activeModel.provider !== 'faux'}
+    <p class="plan-usage">{account(activeModel.provider)} billing</p>
   {/if}
 {/snippet}
 
@@ -202,7 +247,11 @@
     }
   }
   .panel-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:13px; }
-  .panel-heading h2 { font-size:.8125rem; line-height:1.5; font-weight:700; }
+  .review { display:grid; gap:.6rem; overflow-wrap:anywhere; }
+  .review p { color:var(--muted); }
+  .review > div { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; margin-top:.25rem; }
+  .review button { min-height:var(--composer-control); }
+  .review h2, .panel-heading h2 { font-size:.8125rem; line-height:1.5; font-weight:700; }
   .panel-heading p { margin-top:2px; font-size:.72rem; line-height:1.45; color:var(--muted); }
   .panel-heading button {
     flex:none; display:grid; place-items:center; width:var(--composer-control); height:var(--composer-control); padding:0;

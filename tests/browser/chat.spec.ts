@@ -2840,8 +2840,27 @@ test.describe('conversation settings', () => {
     await sendMessage(page, 'Keep this message.');
     await expect(page.locator('.markdown')).toHaveText('Local echo: Keep this message.');
     await trigger.click();
+    const patches: unknown[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PATCH' && request.url().includes('/conversations/')) patches.push(request.postDataJSON());
+    });
     await model.selectOption({label:'GPT-5.4'});
+    const cancel = panel.getByRole('button', {name:'Cancel', exact:true});
+    await expect(cancel).toBeFocused();
+    await expect(panel).toContainText('scheduled prompts');
+    await cancel.click();
+    await expect(model).toBeFocused();
+    await expect(model).toHaveValue('faux/faux-1');
+    await model.selectOption({label:'GPT-5.4'});
+    await page.keyboard.press('Escape');
+    await trigger.click();
+    await expect(model).toHaveValue('faux/faux-1');
+    expect(patches).toEqual([]);
+    await model.selectOption({label:'GPT-5.4'});
+    await panel.getByRole('button', {name:'Switch to OpenAI API'}).click();
     await expect(thinking).toBeEnabled();
+    expect(patches).toEqual([{model:'openai/gpt-5.4',expectedModel:'faux/faux-1'}]);
+    await expect(panel).toContainText('OpenAI API billing');
     await thinking.selectOption({label:'High'});
     await expect(thinking).toHaveValue('high');
     await page.reload();

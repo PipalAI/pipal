@@ -232,6 +232,9 @@ export class ChatWorkspace {
       if (patch.location !== undefined) this.error = '';
       return;
     }
+    if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
+      patch = { ...patch, expectedModel: this.runtime.model };
+    }
     if (patch.location !== undefined || (patch.yolo !== undefined && this.runtime.managed)) {
       patch = { ...patch, workspaceRevision: this.runtime.row?.workspaceRevision ?? 0 };
     }

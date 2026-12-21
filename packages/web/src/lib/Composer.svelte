@@ -222,7 +222,7 @@
       <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
         onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}
         location={workspaceChoice === 'none' && !runtime.managed ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
-        {project} projectLocked={!!selected} {yolo} {change} {usingChatGPTPlan}/>
+        {project} {selected} {yolo} {change} chatGPT={provider.connected}/>
       {#if !selected}{@render workspacePicker()}{/if}
       <div class="extension-actions">{@render children()}</div>
       <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>

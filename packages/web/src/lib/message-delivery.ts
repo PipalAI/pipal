@@ -59,6 +59,8 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     if (chat.workspaceRevision) return 'changed workspaces';
     if (drafts.has(chat.id)) return 'already has a draft';
     if (chat.messages.length) return 'has messages';
+    if (chat.model.split('/', 1)[0] !== settings.model.split('/', 1)[0]) return 'uses a different provider';
+    if (chat.model !== creation.model && chat.model !== settings.model) return 'changed models';
   }
   let snapshot: ConversationSnapshot | undefined;
   try {
@@ -76,7 +78,7 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     if (drafts.get('') !== pending) return;
     // Apply any model or approval changes made before retrying to the recovered chat.
     if ((changed || snapshot.yolo && !settings.yolo) && !conflictWith(snapshot)) {
-      const patch = changed ? { model: settings.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
+      const patch = changed ? { model: settings.model, expectedModel: snapshot.model, thinkingLevel: settings.thinkingLevel, yolo: settings.yolo }
         : { yolo: false };
       const path = 'conversations/' + snapshot.id;
       snapshot = await sendRequest(sendTimeout, setupTimeoutMessage, signal =>

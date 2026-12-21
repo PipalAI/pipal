@@ -119,7 +119,7 @@ For API-key access with OpenAI Platform billing, set `runtime.openai_model` to i
 
 To use DeepSeek, set `deepseek_model = "deepseek-flash"` under `[runtime]` and supply `DEEPSEEK_API_KEY` in the host process environment. After restarting, select DeepSeek in the composer. This configuration works alongside ChatGPT sign-in or an OpenAI API-key model. DeepSeek Flash supports hosted web search through Pi’s Chat Completions adapter. Pipal also accepts `deepseek-v4-pro` for chat, with hosted search disabled on that model. [DeepSeek web tools](https://api-docs.deepseek.com/guides/web_tools/)
 
-For new chats, Pipal prefers the connected ChatGPT model, then the configured OpenAI or DeepSeek model, then the first entry in `api_models`. Without any of these, it uses Local echo. Changing the default leaves existing chats and populated drafts on their selected models. Choose a replacement in Runtime if a model becomes unavailable.
+For new chats, Pipal prefers the connected ChatGPT model, then the configured OpenAI or DeepSeek model, then the first entry in `api_models`. Without any of these, it uses Local echo. Changing the default leaves existing chats and populated drafts on their selected models. Choose a replacement in Runtime if a model becomes unavailable. When an existing chat would move to another remote provider, review the destination and confirm the switch. Choosing Local echo keeps subsequent replies on the host.
 
 ### Parallel delegation
 

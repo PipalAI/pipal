@@ -6,7 +6,7 @@ import { Drafts } from '../src/lib/drafts';
 import { createConversation, postMessage } from '../src/lib/message-delivery';
 
 const drafts = new Drafts();
-const settings = { model: 'first', thinkingLevel: null, yolo: false };
+const settings = { model: 'test/first', thinkingLevel: null, yolo: false };
 const creation = { ...settings, requestId: 'lost', title: 'Original' };
 const draft = { text: 'Edited', attachments: [], creation };
 
@@ -44,16 +44,17 @@ it('retains the original chat and workspace after a stalled create and follow-up
   drafts.set('', { text: 'Original', attachments: [{ kind: 'text', name: 'memo.txt', text: 'Notes' }] });
   const { request, stall, timeout } = mockDelivery();
   request.mockImplementationOnce(stall())
-    .mockResolvedValueOnce(Response.json({ id: 'chat', messages: [] }))
+    .mockResolvedValueOnce(Response.json({ id: 'chat', model: settings.model, messages: [] }))
     .mockImplementationOnce(stall(200));
   const target = { ...settings, location: 'ssh' as const, project: 'app' };
   await expect(createConversation(drafts, drafts.get('')!, target, 0)).rejects.toThrow('Chat setup timed out');
   expect(request).toHaveBeenCalledOnce();
   const original = drafts.get('')!.creation;
   expect(original).toMatchObject({ ...target, requestId: expect.any(String) });
-  await expect(createConversation(drafts, drafts.get('')!, { ...target, model: 'second' }, 0)).rejects.toThrow('Chat setup timed out');
+  await expect(createConversation(drafts, drafts.get('')!, { ...target, model: 'test/second' }, 0)).rejects.toThrow('Chat setup timed out');
   expect(request.mock.calls[1][1]?.body).toBe(request.mock.calls[0][1]?.body);
   expect(request.mock.calls[2][1]?.method).toBe('PATCH');
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({ expectedModel: settings.model, model: 'test/second' });
   expect(timeout.mock.calls).toEqual([[30_000], [30_000], [30_000]]);
   expect(drafts.get('')?.creation).toEqual(original);
   expect(drafts.has('chat')).toBe(false);
@@ -70,7 +71,7 @@ it.each(['text', 'workspace', 'model', 'approval', 'attachment'])('checks an edi
   if (change === 'text') edited.text = 'New';
   if (change === 'workspace') next.project = 'app';
   if (change === 'approval') next.yolo = true;
-  if (change === 'model') next.model = 'second';
+  if (change === 'model') next.model = 'test/second';
   if (change === 'attachment') edited.attachments = [{ kind: 'text', name: 'report.md', text: 'New' }];
   drafts.set('', edited);
   await expect(createConversation(drafts, edited, next, 0)).rejects.toThrow('Check recent chats');
@@ -127,20 +128,31 @@ it('starts over only on request after a first-send conflict', async () => {
 it('keeps both drafts if retrying a lost creation reply finds a chat with its own draft', async () => {
   drafts.set('', draft);
   drafts.set('chat', { text: 'Separate draft', attachments: [] });
-  const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'chat', messages: [] }));
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'chat', model: settings.model, messages: [] }));
   vi.stubGlobal('fetch', request);
-  const result = await createConversation(drafts, draft, { ...settings, model: 'second' });
+  const result = await createConversation(drafts, draft, { ...settings, model: 'test/second' });
   expect(result?.error).toContain('already has a draft');
   expect(request).toHaveBeenCalledOnce();
   expect(drafts.get('')).toEqual({ text: 'Edited', attachments: [] });
   expect(drafts.get('chat')?.text).toBe('Separate draft');
 });
 
+it('never switches a recovered chat to another provider automatically', async () => {
+  drafts.set('', draft);
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({ id: 'chat', model: settings.model, messages: [] }));
+  const result = await createConversation(drafts, draft, { ...settings, model: 'other/first' });
+  expect(result?.error).toContain('different provider');
+  expect(request).toHaveBeenCalledOnce();
+  expect(drafts.get('')?.text).toBe('Edited');
+  expect(drafts.get('')?.creation).toBeUndefined();
+});
+
 it('keeps the original creation key when updating the recovered chat fails', async () => {
   drafts.set('', draft);
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ id: 'chat', messages: [] }))
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ id: 'chat', model: settings.model, messages: [] }))
     .mockResolvedValueOnce(Response.json({}, { status: 400 })));
-  await expect(createConversation(drafts, draft, { ...settings, model: 'second' })).rejects.toMatchObject({ status: 400 });
+  await expect(createConversation(drafts, draft, { ...settings, model: 'test/second' })).rejects.toMatchObject({ status: 400 });
   expect(drafts.get('')?.creation).toEqual(creation);
   expect(drafts.has('chat')).toBe(false);
 });
