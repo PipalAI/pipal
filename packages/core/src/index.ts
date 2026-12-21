@@ -212,7 +212,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   const registry = createRegistry();
-  const turnBudget = createTurnContext(() => harness, workspace?.extensions, armExtensionInput);
+  const turnBudget = createTurnContext(() => harness, workspace?.extensions);
   registry.install(turnBudget);
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
@@ -802,6 +802,26 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   type Budget = { conv: Conversation; inputs: Set<SubmissionId>; cancel?: () => void };
   const budgets = new Map<ConversationId, Budget>();
   let closed: Promise<void> | undefined;
+  // A tool or task may admit follow-ups directly through Pi and block before the
+  // next provider request. Check after any Pipal admission has armed its own input.
+  if (extensions.some(ext => ext.tools?.length || ext.tasks?.length)) harness.observeCommits({
+    advance({ changes }) {
+      for (const change of changes) {
+        if (change.type !== 'submission' || change.value.type !== 'input') continue;
+        const { status, id, conversationId } = change.value;
+        if (status !== 'queued' && status !== 'placed') continue;
+        void exclusive(async () => {
+          const budget = budgets.get(conversationId);
+          if (closed || budget?.inputs.has(id)) return;
+          if (budget) return arm(budget.conv, id);
+          if (!(await harness.snapshot(Chat, conversationId, context))?.deadline) return;
+          const conv = await harness.conversation(conversationId, context);
+          if (conv) await arm(conv, id);
+        });
+      }
+    },
+    end() {}
+  });
   function beginRun(meta: Metadata, timeoutMs: number) {
     meta.deadline = clock.now() + timeoutMs;
     delete meta.timeLimit;
@@ -928,15 +948,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
     }, context);
   }
-  // An extension may start its own follow-up directly through Pi, even after a receipt settled.
-  function armExtensionInput(id: ConversationId, input: SubmissionId) {
-    if (budgets.get(id)?.inputs.has(input)) return;
-    void exclusive(async () => {
-      if (closed || budgets.get(id)?.inputs.has(input)) return;
-      const conv = await harness.conversation(id, context);
-      if (conv) await arm(conv, input);
-    }).catch(() => { /* Store errors end the harness. */ });
-  }
   async function arm(conv: Conversation, submissionId: SubmissionId) {
     await armAndReadEntry(conv, submissionId);
   }
@@ -944,6 +955,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const submission = await harness.submission(submissionId, context);
     if (!submission || closed) return;
     const budget: Budget = budgets.get(conv.id) ?? { conv, inputs: new Set() };
+    if (budget.inputs.has(submissionId)) return;
     budget.inputs.add(submissionId);
     budgets.set(conv.id, budget);
     const disarm = () => {

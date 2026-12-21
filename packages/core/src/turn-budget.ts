@@ -99,8 +99,7 @@ async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }
   if (context) return header + context;
 }
 
-export function createTurnContext(harness: () => Harness, workspace: readonly string[] = [],
-  onInput?: (id: ConversationId, input: SubmissionId) => void) {
+export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
   return defineExtension({
     name: 'pipal.turn-budget',
     // Pi replays changed sections independently. Keep a switch or trip from repeating the agent instructions.
@@ -145,7 +144,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
     }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
-        const { available, modelId, thinkingLevel, earlier, limit, input } = await harness().commit(async tx => {
+        const { available, modelId, thinkingLevel, earlier, limit } = await harness().commit(async tx => {
           const chat = await tx.doc(Chat, id);
           const { run } = await tx.doc(LiveDoc, id);
           const { maxTurns, model, thinkingLevel } = await tx.doc(AgentDoc, id);
@@ -156,10 +155,8 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           const earlier = chat.interactive && run?.taskId === api.taskId && (run.turns > 0 || run.inputs.length > 1)
             ? await earlierInstructions(tx, id, run, chat.attachmentInput) : undefined;
           const limit = earlier && model ? api.models.getModel(model.provider, model.modelId)?.contextWindow : undefined;
-          const input = chat.deadline && run?.taskId === api.taskId ? run.inputs.at(-1) : undefined;
-          return { input, earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
+          return { earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);
-        if (input !== undefined) onInput?.(id, input);
         const request = messages.slice();
         if (modelId) {
           // Keep Pi's leading tool declarations and a stable prefix across turns. Only the request sees this section.

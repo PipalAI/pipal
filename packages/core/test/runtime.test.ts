@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
-  AgentDoc, GenerationTask, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
+  AgentDoc, GenerationTask, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook, section,
   type AgentChange, type Conversation, type ConversationId
 } from '@earendil-works/pi-durable';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
@@ -62,6 +62,10 @@ async function decide(runtime: PipalRuntime, id: string, allow: boolean) {
 }
 const running = (runtime: PipalRuntime, id: string) =>
   until(runtime, id, 'running command', state => state.liveTools.find(tool => tool.name === 'bash' && tool.status === 'running'));
+async function waitForAbort(signal?: AbortSignal) {
+  if (signal && !signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+}
+
 // Test tools gated like the isolated project tools. The command "slow" runs until its run ends.
 function workspaceTool() {
   const calls: string[] = [];
@@ -72,7 +76,7 @@ function workspaceTool() {
       name: 'bash', description: 'Run a command in the test workspace.', parameters: obj({ command: str() }), replay: 'unsafe',
       async execute({ command }, _api, ctx) {
         calls.push(command);
-        if (command === 'slow') await new Promise(resolve => ctx.abortSignal?.addEventListener('abort', resolve, { once: true }));
+        if (command === 'slow') await waitForAbort(ctx.abortSignal);
         return { usage: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
           cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } } };
       }
@@ -901,7 +905,7 @@ it('withdraws queued steering when Stop interrupts an afterRun hook after the an
       if (!hold) return;
       hold = false;
       saved.resolve();
-      if (!ctx.abortSignal?.aborted) await new Promise(resolve => ctx.abortSignal?.addEventListener('abort', resolve, { once: true }));
+      await waitForAbort(ctx.abortSignal);
       return undefined;
     }
   })] });
@@ -1696,6 +1700,32 @@ it.each(['user', 'extension'])('keeps the shared deadline when a tool ends the t
   await clock.advance(120_000);
   await runtime.approveWorkspace(id, request.taskId, true, request.park);
   await until(runtime, id, 'new run', s => next && s.steering?.inputId === next ? s.partial || undefined : undefined);
+  await clock.advance(120_000);
+  expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+});
+
+it('times out a Pi follow-up even when a prompt section blocks before generation', async () => {
+  const clock = manualClock();
+  const blocked = Promise.withResolvers<void>();
+  let queued = false;
+  const extension = defineExtension({ name: 'test.next', tools: [defineTool({
+    name: 'next', description: 'Request a follow-up.', parameters: obj({}), replay: 'unsafe',
+    async execute(_args, api, ctx) {
+      const conv = await api.conversation(api.conversationId, ctx);
+      await conv!.submit({ type: 'input', content: 'Continue', whenBusy: 'steer' }, ctx);
+      queued = true;
+      return { control: { terminate: true } };
+    }
+  })], sections: [section('slow', async (_input, ctx) => {
+    if (!queued) return;
+    blocked.resolve();
+    await waitForAbort(ctx.abortSignal);
+  })] });
+  const runtime = await open({ extensions: [extension], clock, runTimeoutMs: 60_000,
+    mockResponse: () => fauxAssistantMessage(fauxToolCall('next', {}), { stopReason: 'toolUse' }) });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Start', 'first');
+  await blocked.promise;
   await clock.advance(120_000);
   expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
 });
