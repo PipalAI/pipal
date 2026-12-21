@@ -238,10 +238,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const workers = createWorkers({
     maxWorkers: maxConcurrentRuns, now: clock.now,
     authorize: authorizeDelegate, prepare: prepareChild,
-    async beginBudget(tx, id, parent) {
+    async beginBudget(tx, id, parent, parentId) {
       const meta = await tx.doc(Chat, id);
       meta.timezone = parent.timezone;
-      await configure(tx, id, workerSettings(meta));
+      // Pi copies the parent's model at creation. A follow-up may be on a different provider.
+      const owner = await tx.doc(AgentDoc, parentId);
+      const changed = selectedModel(owner) !== selectedModel(await tx.doc(AgentDoc, id));
+      await configure(tx, id, { ...workerSettings(meta),
+        ...(changed && { model: owner.model, thinkingLevel: owner.thinkingLevel ?? null }) });
       beginRun(meta, workerTimeoutMs);
     },
     finishWait: id => exclusive(() => checkRunDeadline(id))
@@ -715,11 +719,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   async function patch(id: string, patch: ConversationPatch) {
     const conv = await writable(id);
+    if (patch.expectedModel !== undefined && patch.model === undefined && patch.thinkingLevel === undefined) {
+      throw new RuntimeError(400, 'Use expectedModel when changing model or thinking settings.');
+    }
     if (patch.location !== undefined) return switchWorkspace(conv, patch.location, patch);
     // Archiving pauses the chat's routines. A chat without routines keeps no routines document.
     const pause = async (tx: Tx) => { if ((await tx.doc(Chat, conv.id)).archived) await routines.archive(tx, conv.id); };
     const scheduled = patch.archived === true && await hasRoutines(harness, conv.id);
-    await conv.commit(async tx => {
+    const switched = await conv.commit(async tx => {
+      let modelChanged = false;
       const meta = await tx.doc(Chat, conv.id);
       checkWorkspaceRevision(meta, patch.workspaceRevision);
       if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project.');
@@ -732,7 +740,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if ((await tx.doc(LiveDoc, conv.id)).run) throw new RuntimeError(409, 'Wait for this run to finish before changing settings.');
         if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
           const agent = await tx.doc(AgentDoc, conv.id);
-          const modelId = patch.model ?? selectedModel(agent);
+          const current = selectedModel(agent, patch.expectedModel);
+          const modelId = patch.model ?? current;
+          modelChanged = modelId !== current;
+          if (modelChanged && activeDelegations(meta).length) {
+            throw new RuntimeError(409, 'Finish or cancel all delegated tasks before switching models.');
+          }
           await configure(tx, conv.id, modelSettings(modelId, patch.thinkingLevel, agent.thinkingLevel));
         }
         if (patch.yolo !== undefined) {
@@ -744,7 +757,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         }
       }
       if (scheduled) await pause(tx);
+      return modelChanged;
     }, context);
+    if (switched || patch.title !== undefined || patch.archived) titleRequests.get(conv.id)?.abort();
     // A routine created while the chat was being archived is paused too.
     if (patch.archived && !scheduled && await hasRoutines(harness, conv.id)) await conv.commit(pause, context);
     return currentSnapshot(conv);
@@ -909,7 +924,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }).catch(() => { /* Store errors end the harness. */ }), Math.max(1, at - clock.now()));
     budget.timer = { at, cancel };
   }
+  const titleRequests = new Map<ConversationId, AbortController>();
   async function updateTitle(conv: Conversation, answerId: EntryId, entry: EntryId, model: ReturnType<typeof getModel>) {
+    const modelId = `${model.provider}/${model.id}`;
     const job = await conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
       if (meta.autoTitleTurns === undefined || meta.autoTitleTurns >= 5) return;
@@ -917,6 +934,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!assistant || cutoff) return;
       const turn = ++meta.autoTitleTurns;
       if (meta.archived || (turn !== 1 && turn !== 5)) return;
+      if (selectedModel(await tx.doc(AgentDoc, conv.id)) !== modelId) return;
       const answer = contentText(assistant.content).trim();
       if (!answer) return;
       // End at this prompt so even a long tool run can't push it out of the window.
@@ -926,12 +944,20 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       return { turn, title: meta.title, prompts, answer: answer.slice(0, 800) };
     }, context);
     if (!job || closed) return;
-    const candidate = await providers.generateTitle(model, job.title, job.prompts, job.answer);
-    if (!candidate || closed) return;
+    // Provider setup can still be pending when the chat becomes idle and the user switches models.
+    const request = new AbortController();
+    titleRequests.get(conv.id)?.abort();
+    titleRequests.set(conv.id, request);
+    const candidate = await providers.generateTitle(model, job.title, job.prompts, job.answer, request.signal).finally(() => {
+      if (titleRequests.get(conv.id) === request) titleRequests.delete(conv.id);
+    });
+    if (!candidate || closed || request.signal.aborted) return;
     await conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
       // A rename removes the counter, even if the user saved identical text.
-      if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
+      if (!meta.archived && meta.autoTitleTurns === job.turn && selectedModel(await tx.doc(AgentDoc, conv.id)) === modelId) {
+        meta.title = candidate;
+      }
     }, context);
   }
 

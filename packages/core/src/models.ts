@@ -215,7 +215,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     cancelCatalogRefresh();
     await credentials?.drain();
   }
-  async function generateTitle(model: Model<Api>, title: string, prompts: string[], answer: string) {
+  async function generateTitle(model: Model<Api>, title: string, prompts: string[], answer: string, signal: AbortSignal) {
     const [effort] = getSupportedThinkingLevels(model);
     const result = await models.completeSimple(model, {
       systemPrompt: 'Write a specific 3–7 word sidebar title in the user’s language for the main task or topic. ' +
@@ -224,7 +224,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
       messages: [{ role: 'user', content: JSON.stringify({ title, prompts, answer }), timestamp: Date.now() }]
     }, {
       reasoning: effort === 'off' ? undefined : effort, maxTokens: 128, maxRetries: 0,
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)])
+      signal: AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(15_000)])
     });
     const candidate = contentText(result.content).trim();
     if (result.stopReason === 'stop' && candidate && candidate !== 'KEEP' && candidate.length <= 72 &&

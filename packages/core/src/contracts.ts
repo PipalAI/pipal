@@ -306,7 +306,11 @@ export interface ConversationInput {
   location?: WorkspaceChoice;
   yolo?: boolean;
 }
-export interface ConversationPatch extends Omit<ConversationInput, 'autoTitle'> { archived?: boolean; workspaceRevision?: number }
+export interface ConversationPatch extends Omit<ConversationInput, 'autoTitle'> {
+  archived?: boolean;
+  expectedModel?: string;
+  workspaceRevision?: number;
+}
 
 // Format characters (bidi controls, zero-width characters), line and paragraph separators,
 // non-ASCII whitespace, and controls other than newline and tab.

@@ -31,7 +31,7 @@ export function createWorkers(options: {
   maxWorkers: number; now(): number;
   authorize(tx: Tx, parent: ConversationId): Promise<void>;
   prepare(tx: Tx, parentId: ConversationId, parent: Metadata, child: ConversationId, title: string): Promise<void>;
-  beginBudget(tx: Tx, child: ConversationId, parent: Metadata): Promise<void>;
+  beginBudget(tx: Tx, child: ConversationId, parent: Metadata, parentId: ConversationId): Promise<void>;
   finishWait(parent: ConversationId): Promise<void>;
 }) {
   const key = (w: Worker) => String(w.generation);
@@ -68,7 +68,7 @@ export function createWorkers(options: {
           try {
             await options.authorize(tx, task.conversationId);
             if (!child || !w.prompt) throw new Error('Delegated task assignment is unavailable.');
-            await options.beginBudget(tx, w.child, parent);
+            await options.beginBudget(tx, w.child, parent, task.conversationId);
             w.submission = await child.admit(tx, { type: 'input', content: w.prompt, requestId: 'delegate:' + key(w),
               whenBusy: 'reject', notify: { taskId: task.id, key: key(w) } });
           } catch (error) {

@@ -69,7 +69,7 @@ const conversation = compileRequest(obj({
   ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid),
   firstMessage: opt(obj({ text: str(), timezone: opt(timezone) }))
 }));
-const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, archived: opt(bool()) }), minProperties: 1 });
+const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, expectedModel, archived: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
   workspaceRevision, expectedModel, steerId: opt(taskId),
   text: str(),

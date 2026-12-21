@@ -178,6 +178,10 @@ it('checks trimmed names, strict patches and unique RFC UUIDs', async () => {
     const rejected = await request('PATCH', path, input);
     expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
   }
+  const model = 'faux/faux-1';
+  expect((await request('PATCH', path, { expectedModel: model })).status).toBe(400);
+  expect((await request('PATCH', path, { model, expectedModel: 'stale/model' })).status).toBe(409);
+  expect((await request('PATCH', path, { model, expectedModel: model })).status).toBe(200);
   for (const attachments of [[{ name: 'invalid', text: 1 }], ['00000000-0000-4000-7000-000000000000']]) {
     const rejected = await request('POST', path + '/messages', { text: 'hello', requestId: 'test', attachments });
     expect([rejected.status, await rejected.json()]).toEqual([400, { error: 'Invalid request fields.' }]);
