@@ -16,7 +16,7 @@ import { readAssistant } from './message-delivery.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineDeadline, routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, requireToolChat, revealControls, workspacePin, type WorkspacePin } from './chat.ts';
 import { topLevelPages } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
@@ -407,6 +407,7 @@ export function createRoutines(options: {
     if (conversation.owner) throw new RuntimeError(409, 'Use the parent conversation to manage routines.');
   }
   async function mutate(api: ToolExecutionApi, ctx: Context, apply: Change, removed?: string) {
+    await requireToolChat(api, ctx);
     return api.commit(async tx => {
       await authorize(tx, api.conversationId);
       const receipt = await tx.doc(ToolResult, api.taskId);

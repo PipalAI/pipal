@@ -5,7 +5,7 @@ import {
   type Conversation, type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
-import { Chat, type Metadata } from './chat.ts';
+import { Chat, delegationTask, requireToolChat, type Metadata } from './chat.ts';
 import { readAssistant } from './message-delivery.ts';
 import { RuntimeError } from './errors.ts';
 import { citationNote } from './search-metadata.ts';
@@ -56,7 +56,7 @@ export function createWorkers(options: {
   // Conversation ownership lets children survive a stopped parent response or a disconnected browser.
   // Each supervisor owns exactly one child, and durable request IDs deduplicate admission after a crash.
   const Supervisor = defineTask<null, { phase: 'start' | 'collect' }, null>({
-    name: 'pipal.delegated-task', version: 1, initial: () => ({ phase: 'start' }),
+    name: delegationTask, version: 1, initial: () => ({ phase: 'start' }),
     phases: {
       start: async (task, runtime, ctx) => {
         const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
@@ -132,6 +132,7 @@ export function createWorkers(options: {
   }
   async function assign(api: ToolExecutionApi, ctx: Context, prompt: string, id?: string) {
     if (!prompt.trim() || prompt.length > messageLimit) throw new Error('Supply a task of 1 to ' + messageLimit + ' characters.');
+    await requireToolChat(api, ctx);
     return api.commit(async tx => {
       const receipt = await tx.doc(Assignment, api.taskId);
       const parent = await tx.doc(Chat, api.conversationId);

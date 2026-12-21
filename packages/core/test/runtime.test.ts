@@ -25,7 +25,7 @@ import * as routines from '../src/routines.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
 import { withoutRequestTime } from '../src/request-time.ts';
-import { webArtifactsExtension } from '../src/web-artifacts.ts';
+import { WebArtifactEntry, webArtifactsExtension } from '../src/web-artifacts.ts';
 import { onceIn, runtimeFixture } from './runtime-fixture.ts';
 
 const inputText = (message: { role: string } | undefined) => message?.role === 'user' ? contentText(withoutRequestTime(message as UserMessage)) : '';
@@ -979,6 +979,55 @@ it('reads saved search activity and marks unfinished searches interrupted', asyn
     searches: [searches[0], { ...searches[1], status: 'interrupted' }], sources, calls: []
   });
   expect((await reopened.sessionInfo(id)).messages.toolCalls).toBe(2);
+});
+
+it('keeps inherited Pipal hooks and tools from turning private Pi forks into chats', async () => {
+  using opening = vi.spyOn(Harness, 'open');
+  const children: Conversation[] = [];
+  const extension = defineExtension({ name: 'private', tools: [defineTool({
+    name: 'internal_note', description: 'Save a private note.', parameters: obj({}), replay: 'safe', callers: ['model'],
+    async execute(_, api, ctx) {
+      children.push(await harness.createConversation({ ownership: { kind: 'task', taskId: api.taskId } }, ctx));
+      return { output: [{ type: 'text', text: 'Saved' }] };
+    }
+  })] });
+  const failed: string[] = [];
+  const runtime = await open({ extensions: [extension, webArtifactsExtension], delegationEnabled: true, mockResponse: ctx => {
+    const message = lastMessage(ctx);
+    if (message?.role === 'toolResult' && message.isError) failed.push(message.toolName);
+    const input = inputText(message);
+    const call = input === 'Delegate' ? fauxToolCall('delegate', { task: 'Internal task' })
+      : input === 'Schedule' ? fauxToolCall('create_routine', { name: 'Private', prompt: 'Check', schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } })
+      : input === 'Publish' ? fauxToolCall('publish_web_artifact', { title: 'Private', html: '<p>Internal</p>' })
+      : input === 'Note' ? fauxToolCall('internal_note', {}) : undefined;
+    return call ? fauxAssistantMessage(call, { stopReason: 'toolUse' }) : fauxAssistantMessage('Done.');
+  } });
+  const ctx = BACKGROUND_CONTEXT;
+  const harness: Harness = await opening.mock.results[0].value;
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Note', 'note');
+  await settled(runtime, id);
+  const parent = (await harness.conversation(Number(id) as ConversationId, ctx))!;
+  const at = await parent.commit(tx => tx.latestEntryId(parent.id), ctx);
+  const fork = await parent.fork(at!, { ownership: { kind: 'ownerless' } }, ctx);
+  async function ask(chat: Conversation, content: string) {
+    const job = await chat.submit({ type: 'input', content }, ctx);
+    expect((await job.wait(ctx)).status).toBe('done');
+    await expect(runtime.get(String(chat.id))).rejects.toMatchObject({ status: 404 });
+  }
+  await ask(fork, 'Private');
+  await ask(fork, 'Delegate');
+  await ask(fork, 'Schedule');
+  await ask(fork, 'Note');
+  expect(children).toHaveLength(2);
+  await ask(children[1], 'Note');
+  await ask(children[0], 'Publish');
+  const hidden = await children[0].commit(tx => tx.appendEntry(WebArtifactEntry, children[0].id,
+    { data: { title: 'Hidden', html: '<p>Private</p>' } }), ctx);
+  await expect(runtime.webArtifact(id, String(hidden.id))).rejects.toMatchObject({ status: 404 });
+  expect(failed).toEqual(['delegate', 'create_routine', 'publish_web_artifact']);
+  expect((await runtime.list()).map(item => item.id)).toEqual([id]);
+  expect((await runtime.sessionInfo(id)).specialists).toBeUndefined();
 });
 
 it('keeps a Pi-only conversation private while it runs and across restart', async () => {

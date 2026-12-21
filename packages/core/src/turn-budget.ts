@@ -184,6 +184,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
     }), hook(GenerationTask, {
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
+        if (!await api.snapshot(Chat, id, ctx)) return;
         const { available, modelId, thinkingLevel, earlier, limit } = await harness().commit(async tx => {
           const chat = await tx.doc(Chat, id);
           const { run } = await tx.doc(LiveDoc, id);

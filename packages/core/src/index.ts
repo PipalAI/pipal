@@ -25,7 +25,7 @@ import type {
 import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
-import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
   AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, isAttachmentInput, messages, resumableTask, snapshot, summary,
   topLevelPages, type SpecialistRequests
@@ -209,10 +209,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
   }
   async function delegationParent(tx: Tx, child: ConversationId) {
-    const owner = (await tx.conversation(child))?.owner;
-    if (!owner) return;
-    const meta = await tx.doc(Chat, owner.conversationId);
-    return { id: owner.conversationId, meta, stopping: meta.delegations?.some(task => task.child === child && task.stopping) };
+    const id = await delegateParentId(tx, child);
+    if (!id) return;
+    const meta = await tx.doc(Chat, id);
+    return { id, meta, stopping: meta.delegations?.some(task => task.child === child && task.stopping) };
   }
   function workerSettings(meta: WorkspacePin) {
     return { ...grants(true, boundWorkspace(meta), meta.location),

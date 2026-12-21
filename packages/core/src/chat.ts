@@ -1,4 +1,5 @@
-import { defineDoc, type AgentState, type SubmissionId, type TaskId, type ToolRegistration } from '@earendil-works/pi-durable';
+import type { Context } from '@earendil-works/chord/context';
+import { defineDoc, type AgentState, type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type ToolRegistration, type Tx } from '@earendil-works/pi-durable';
 import type { WebArtifactRef, WorkspaceChoice } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 import type { Worker } from './workers.ts';
@@ -66,3 +67,14 @@ export const Chat = defineDoc<Metadata>({
   initial: () => ({ title: 'New conversation', archived: false, createdAt: 0, deadline: 0 }),
   checkpointWhen: () => true
 });
+
+// Pi forks can inherit our tools and hooks without belonging to Pipal. tx.doc would create a chat.
+export async function requireToolChat(api: ToolExecutionApi, ctx: Context) {
+  if (!await api.snapshot(Chat, api.conversationId, ctx)) throw new Error('This tool requires a Pipal chat.');
+}
+
+export const delegationTask = 'pipal.delegated-task';
+export async function delegateParentId(tx: Tx, id: ConversationId) {
+  const owner = (await tx.conversation(id))?.owner;
+  if (owner && (await tx.task(owner.taskId))?.kind === delegationTask) return owner.conversationId;
+}

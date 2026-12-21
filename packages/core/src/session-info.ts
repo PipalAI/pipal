@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
-import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type Cursor, type EntryId, type EntryRecord, type UsageState } from '@earendil-works/pi-durable';
+import { CompactionEntry, ResetEntry, UsageDoc, type Conversation, type EntryId, type EntryRecord, type UsageState } from '@earendil-works/pi-durable';
 import { createCacheRebilledEstimate, type RecordedModel } from './cache-rebilled.ts';
+import { Chat } from './chat.ts';
 import type { SessionInfo } from './contracts.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { readPages } from './view.ts';
@@ -53,17 +54,12 @@ function readLedger(conversation: Conversation) {
     const models = Object.entries(ledger.models).map(([model, item]) => ({ model, ...usageRow(item) }));
     const tools = Object.entries(ledger.tools).map(([tool, item]) => ({ tool, ...usageRow(item) }));
     const specialists = { count: 0, tokens: 0, cost: 0 };
-    let cursor: Cursor | undefined;
-    do {
-      const page = await tx.scanConversations({ ownerConversationId: conversation.id }, 100, cursor);
-      for (const child of page.items) {
-        const usage = usageTotals(await tx.doc(UsageDoc, child.id));
-        specialists.count++;
-        specialists.tokens += usage.total;
-        specialists.cost += usage.cost;
-      }
-      cursor = page.next;
-    } while (cursor);
+    for (const { child } of (await tx.doc(Chat, conversation.id)).delegations ?? []) {
+      const usage = usageTotals(await tx.doc(UsageDoc, child));
+      specialists.count++;
+      specialists.tokens += usage.total;
+      specialists.cost += usage.cost;
+    }
     return { maxEntryId, usage: usageTotals(ledger), models, tools, specialists };
   }, context);
 }

@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, defineEntry, defineExtension, defineTool, section, type ConversationId, type EntryId, type EntryRecord, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { WebArtifactRef } from './contracts.ts';
-import { Chat } from './chat.ts';
+import { Chat, delegateParentId, requireToolChat } from './chat.ts';
 
 const artifactLimit = 64 * 1024;
 const idPattern = /^[1-9][0-9]{0,15}$/;
@@ -20,8 +20,7 @@ const previewLimits = 'No fetch, external resources, storage, cookies, navigatio
 
 // A delegation tree is a top-level chat and the specialist conversations its tool calls own.
 async function treeRoot(tx: Tx, id: ConversationId) {
-  for (let owner = (await tx.conversation(id))?.owner; owner; owner = (await tx.conversation(id))?.owner) id = owner.conversationId;
-  return id;
+  return await delegateParentId(tx, id) ?? id;
 }
 
 function isArtifact(entry: EntryRecord | undefined) {
@@ -51,7 +50,8 @@ export function artifactMetadata(entry: EntryRecord): WebArtifactRef | undefined
 }
 
 // Both artifact types share revision access checks and one durable publication per tool task.
-function saveArtifact(api: ToolExecutionApi, ctx: Context, data: WebArtifact | FileArtifact) {
+async function saveArtifact(api: ToolExecutionApi, ctx: Context, data: WebArtifact | FileArtifact) {
+  await requireToolChat(api, ctx);
   return api.commit(async tx => {
     const published = await tx.doc(PublishedArtifact, api.taskId);
     if (published.entryId !== undefined) return published.entryId;
@@ -60,7 +60,7 @@ function saveArtifact(api: ToolExecutionApi, ctx: Context, data: WebArtifact | F
       const label = type === FileArtifactEntry ? 'file' : 'artifact';
       throw new Error(`The ${label} to revise was not found in this chat or its delegation.`);
     }
-    const owner = (await tx.conversation(api.conversationId))?.owner;
+    const owner = await delegateParentId(tx, api.conversationId);
     const entry = await tx.appendEntry<WebArtifact | FileArtifact>(type, api.conversationId, { data });
     published.entryId = entry.id;
     if (owner) {
