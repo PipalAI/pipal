@@ -169,7 +169,7 @@ function retrySchedule(retry: { from: number; at: number; error: string }): Retr
 
 export function snapshot(
   meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
-  approvals: ReadonlyMap<ToolSlot, WorkspaceApprovalRequest>, requests: SpecialistRequests,
+  approvalRequest: (meta: Metadata, slot: ToolSlot) => WorkspaceApprovalRequest | undefined, requests?: SpecialistRequests,
   transcript = messages(view.entries)
 ): ConversationSnapshot {
   const live: LiveState = view.docs['pi.live'] ?? {};
@@ -200,7 +200,7 @@ export function snapshot(
       trigger: compactionFailure.trigger, reason: modelFailure(compactionFailure.error).reason } }),
     ...(resumable && { resumableRunId: String(resumable.taskId) }),
     ...(meta.delegations?.length && { delegations: meta.delegations.map(task => {
-      const approvals = task.stopping ? undefined : requests.get(task.child);
+      const approvals = task.stopping ? undefined : requests?.get(task.child);
       return {
         conversationId: String(task.child), assignmentId: String(task.generation), title: task.title,
         status: task.stopping ? 'stopping' as const : approvals?.length ? 'waiting' as const : task.status,
@@ -209,13 +209,13 @@ export function snapshot(
     }) }),
     partial: contentText(partial?.content ?? []),
     ...(searches?.length && { liveSearches: searches }),
-    liveTools: (live.tools ?? []).map(tool => {
-      const request = approvals.get(tool);
+    liveTools: live.tools?.map(tool => {
+      const request = approvalRequest(meta, tool);
       return {
         callId: tool.callId, name: tool.name, status: tool.status, output: tool.name === readArtifactTool ? '' : tool.output ?? '',
         ...(request && { approval: request })
       };
-    }),
+    }) ?? [],
     ...(error && { error }),
     ...(failure?.reason === 'model_error' && { failureReason: modelFailure(failure.detail).reason })
   };

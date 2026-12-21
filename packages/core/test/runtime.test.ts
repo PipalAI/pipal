@@ -2900,8 +2900,9 @@ it('keeps a worker and its approvals across short waits and restarts, then conti
   await runtime.submit(parent.id, 'launch', 'launch');
   const timedWait = await settled(runtime, parent.id);
   expect(timedWait.messages.at(-1)?.text).toContain('waiting');
-  expect(timedWait.delegations?.[0]?.approvals).toHaveLength(1);
-  expect((await runtime.get(handle)).project).toBe('source');
+  const worker = await runtime.get(handle);
+  expect(worker.project).toBe('source');
+  expect(timedWait.delegations?.[0]?.approvals).toStrictEqual([{ name: 'bash', approval: worker.liveTools[0].approval }]);
   await runtime.submit(stranger.id, 'inspect', 'inspect');
   expect((await settled(runtime, stranger.id)).messages.at(-1)?.text).toContain('from this chat');
   await runtime.close();

@@ -372,19 +372,15 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   // A call parked under a previous workspace, or for a host that disabled the tool, is stale. It can still
   // be decided: deny ends it, and approve makes it ask again or fail.
-  function approvalRequests(meta: Metadata, slots: readonly ToolSlot[] = []) {
-    const requests = new Map<ToolSlot, WorkspaceApprovalRequest>();
-    for (const slot of slots) {
-      if (slot.status !== 'sleeping' || slot.taskId === undefined) continue;
-      const request = approvalDetails(slot.details);
-      if (!request) continue;
-      const pin = executionWorkspace(meta);
-      const current = request.workspaceScope === projectScope(pin) && workspaceToolGranted(slot.name);
-      requests.set(slot, { taskId: String(slot.taskId), park: request.park, ...visibleArguments(request.arguments),
-        ...(pin.location && { location: pin.location, workspaceName: workspaceName(pin.location, pin.project) }),
-        ...(!current && { stale: true as const }) });
-    }
-    return requests;
+  function approvalRequest(meta: Metadata, slot: ToolSlot): WorkspaceApprovalRequest | undefined {
+    if (slot.status !== 'sleeping' || slot.taskId === undefined) return;
+    const request = approvalDetails(slot.details);
+    if (!request) return;
+    const pin = executionWorkspace(meta);
+    const current = request.workspaceScope === projectScope(pin) && workspaceToolGranted(slot.name);
+    return { taskId: String(slot.taskId), park: request.park, ...visibleArguments(request.arguments),
+      ...(pin.location && { location: pin.location, workspaceName: workspaceName(pin.location, pin.project) }),
+      ...(!current && { stale: true }) };
   }
   const databasePath = resolve(options.dataDir, 'durable.sqlite');
   const readSessionInfo = createSessionInfoReader(databasePath, providers.recordedModel);
@@ -440,7 +436,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
 
   // Show child approvals even when the parent isn't waiting for the child.
   function activeDelegations(meta: Metadata) {
-    return (meta.delegations ?? []).filter(task => task.status === 'running').map(task => task.child);
+    return meta.delegations?.filter(task => task.status === 'running').map(task => task.child) ?? [];
   }
   async function specialistRequests(children: ConversationId[], watches?: ReadonlyMap<ConversationId, DocumentWatch<LiveState>>) {
     const requests = new Map<ConversationId, { name: string; approval: WorkspaceApprovalRequest }[]>();
@@ -449,9 +445,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const watch = watches?.get(child);
       if (watch && !watch.value.tools?.some(slot => slot.status === 'sleeping')) continue;
       const [chat, live] = await Promise.all([harness.snapshot(Chat, child, context), harness.snapshot(LiveDoc, child, context)]);
-      if (!chat) continue;
-      const approvals = approvalRequests(chat, live?.tools);
-      if (approvals.size) requests.set(child, Array.from(approvals, ([{ name }, approval]) => ({ name, approval })));
+      if (!chat || !live?.tools) continue;
+      const approvals = [];
+      for (const slot of live.tools) {
+        const approval = approvalRequest(chat, slot);
+        if (approval) approvals.push({ name: slot.name, approval });
+      }
+      if (approvals.length) requests.set(child, approvals);
     }
     return requests;
   }
@@ -468,11 +468,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     const ref = (view.docs['pi.agent'] as AgentState).model;
     const limit = ref && providers.recordedModel(ref.provider, ref.modelId)?.contextWindow;
-    const approvals = approvalRequests(meta, (view.docs['pi.live'] as LiveState | undefined)?.tools);
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
-    }, workspaceStatus(meta), approvals, requests ?? await specialistRequests(activeDelegations(meta)), transcript);
+    }, workspaceStatus(meta), approvalRequest, requests, transcript);
   }
   const locationListeners = new Set<() => void>();
   function notifyLocations() {
@@ -523,8 +522,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
               });
             }
           }
-          const requests = await specialistRequests(children, specialists);
-          const key = requests.size ? JSON.stringify([...requests]) : '';
+          const requests = children.length ? await specialistRequests(children, specialists) : undefined;
+          const key = requests?.size ? JSON.stringify([...requests]) : '';
           if (send || key !== shown) {
             shown = key;
             // Keep immutable rows on append so SSE skips projecting and comparing old tool arguments.
@@ -553,7 +552,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const view = await conv.watch(context, { min: transcriptPageSize });
     try {
       const meta = (await harness.snapshot(Chat, conv.id, context))!;
-      return await readSnapshot(conv, meta, view.value);
+      const children = activeDelegations(meta);
+      return await readSnapshot(conv, meta, view.value, children.length ? await specialistRequests(children) : undefined);
     } finally { await view.stop(); }
   }
 
