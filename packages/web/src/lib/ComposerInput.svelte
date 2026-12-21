@@ -150,7 +150,7 @@
   {/if}
   {#if uploading}
     <div class="file-status">
-      <span role="status">{uploading.total > 1 ? `Uploading file ${uploading.current} of ${uploading.total}…` : 'Uploading file…'}</span>
+      <span role="status">{uploading.total > 1 ? `Uploading… ${uploading.completed} of ${uploading.total} complete` : 'Uploading file…'}</span>
       {#key uploading.cancel}
         <button type="button" onclick={uploading.cancel}>Cancel upload</button>
       {/key}

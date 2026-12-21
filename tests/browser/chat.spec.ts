@@ -966,7 +966,7 @@ test('cancels a transfer before sending, then retries only the unfinished file',
   try {
     await send.click();
     await expect.poll(() => transfers).toBe(2);
-    await expect(page.getByText('Uploading file 2 of 2…')).toBeVisible();
+    await expect(page.getByText('Uploading… 1 of 2 complete')).toBeVisible();
     const cancel = page.getByRole('button', {name:'Cancel upload'});
     if (isMobile) await cancel.tap();
     else await cancel.press('Enter');

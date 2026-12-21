@@ -241,7 +241,9 @@ it('reuses acknowledged uploads and the original admission after their replies s
   drafts.set('chat', { text: 'Read these', attachments });
   const { request, stall, timeout } = mockDelivery();
   request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockImplementationOnce(stall(201));
-  await expect(send(drafts, 3)).rejects.toThrow('Uploading two.pdf timed out');
+  const sending = send(drafts, 3);
+  expect(request).toHaveBeenCalledOnce(); // A full-size upload needs the uplink to itself.
+  await expect(sending).rejects.toThrow('Uploading two.pdf timed out');
   expect(request).toHaveBeenCalledTimes(2);
   expect(timeout.mock.calls[1][0]).toBeGreaterThan(180_000);
   expect(attachments[0]).toMatchObject({ uploadId: 'one' });
@@ -290,25 +292,55 @@ it.each(['new', 'existing'])('retries a rejected scan on the confirmed model aft
   expect(restored.has('chat')).toBe(false);
 });
 
+it('saves a late acknowledgement after its peer fails and retries in selection order', async () => {
+  mockStorage();
+  const files = ['one.pdf', 'note.txt', 'two.pdf', 'three.pdf'].map(name => new File(['file'], name));
+  for (const file of [files[0], files[2]]) vi.spyOn(file, 'size', 'get').mockReturnValue(512 * 1024);
+  drafts.set('chat', { text: 'Read these', attachments: await Promise.all(files.map(readAttachment)) });
+  const { request, timeout } = mockDelivery();
+  const late = Promise.withResolvers<Response>();
+  request.mockResolvedValueOnce(Response.json({ error: 'Busy' }, { status: 429 })).mockReturnValueOnce(late.promise);
+  const sending = send(drafts);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(timeout.mock.calls).toEqual([[56_000], [56_000]]); // A shared 40 KiB/s uplink.
+  setTimeout(() => late.resolve(Response.json({ id: 'two' })), 0);
+  await expect(sending).rejects.toThrow('Busy');
+  expect(request).toHaveBeenCalledTimes(2);
+  const restored = new Drafts();
+  restored.restore();
+  expect(restored.get('chat')?.attachments[2]).toMatchObject({ uploadId: 'two' });
+
+  request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockResolvedValueOnce(Response.json({ id: 'three' }))
+    .mockImplementationOnce(accepted('1.0'));
+  await expect(send(drafts)).resolves.toMatchObject({ messageId: '1.0' });
+  expect(request.mock.calls[2][1]?.body).toBe(files[0]);
+  expect(request.mock.calls[3][1]?.body).toBe(files[3]);
+  expect(JSON.parse(String(request.mock.lastCall![1]?.body)).attachments).toEqual([
+    'one', { name: 'note.txt', text: 'file' }, 'two', 'three'
+  ]);
+});
+
 it.each(['aborted', 'completed'])('stops a cancelled send and preserves acknowledged files (last upload %s)', async outcome => {
   mockStorage();
   const files = ['one.pdf', 'note.txt', 'two.pdf'].map(name => new File(['file'], name));
   const original = { text: 'Read both', attachments: await Promise.all(files.map(readAttachment)) };
   drafts.set('chat', original);
-  const onUpload = vi.fn<(progress?: UploadProgress) => void>();
+  const acknowledged = Promise.withResolvers<void>();
+  const onUpload = vi.fn((progress?: UploadProgress) => {
+    if (progress?.completed === 1) acknowledged.resolve();
+  });
   const submit = () => postMessage(drafts, 'chat', drafts.get('chat')!, { expectedModel: settings.model, onUpload, onEditedRetry: vi.fn() });
-  const started = Promise.withResolvers<AbortSignal>();
   const { request } = mockDelivery();
   request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockImplementationOnce(async (_, init) => {
     const signal = init!.signal!;
-    started.resolve(signal);
     return new Promise<Response>((resolve, reject) => {
       signal.onabort = () => outcome === 'completed' ? resolve(Response.json({ id: 'two' })) : reject(signal.reason);
     });
   });
   const sending = submit();
-  const signal = await started.promise;
-  expect(onUpload.mock.calls).toMatchObject([[{ current: 1, total: 2 }], [{ current: 2, total: 2 }]]);
+  await acknowledged.promise;
+  const signal = request.mock.calls[1][1]!.signal!;
+  expect(onUpload.mock.calls).toMatchObject([[{ completed: 0, total: 2 }], [{ completed: 1, total: 2 }]]);
   onUpload.mock.calls[1][0]!.cancel();
   expect(signal.aborted).toBe(true);
   await expect(sending).resolves.toBeUndefined();
@@ -325,7 +357,7 @@ it.each(['aborted', 'completed'])('stops a cancelled send and preserves acknowle
   request.mockImplementationOnce(accepted('1.0'));
   await expect(submit()).resolves.toMatchObject({ messageId: '1.0' });
   if (outcome === 'aborted') {
-    expect(onUpload.mock.calls[0][0]).toMatchObject({ current: 1, total: 1 });
+    expect(onUpload.mock.calls[0][0]).toMatchObject({ completed: 0, total: 1 });
     expect(request.mock.calls[2][1]?.body).toBe(files[2]);
   }
   expect(JSON.parse(String(request.mock.lastCall![1]?.body))).toMatchObject({
@@ -416,14 +448,14 @@ it.each([401, 409])('preserves HTTP %i when the error body stalls', async status
 });
 
 it('stops uploading without changing files shared with a replacement draft', async () => {
-  const attachments = await Promise.all(['one.pdf', 'two.pdf'].map(name => readAttachment(new File(['file'], name))));
+  const attachments = await Promise.all(['one.pdf', 'two.pdf', 'three.pdf'].map(name => readAttachment(new File(['file'], name))));
   const original = { text: 'Original', attachments };
   drafts.set('chat', original);
-  const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'first' }));
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'first' })).mockResolvedValueOnce(Response.json({ id: 'second' }));
   vi.stubGlobal('fetch', request);
   const sending = postMessage(drafts, 'chat', original, { expectedModel: 'first/model', onUpload: vi.fn(), onEditedRetry: vi.fn() });
   drafts.set('chat', { ...original, text: 'Edited' });
   await sending;
-  expect(request).toHaveBeenCalledOnce();
-  expect(attachments[0]).not.toHaveProperty('uploadId');
+  expect(request).toHaveBeenCalledTimes(2);
+  for (const file of attachments) expect(file).not.toHaveProperty('uploadId');
 });

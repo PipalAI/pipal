@@ -124,46 +124,64 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   return { snapshot, draft: moved };
 }
 
-export type UploadProgress = { current: number; total: number; cancel: () => void };
+export type UploadProgress = { completed: number; total: number; cancel: () => void };
 
-export async function postMessage(drafts: Drafts, id: string, draft: Draft, options: {
-  expectedModel: string; workspaceRevision?: number; steerId?: string;
-  onUpload: (progress?: UploadProgress) => void; onEditedRetry: () => void;
-}) {
-  const { expectedModel, workspaceRevision, steerId } = options;
-  let pending = draft;
-  let transfer: AbortController | undefined;
-  try {
-    const attachments: AttachmentInput[] = [];
-    const total = draft.attachments.filter(file => file.kind === 'upload' && !file.uploadId).length;
-    const cancel = () => transfer?.abort();
-    let current = 0, uploads = 0;
-    for (const item of draft.attachments) {
-      if (item.kind === 'missing') throw new Error('Reattach ' + item.name + ' before sending.');
-      if (item.kind === 'text') {
-        attachments.push({ name: item.name, text: item.text });
-        continue;
-      }
-      if (!item.uploadId) {
-        transfer ??= new AbortController();
-        const stop = transfer.signal;
-        options.onUpload({ current: ++current, total, cancel });
-        // Allow a slow mobile uplink (40 KiB/s) without making small files wait minutes.
-        const transferMs = Math.ceil(item.size / (40 * 1024)) * 1000;
+type OnUpload = (progress?: UploadProgress) => void;
+
+async function prepareFiles(drafts: Drafts, id: string, draft: Draft, onUpload: OnUpload) {
+  const missing = draft.attachments.find(file => file.kind === 'missing');
+  if (missing) throw new Error('Reattach ' + missing.name + ' before sending.');
+  const uploads = draft.attachments.filter(file => file.kind === 'upload');
+  const queue = uploads.filter(file => !file.uploadId);
+  if (queue.length) {
+    const transfer = new AbortController();
+    const stop = transfer.signal;
+    const total = queue.length;
+    let completed = 0;
+    const cancel = () => { if (completed < total) transfer.abort(); };
+    onUpload({ completed, total, cancel });
+    if (stop.aborted) return;
+    while (queue.length) {
+      // Only small files share an uplink. Budget time for both at 40 KiB/s.
+      const [first, second] = queue;
+      const pair = second && first.size + second.size <= 1024 * 1024;
+      const batch = queue.splice(0, pair ? 2 : 1);
+      const bytes = first.size + (pair ? second.size : 0);
+      const transferMs = Math.ceil(bytes / (40 * 1024)) * 1000;
+      // Keep a late acknowledgement even when the other upload failed or the user cancelled.
+      const results = await Promise.allSettled(batch.map(async item => {
         const uploadId = await sendRequest(sendTimeout + transferMs, `Uploading ${item.name} timed out. Try sending again.`,
           signal => uploadAttachment(item, AbortSignal.any([signal, stop])));
         if (drafts.get(id) !== draft) return;
         item.uploadId = uploadId;
         drafts.set(id, draft);
-        // A reply can win the abort race. Keep its ID but never continue the send.
-        if (stop.aborted) return;
-      }
-      attachments.push(item.uploadId);
-      uploads++;
+        completed++;
+        if (!stop.aborted && completed < total) onUpload({ completed, total, cancel });
+      }));
+      if (stop.aborted || drafts.get(id) !== draft) return;
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
     }
-    transfer = undefined;
-    options.onUpload();
-    const message = { text: draft.text.trim(), ...(attachments.length && { attachments }) };
+    onUpload();
+  }
+  const attachments: AttachmentInput[] = draft.attachments.map(item => {
+    if (item.kind === 'text') return { name: item.name, text: item.text };
+    if (item.kind === 'upload' && item.uploadId) return item.uploadId;
+    throw new Error('Upload of ' + item.name + ' was not confirmed. Try sending again.');
+  });
+  return { attachments, count: uploads.length };
+}
+
+export async function postMessage(drafts: Drafts, id: string, draft: Draft, options: {
+  expectedModel: string; workspaceRevision?: number; steerId?: string;
+  onUpload: OnUpload; onEditedRetry: () => void;
+}) {
+  const { expectedModel, workspaceRevision, steerId } = options;
+  let pending = draft;
+  try {
+    const files = draft.attachments.length ? await prepareFiles(drafts, id, draft, options.onUpload) : undefined;
+    if (draft.attachments.length && !files) return;
+    const message = { text: draft.text.trim(), ...(files && { attachments: files.attachments }) };
     const digest = await messageDigest(message);
     if (drafts.get(id) !== draft) return;
     // Keep the original target and timezone for an unconfirmed send, even after a reload.
@@ -183,14 +201,14 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     const body = { ...message, allowQuestions: true, expectedModel: attempt.expectedModel, workspaceRevision: revision,
       requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
     // Admission can process four PDFs sequentially, up to 20 seconds each.
-    const receipt = await sendRequest(sendTimeout + uploads * 20_000, 'Send timed out. Check this chat before retrying.',
+    const receipt = await sendRequest(sendTimeout + (files?.count ?? 0) * 20_000, 'Send timed out. Check this chat before retrying.',
       signal => api<Receipt>('conversations/' + id + '/messages', 'POST', body, signal));
     if (drafts.get(id) !== pending) return;
     if (!confirmed(receipt, attempt.requestId)) throw new Error('Message not confirmed. Check this chat before retrying.');
     drafts.delete(id);
     return receipt;
   } catch (error) {
-    if (transfer?.signal.aborted || drafts.get(id) !== pending) return;
+    if (drafts.get(id) !== pending) return;
     if (pending !== draft && pending.attempt && error instanceof ApiError && [400, 404, 409, 413, 429].includes(error.status)) {
       // A rejected edit says nothing about an earlier send. Restore its key without losing the edit.
       const replay = pending.attempt === draft.attempt;
