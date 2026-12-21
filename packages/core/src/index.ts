@@ -1121,7 +1121,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const resume = draft.entry?.kind === ResumeMessage.kind;
       const continued = resume && meta.interactive;
-      const manual = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
+      const manual = !resume && !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
       if (resume && !continued && requiresInteractiveSession(model.provider)) {
         throw new RuntimeError(409, 'Choose another model to resume a scheduled prompt.');
       }

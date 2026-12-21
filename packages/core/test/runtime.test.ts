@@ -203,6 +203,23 @@ it('replies to a DM queued behind a retained Pi follow-up', async () => {
   await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ messageId: 2, text: 'New answer' }, expect.anything()));
 });
 
+it.each(['Telegram', 'routine', 'web'])('preserves the origin of a %s reply across Resume', async origin => {
+  const runtime = await open({
+    directMessenger: { destination: 'telegram:dm:123:321', send: async () => {} },
+    mockResponse: vi.fn().mockReturnValueOnce(fauxAssistantMessage('Partial', { stopReason: 'length' }))
+      .mockReturnValue(fauxAssistantMessage('Continuing '.repeat(500)))
+  });
+  if (origin === 'Telegram') await runtime.receiveDirectMessage(1, 'Report');
+  const { id } = origin === 'Telegram' ? (await runtime.list())[0] : await runtime.create();
+  if (origin === 'routine') await runtime.routines.create(id, { name: 'Report', prompt: 'Report', schedule: onceIn(250) });
+  if (origin === 'web') await runtime.submit(id, 'Report', 'report');
+  const cut = await until(runtime, id, 'cut-off reply', state => state.resumableRunId);
+  const resumed = await runtime.resume(id, cut);
+  const active = await until(runtime, id, 'resumed reply', state => state.partial ? state : undefined);
+  expect(active.steering?.inputId).toBe(origin === 'web' ? resumed.id : undefined);
+  await runtime.stop(id);
+});
+
 it('uses web approvals and busy replies for DMs and restores an archived chat on /start', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
