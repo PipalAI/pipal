@@ -27,9 +27,12 @@ it('uses local weekdays and accepts deterministic five-field expressions', () =>
 it.each([
   ['* * * * *', 'UTC', '2026-01-01T00:00Z', '2028-02-29T22:15:17Z', '2028-02-29T22:15Z', '2028-02-29T22:16Z'],
   ['30 2 * * *', zone, '2027-03-10T07:30Z', '2027-03-14T07:45Z', '2027-03-14T07:30Z', '2027-03-15T06:30Z'],
+  // After 02:00 shifts to 03:00, continuous dispatch skips the missing 02:30.
+  ['0,30 2 * * *', zone, '2027-03-13T07:30Z', '2027-03-14T07:15Z', '2027-03-14T07:00Z', '2027-03-15T06:00Z'],
+  ['0,30 2 * * *', zone, '2027-03-13T07:30Z', '2027-03-14T07:45Z', '2027-03-14T07:00Z', '2027-03-15T06:00Z'],
   ['30 1 * * *', zone, '2027-11-03T05:30Z', '2027-11-07T06:10Z', '2027-11-07T05:30Z', '2027-11-08T06:30Z'],
   ['0 9 * * 1-5', 'Asia/Kolkata', '2027-02-01T03:30Z', '2027-02-05T03:30Z', '2027-02-05T03:30Z', '2027-02-08T03:30Z']
-])('coalesces missed occurrences of %s in %s', (expression, timezone, due, now, latest, next) => {
+])('coalesces missed occurrences of %s in %s from %s to %s', (expression, timezone, due, now, latest, next) => {
   expect(dueOccurrence({ kind: 'cron', expression, timezone }, at(due), at(now))).toEqual({ scheduledAt: at(latest), nextRunAt: at(next) });
 });
 

@@ -61,11 +61,13 @@ export function dueOccurrence(schedule: RoutineSchedule, due: number, now: numbe
     if (nextRunAt <= now) {
       // The iterator excludes its starting second. Include a match at the beginning of this minute.
       dates.reset(new Date(Math.floor(now / 1000) * 1000 + 1000));
-      // A reverse search can skip a spring-forward match. Walk forward from its result so
-      // catch-up uses the same sequence as a continuously running routine through a clock change.
+      // A reverse search can skip a spring-forward match. Restart each forward step
+      // from its timestamp as dispatch does, so the parser forgets the skipped hour.
       scheduledAt = Math.max(due, dates.prev().getTime());
-      dates.reset(new Date(scheduledAt));
-      for (nextRunAt = dates.next().getTime(); nextRunAt <= now && nextRunAt > scheduledAt; nextRunAt = dates.next().getTime()) {
+      for (;;) {
+        dates.reset(new Date(scheduledAt));
+        nextRunAt = dates.next().getTime();
+        if (!(nextRunAt > scheduledAt && nextRunAt <= now)) break;
         scheduledAt = nextRunAt;
       }
     }
