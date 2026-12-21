@@ -30,15 +30,8 @@ export function mountRoutines(api: Hono, runtime: PipalRuntime) {
     const input = trimSchedule(await body(c, schedule));
     const nextRunAt = nextOccurrence(input, Date.now());
     if (input.kind === 'once') return c.json({ nextRunAt });
-    // Restart at each timestamp as dispatch does. A continuous iterator can retain a skipped hour.
-    const following: number[] = [];
-    try {
-      while (following.length < 2) following.push(nextOccurrence(input, following.at(-1) ?? nextRunAt));
-    } catch (error) {
-      // A later clock change can defeat the parser without invalidating the first run.
-      if (!(error instanceof RuntimeError && error.status === 400)) throw error;
-    }
-    return c.json({ nextRunAt, following });
+    const second = nextOccurrence(input, nextRunAt);
+    return c.json({ nextRunAt, following: [second, nextOccurrence(input, second)] });
   });
   const routines = api.basePath('/conversations/:id/routines');
   routines.get('/', async c => c.json(await runtime.routines.list(c.req.param('id'))));

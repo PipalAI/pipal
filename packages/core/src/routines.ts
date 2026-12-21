@@ -260,12 +260,13 @@ export function createRoutines(options: {
                 item.nextRunAt = nextRunAt;
                 if (nextRunAt === null) { item.state = 'finished'; revise(item); }
               } else if (matchesOccurrence(item, attempted)) {
-                lastRun = { scheduledAt: due, error: failure instanceof RuntimeError ? failure.message : 'Pipal could not send this prompt.' };
-                // Skip to the next occurrence. A schedule whose times cannot be calculated pauses.
-                let next: number | null = null;
-                if (item.schedule.kind === 'cron') try { next = nextOccurrence(item.schedule, now); } catch { /* Paused below. */ }
-                item.nextRunAt = next;
-                if (next === null) { item.state = item.schedule.kind === 'once' ? 'finished' : 'paused'; revise(item); }
+                // Recover from the saved due time too. Starting fresh at 'now' can repeat a run when clocks go back.
+                let occurrence;
+                try { occurrence = dueOccurrence(item.schedule, due, now); } catch { /* Pause a broken calendar below. */ }
+                lastRun = { scheduledAt: occurrence?.scheduledAt ?? due,
+                  error: failure instanceof RuntimeError ? failure.message : 'Pipal could not send this prompt.' };
+                item.nextRunAt = occurrence?.nextRunAt ?? null;
+                if (item.nextRunAt === null) { item.state = item.schedule.kind === 'once' ? 'finished' : 'paused'; revise(item); }
               }
               if (lastRun) item.lastRun = lastRun;
               if (options.notifier && lastRun) {

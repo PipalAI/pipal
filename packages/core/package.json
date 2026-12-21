@@ -19,7 +19,6 @@
     "@earendil-works/pi-ai": "catalog:",
     "@earendil-works/pi-durable": "catalog:",
     "@earendil-works/pi-schema": "catalog:",
-    "cron-parser": "5.10.7",
     "jose": "6.3.1"
   }
 }

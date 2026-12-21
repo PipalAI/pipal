@@ -208,7 +208,6 @@ catalogs:
 patchedDependencies:
   '@earendil-works/pi-ai@1.10.0': 704e44886e9f664d324b38424c848c1a31611ee424f96df938aaf3ecb30c926f
   '@earendil-works/pi-durable@1.10.0': 20cc7d76ce0d0a54fd4b7f8983127cad83bfa36cc900c3228ed220a7b38e4712
-  cron-parser@5.10.7: 5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b
 
 importers:
 
@@ -253,9 +252,6 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 'catalog:'
         version: 1.10.0
-      cron-parser:
-        specifier: 5.10.7
-        version: 5.10.7(patch_hash=5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b)
       jose:
         specifier: 6.3.1
         version: 6.3.1
@@ -1053,10 +1049,6 @@ packages:
     resolution: {integrity: sha512-Qgzu8kfBvo+cA4962jnP1KkS6Dop5NS6g7R5LFYJr4b8Ub94PPQXUksCw9PvXoeXPRRddRNC5C1JQUR2SMGtnA==}
     engines: {node: '>= 14.16.0'}
 
-  cron-parser@5.10.7:
-    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
-    engines: {node: '>=18'}
-
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
@@ -1277,10 +1269,6 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
-
-  luxon@3.7.2:
-    resolution: {integrity: sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew==}
-    engines: {node: '>=12'}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -2381,10 +2369,6 @@ snapshots:
     dependencies:
       readdirp: 4.1.2
 
-  cron-parser@5.10.7(patch_hash=5bdf15aa02ab8fa87d3446e3eda4b04ca7de788c8dcbeb879e23a8ee6026227b):
-    dependencies:
-      luxon: 3.7.2
-
   cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
@@ -2583,8 +2567,6 @@ snapshots:
   locate-character@3.0.0: {}
 
   long@5.3.2: {}
-
-  luxon@3.7.2: {}
 
   magic-string@0.30.21:
     dependencies:

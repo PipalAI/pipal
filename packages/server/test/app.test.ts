@@ -786,8 +786,7 @@ it.each([
   ['0,30 2 * * *', 'America/New_York', '2024-03-10T05:00Z', ['2024-03-10T07:00Z', '2024-03-11T06:00Z', '2024-03-11T06:30Z']],
   ['30 1 * * *', 'America/New_York', '2024-11-02T04:00Z', ['2024-11-02T05:30Z', '2024-11-03T05:30Z', '2024-11-04T06:30Z']],
   ['30 * * * *', 'America/New_York', '2024-11-03T04:40Z', ['2024-11-03T05:30Z', '2024-11-03T06:30Z', '2024-11-03T07:30Z']],
-  // The parser cannot advance past the half-hour change. Keep the valid prefix.
-  ['0 * * * *', 'Australia/Lord_Howe', '2024-04-06T12:59Z', ['2024-04-06T13:00Z', '2024-04-06T14:00Z']]
+  ['0 * * * *', 'Australia/Lord_Howe', '2024-04-06T12:59Z', ['2024-04-06T13:00Z', '2024-04-06T14:00Z', '2024-04-06T15:30Z']]
 ] as const)('previews %s in %s from %s across a clock change', async (expression, timezone, from, expected) => {
   using clock = vi.spyOn(Date, 'now');
   clock.mockReturnValue(Date.parse(from));

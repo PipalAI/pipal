@@ -21,6 +21,7 @@ import type { ConversationSnapshot, Routine, RoutineInput, WorkspaceApprovalRequ
 import type { DirectMessenger, PipalRuntime, RoutineNotifier, RuntimeOptions, WorkspaceLocations } from '../src/index.ts';
 import { withSearchMetadata } from '../src/search-metadata.ts';
 import { modelRegistry } from '../src/models.ts';
+import { RuntimeError } from '../src/errors.ts';
 import * as routines from '../src/routines.ts';
 import * as routineSchedule from '../src/routine-schedule.ts';
 import { manualClock } from '../../../tests/manual-clock.ts';
@@ -2981,32 +2982,35 @@ it.each(['pause', 'edit'])('keeps a failed dispatch from affecting another routi
     .toEqual(pause ? ['Unchanged'] : ['New', 'Unchanged']);
 });
 
-it('keeps a chat’s other routines when the calendar cannot place an occurrence', async () => {
-  // Lord Howe Island turns its clocks back 30 minutes at 15:00 UTC, and the parser cannot place the hour after 14:00.
-  const real = Date.now.bind(Date);
-  let offset = 0;
-  const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
-  try {
-    const routineNotifier = recordingNotifier();
-    const runtime = await open({ routineNotifier });
-    const chat = await runtime.create();
-    offset = Date.parse('2027-04-03T13:59:59Z') - real();
-    const hourly = await runtime.routines.create(chat.id, {
-      name: 'Hourly', prompt: 'Hourly prompt', schedule: { kind: 'cron', expression: '0 * * * *', timezone: 'Australia/Lord_Howe' }
-    });
-    await runtime.routines.create(chat.id, { name: 'Once', prompt: 'Once prompt', schedule: { kind: 'once', localTime: '2027-04-03T14:00:01.500', timezone: 'UTC' } });
-    await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([
-      { id: hourly.id, state: 'paused', revision: 2, nextRunAt: null, lastRun: {
-        scheduledAt: Date.parse('2027-04-03T14:00Z'), status: 'failed', reason: 'Pipal could not calculate the run times of this schedule.'
-      } },
-      { state: 'finished', revision: 2, lastRun: { status: 'completed' } }
-    ]), { timeout: 8000 });
-    expect((await runtime.get(chat.id)).messages.map(m => m.routineName ?? m.text)).toEqual(['Once', 'Local echo: Once prompt']);
-    await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(2));
-    const failed = routineNotifier.send.mock.calls.map(([run]) => run).find(run => run.name === 'Hourly');
-    expect(failed).toMatchObject({ status: 'failed', detail: 'Pipal could not calculate the run times of this schedule.' });
-    expect(failed).not.toHaveProperty('startedAt');
-  } finally { clock.mockRestore(); }
+it.each([true, false])('isolates a failed dispatch across a repeated hour (calendar recovered: %s)', async recovered => {
+  const due = Date.parse('2027-11-06T05:30Z');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(due - 60_000);
+  using timers = vi.spyOn(routineSchedule, 'wallClockTimer');
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ routineNotifier });
+  const chat = await runtime.create();
+  const daily = await runtime.routines.create(chat.id, {
+    name: 'Daily', prompt: 'Daily prompt', schedule: { kind: 'cron', expression: '30 1 * * *', timezone: 'America/New_York' }
+  });
+  await runtime.routines.create(chat.id, { name: 'Once', prompt: 'Once prompt', schedule: onceIn(61_500) });
+  // The host wakes in the second 01:00 hour. Recovery must not run a daily prompt twice.
+  const fail = () => { throw new RuntimeError(400, 'Calendar unavailable.'); };
+  using calendar = vi.spyOn(routineSchedule, 'dueOccurrence').mockImplementationOnce(fail);
+  if (!recovered) calendar.mockImplementationOnce(fail);
+  const wake = await vi.waitUntil(() => timers.mock.calls.find(([, ms]) => ms === 60_000)?.[0]);
+  clock.mockReturnValue(Date.parse('2027-11-07T06:10Z'));
+  wake();
+  await vi.waitFor(async () => expect(await runtime.routines.list(chat.id)).toMatchObject([
+    { id: daily.id, state: recovered ? 'active' : 'paused', revision: recovered ? 1 : 2,
+      nextRunAt: recovered ? Date.parse('2027-11-08T06:30Z') : null,
+      lastRun: { scheduledAt: recovered ? Date.parse('2027-11-07T05:30Z') : due, status: 'failed', reason: 'Calendar unavailable.' } },
+    { state: 'finished', revision: 2, lastRun: { status: 'completed' } }
+  ]), { timeout: 8000 });
+  expect((await runtime.get(chat.id)).messages.map(m => m.routineName ?? m.text)).toEqual(['Once', 'Local echo: Once prompt']);
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(2));
+  const failed = routineNotifier.send.mock.calls.map(([run]) => run).find(run => run.name === 'Daily');
+  expect(failed).toMatchObject({ status: 'failed', detail: 'Calendar unavailable.' });
+  expect(failed).not.toHaveProperty('startedAt');
 }, 15_000);
 
 it('runs a routine that comes due during its chat’s run as soon as the run ends', async () => {

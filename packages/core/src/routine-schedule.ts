@@ -1,14 +1,100 @@
 /// <reference lib="esnext.temporal" />
-import { CronExpressionParser } from 'cron-parser';
 import { localTimePattern, type RoutineSchedule } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 
-function cron(expression: string, timezone: string, now: number) {
-  // Five deterministic, numeric fields. In particular, a fresh parse must never choose a random minute.
+function field(text: string, min: number, max: number) {
+  const values = new Set<number>();
+  for (const part of text.split(',')) {
+    const match = /^(?:(\*)|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
+    if (!match) throw new RangeError();
+    const [, wildcard, from, to, by] = match;
+    const start = Number(from ?? min);
+    const end = Number(to ?? (wildcard || by ? max : start));
+    const step = Number(by ?? 1);
+    if (start < min || end > max || start > end || !step) throw new RangeError();
+    for (let n = start; n <= end; n += step) {
+      // Weekdays 0 and 7 are the same Sunday. Allow both in one range, e.g. 0-7.
+      if (max === 7 && n === 7 && start === 0) continue;
+      const value = max === 7 ? n % 7 : n;
+      if (values.has(value)) throw new RangeError();
+      values.add(value);
+    }
+  }
+  return [...values].sort((a, b) => a - b);
+}
+
+function cron(expression: string, timezone: string, now: number, due = now) {
   if (expression.length > 128 || !/^[\d*/,\-]+(?: +[\d*/,\-]+){4}$/.test(expression)) {
     throw new RuntimeError(400, 'Use five numeric cron fields: minute, hour, day of month, month, day of week.');
   }
-  return CronExpressionParser.parse(expression, { currentDate: now, tz: timezone });
+  const [minute, hour, date, month, weekday] = expression.split(/ +/);
+  const minutes = field(minute, 0, 59);
+  const hours = field(hour, 0, 23);
+  const months = field(month, 1, 12);
+  // A date or a weekday can match. Only a literal '*' leaves a day field unrestricted.
+  const days = date === '*' ? undefined : field(date, 1, 31);
+  const weekdays = weekday === '*' ? undefined : field(weekday, 0, 7);
+  if (days && !weekdays && days[0] > 29 && months.every(m => new Temporal.PlainYearMonth(2000, m).daysInMonth < days[0])) {
+    throw new RangeError();
+  }
+  const minuteMs = 60_000, dayMs = 1440 * minuteMs;
+  // Leap days can be eight years apart across a non-leap century.
+  const horizon = 8 * 366 * dayMs;
+  const zoned = (at: number) => Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(timezone);
+
+  // The bounds already include the UTC offset. Read local calendar fields without applying the host's zone.
+  function wallTime(from: number, until: number, reverse = false) {
+    const start = Math.floor((reverse ? until - 1 : from) / dayMs) * dayMs;
+    for (let base = start; base < until && base + dayMs > from; base += reverse ? -dayMs : dayMs) {
+      const date = new Date(base);
+      if (!months.includes(date.getUTCMonth() + 1)) {
+        base = reverse ? date.setUTCDate(1) : date.setUTCMonth(date.getUTCMonth() + 1, 0);
+        continue;
+      }
+      if ((days || weekdays) && !days?.includes(date.getUTCDate()) && !weekdays?.includes(date.getUTCDay())) continue;
+      for (const hour of reverse ? hours.toReversed() : hours) {
+        const at = base + hour * 60 * minuteMs;
+        if (at >= until || at + 59 * minuteMs < from) continue;
+        const inside = (m: number) => at + m * minuteMs >= from && at + m * minuteMs < until;
+        const minute = reverse ? minutes.findLast(inside) : minutes.find(inside);
+        if (minute !== undefined) return at + minute * minuteMs;
+      }
+    }
+    return Infinity;
+  }
+
+  // Visit intervals of constant offset in instant order, even when local dates go backwards.
+  const previous = (end: number) => Math.max(due, zoned(end).getTimeZoneTransition('previous')?.epochMilliseconds ?? due);
+  const current = zoned(now);
+  const first = due === now ? now : previous(now + 1);
+  function find(reverse = false) {
+    let cursor = current, start = first;
+    while (Math.abs(cursor.epochMilliseconds - now) < horizon) {
+      const next = reverse ? null : cursor.getTimeZoneTransition('next');
+      const end = reverse ? cursor.epochMilliseconds + 1 : Math.min(now + horizon, next?.epochMilliseconds ?? Infinity);
+      const offset = cursor.offsetNanoseconds / 1e6;
+      const after = start + offset;
+      // Every-hour schedules see both copies of a repeated hour. Restricted hours run only once.
+      const before = hours.length < 24 && due < start ? start + zoned(start - 1).offsetNanoseconds / 1e6 : after;
+      const from = Math.max(before, after, (reverse ? now - horizon : now + 1) + offset);
+      const until = end + offset;
+      const hit = wallTime(from, until, reverse);
+      if (before < after && (!reverse || hit === Infinity)) {
+        // Shift just the first missing match, within its original date and before the next real match.
+        const missed = wallTime(before, after);
+        const shifted = missed + (after - before);
+        if (shifted >= from && shifted < until && Math.floor(missed / dayMs) === Math.floor(shifted / dayMs)
+            && wallTime(after, shifted) === Infinity) return shifted - offset;
+      }
+      if (hit !== Infinity) return hit - offset;
+      if (reverse && start === due) return due;
+      if (!reverse && !next) break;
+      cursor = next ?? zoned(start - 1);
+      start = next?.epochMilliseconds ?? previous(start);
+    }
+    throw new RangeError();
+  }
+  return { scheduledAt: due === now ? due : find(true), nextRunAt: find() };
 }
 
 export function validateTimezone(timezone: string) {
@@ -42,39 +128,20 @@ export function nextOccurrence(schedule: RoutineSchedule, now: number): number {
     if (at <= now) throw new RuntimeError(400, 'Choose a time in the future.');
     return at;
   }
-  let at = NaN;
-  try { at = cron(schedule.expression, schedule.timezone, now).next().getTime(); }
-  catch (error) { if (error instanceof RuntimeError) throw error; }
-  // The parser can also loop or step back at a half-hour daylight-saving change, as on Lord Howe Island.
-  if (!(at > now)) throw new RuntimeError(400, 'Enter a valid cron expression with a future occurrence.');
-  return at;
+  try { return cron(schedule.expression, schedule.timezone, now).nextRunAt; }
+  catch (error) {
+    if (error instanceof RuntimeError) throw error;
+    throw new RuntimeError(400, 'Enter a valid cron expression with a future occurrence.');
+  }
 }
 
 /** Coalesce overdue occurrences without iterating through the entire outage. */
 export function dueOccurrence(schedule: RoutineSchedule, due: number, now: number) {
   if (schedule.kind === 'once') return { scheduledAt: due, nextRunAt: null };
-  let scheduledAt = due;
-  let nextRunAt = NaN;
   try {
-    const dates = cron(schedule.expression, schedule.timezone, due);
-    nextRunAt = dates.next().getTime();
-    if (nextRunAt <= now) {
-      // The iterator excludes its starting second. Include a match at the beginning of this minute.
-      dates.reset(new Date(Math.floor(now / 1000) * 1000 + 1000));
-      // A reverse search can skip a spring-forward match. Restart each forward step
-      // from its timestamp as dispatch does, so the parser forgets the skipped hour.
-      scheduledAt = Math.max(due, dates.prev().getTime());
-      for (;;) {
-        dates.reset(new Date(scheduledAt));
-        nextRunAt = dates.next().getTime();
-        if (!(nextRunAt > scheduledAt && nextRunAt <= now)) break;
-        scheduledAt = nextRunAt;
-      }
-    }
-  } catch { /* Checked below. */ }
-  // As in nextOccurrence(), a half-hour daylight-saving change can defeat the parser.
-  if (!(scheduledAt <= now && nextRunAt > now)) throw new RuntimeError(400, 'Pipal could not calculate the run times of this schedule.');
-  return { scheduledAt, nextRunAt };
+    if (due > now) throw new RangeError();
+    return cron(schedule.expression, schedule.timezone, now, due);
+  } catch { throw new RuntimeError(400, 'Pipal could not calculate the run times of this schedule.'); }
 }
 
 /**
