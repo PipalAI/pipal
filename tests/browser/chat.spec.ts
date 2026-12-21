@@ -1749,6 +1749,7 @@ test('opens message links across history pages and follows same-chat navigation'
   await page.getByRole('button', {name:'Remove clipboard.png'}).click();
   await page.goto(url + '#message-99.0');
   await expect(page.getByText(/Could not show that message/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: chat.title })).toBeFocused();
   expect(requests).toEqual([11]);
 
   // A newer link can finish while the superseded request is still stalled.
@@ -2869,7 +2870,7 @@ test('configures a recurring local service check in a chat', async ({ page, harn
 });
 
 test('creates and manages routines in a chat and delivers a one-off while the workspace is closed', async ({ page, harness, isMobile }) => {
-  const [chat] = await seedChats(page.request, harness, ['Routine test']);
+  const [chat, other] = await seedChats(page.request, harness, ['Routine test', 'Other chat']);
   const chatUrl = harness.url + '/chats/' + chat.id;
   const api = harness.url + '/api/v1/conversations/' + chat.id;
   await page.goto(chatUrl);
@@ -3006,7 +3007,9 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await composer.fill('/routines');
   await composer.press('Enter');
   await expect(dialog.getByText(/Last run.*completed/)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Close routines' }).click();
+  const reply = page.locator('article').filter({ hasText: 'Local echo: Run while closed.' });
+  await dialog.getByRole('button', { name: 'View in chat' }).click();
+  await expect(reply).toBeFocused();
 
   // Later messages push the reply out of the newest page, so View in chat loads older history.
   for (let i = 1; i <= 13; i++) {
@@ -3015,20 +3018,26 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
     })).toBeOK();
     await expect.poll(async () => (await (await page.request.get(api)).json()).status).toBe('idle');
   }
-  await page.goto(harness.url + '/chats/new');
-  // The chat opens from All routines, and View in chat waits for its first snapshot.
+  await page.goto(harness.url + '/chats/' + other.id);
+  await composer.fill('Unsent in the other chat');
+  // View in chat opens the owning chat directly and waits for its first snapshot.
   const opening = Promise.withResolvers<Route>();
   await page.route('**/conversations/' + chat.id + '/events?delta=1', route => opening.resolve(route), { times: 1 });
   if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
   await page.getByRole('button', { name: 'All routines', exact: true }).click();
-  await page.getByRole('dialog', { name: 'All routines' }).getByRole('button', { name: 'Manage routines in Routine test' }).click();
+  const view = page.getByRole('dialog', { name: 'All routines' }).getByRole('button', { name: 'View in chat' });
+  await expect(view).toHaveAccessibleDescription('One-off report');
+  await view.click();
   const stream = await opening.promise;
-  await dialog.getByRole('button', { name: 'View in chat' }).click();
-  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(composer).not.toBeFocused();
   await stream.fallback();
-  const reply = page.locator('article').filter({ hasText: 'Local echo: Run while closed.' });
   await expect(reply).toBeInViewport();
   await expect(reply).toBeFocused();
+  await expect(page).toHaveURL(chatUrl + '#message-' + (await lastRun()).messageId);
+  await expect(composer).toHaveValue('');
+  await page.goBack();
+  await expect(composer).toHaveValue('Unsent in the other chat');
 });
 
 test('schedules the composer draft from the quick switcher and clears it from the composer', async ({ page, harness, message }) => {
@@ -3083,8 +3092,11 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await page.route('**/api/v1/routines', async route => {
     const response = await route.fetch();
     const groups = await response.json();
-    const run = { status:'waiting', scheduledAt:Date.now() };
-    groups.find((group: { conversationId: string }) => group.conversationId === first.id).routines[0].lastRun = run;
+    for (const group of groups) {
+      group.routines[0].lastRun = group.conversationId === first.id
+        ? { status:'waiting', scheduledAt:Date.now(), messageId:'1.0' }
+        : { status:'failed', scheduledAt:Date.now(), reason:'Prompt unavailable' };
+    }
     await route.fulfill({response, json:groups});
   }, {times:1});
   await page.goto(harness.url + '/chats/new');
@@ -3095,6 +3107,8 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await expect(all.getByRole('heading', {name:'Planning report'})).toBeVisible();
   await expect(all.getByText('Paused', {exact:true})).toBeVisible();
   await expect(all.getByText('Waiting for approval', {exact:true})).toHaveCSS('display', 'inline');
+  await expect(all.getByText(/failed · Prompt unavailable/)).toBeVisible();
+  await expect(all.getByRole('button', { name:'View in chat' })).toHaveCount(0);
   // A failed refresh shows its error and tries again without a click.
   let refusals = 0;
   await page.route('**/conversations/' + second.id + '/routines', route => refusals++ ? route.fallback()

@@ -7,12 +7,11 @@
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, documentVisible, workspace, once, draft, serviceChecks, close, viewMessage, manageChat, openChat, scheduled }: {
+  let { id, title, archived, documentVisible, workspace, once, draft, serviceChecks, close, manageChat, openChat, scheduled }: {
     id: string; title: string; archived: boolean; documentVisible: boolean;
     workspace?: { revision: number; name: string }; once: boolean; draft: string; serviceChecks: boolean; close: () => void;
-    manageChat: (group: RoutineGroup) => void; viewMessage: (id: string) => void;
-    /** Shows the chat where a routine's run waits for a workspace decision. */
-    openChat: (group: RoutineGroup) => void;
+    manageChat: (group: RoutineGroup) => void;
+    openChat: (group: RoutineGroup, messageId?: string) => void;
     scheduled: (id: string, prompt: string) => void;
   } = $props();
   const handleUnauthorized = getUnauthorizedHandler();
@@ -69,8 +68,8 @@
         stale = e instanceof Error ? e.message : 'Could not reach Pipal.';
         failures++;
       }
-      // Only an open list needs to observe runs settling or another tab's changes. The list of every chat has no
-      // actions, so it refreshes slowly. A failed refresh tries again after a growing delay.
+      // Only the per-chat list allows edits, so All routines can refresh more slowly.
+      // A failed refresh tries again after a growing delay.
       const delay = failures ? Math.min(60_000, 1250 * 2 ** failures)
         : !chat.conversationId ? 30_000
         : groups?.[0]?.routines.some(item => item.lastRun?.status === 'running') ? 1500 : 5000;
@@ -195,7 +194,7 @@
           {/if}
           <ul>
             {#each group.routines as item (item.id)}
-              {const labelId = $derived('routine-' + item.id)}
+              {const labelId = $derived('routine-' + group.conversationId + '-' + item.id)}
               <li data-routine={item.id}>
                 <div class="routine-title"><h3 id={labelId}>{item.name}</h3>
                   {#if item.state !== 'active'}<span class="state">{item.state === 'paused' ? 'Paused' : 'Finished'}</span>{/if}
@@ -222,8 +221,8 @@
                       <button class="message-link" aria-describedby={labelId} onclick={() => openChat(group)}>Open chat</button>
                     {:else}
                       {describeRoutineRun(run)}
-                      {#if id && run.messageId}
-                        <button class="message-link" aria-describedby={labelId} onclick={() => viewMessage(run.messageId!)}>View in chat</button>
+                      {#if run.messageId}
+                        <button class="message-link" aria-describedby={labelId} onclick={() => openChat(group, run.messageId)}>View in chat</button>
                       {/if}
                     {/if}
                   </p>
@@ -290,7 +289,8 @@
   .actions,.foot { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
   .actions { margin-top:.6rem; font-size:.78rem; }
   .actions button,.message-link { font-size:inherit; }
-  .message-link { padding:0 .25rem; border:0; background:transparent; text-decoration:underline; }
+  .message-link { padding:0 .25rem; border:0; background:transparent; color:var(--pipal-accent); text-decoration:underline; text-underline-offset:.2em; }
+  @media (pointer:coarse), (max-width:760px) { .message-link { display:block; min-height:44px; margin-inline-start:-.25rem; } }
   .foot { margin-top:1rem; justify-content:flex-end; }
   .foot button { display:flex; align-items:center; gap:.4rem; }
   .error { margin:.6rem 0; }

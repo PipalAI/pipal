@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { ConversationSummary } from '@pipal/core/contracts';
+  import type { ConversationSummary, RoutineGroup } from '@pipal/core/contracts';
   import { onMissingUpdate } from './lib/watch-conversation';
   import { ChatWorkspace } from './lib/chat-workspace.svelte';
   import { switcherItems, type Action } from './lib/commands';
@@ -226,12 +226,11 @@
     await choose(row);
     panel = 'routines';
   }
-  // A routine's run waits for a workspace decision. The request shows at the end of its chat, on the tool that made it
-  // or on the delegate call of the child task that waits.
-  function openRoutineApproval(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+  // Waiting runs link to the live approval. Other runs use the same message links as chat search.
+  function openRoutineRun({ conversationId, archived }: RoutineGroup, messageId?: string) {
     panel = null;
-    workspace.choose(row);
-    workspace.jumpTo('approval');
+    workspace.choose({ id: conversationId, archived }, messageId ? '#message-' + messageId : '');
+    if (!messageId) workspace.jumpTo('approval');
   }
   // Schedule message takes the composer's text, which should then not be sent as well.
   function clearScheduledDraft(id: string, text: string) {
@@ -303,7 +302,7 @@
         <AppearancePicker bind:this={appearancePicker} extensions={uiRegistry.appearance} context={uiContext} />
       </header>
       {#key active}
-        <ConversationThread bind:this={thread} {workspace} onmissing={() => composer?.focus()}>
+        <ConversationThread bind:this={thread} {workspace} onmissing={() => heading?.focus({ preventScroll: true })}>
           <div data-pipal-region="welcome" class="welcome">
             <h1 data-pipal-region="welcome-title" class="welcome-title"><Mark size={38} />New conversation</h1>
             <ExtensionSlot extensions={uiRegistry.newConversation} context={uiContext} />
@@ -339,9 +338,9 @@
           documentVisible={visibility === 'visible'}
           workspace={runtime.managed ? { revision: selectedRow?.workspaceRevision ?? 0, name: workspaceLabel(workspaceChoice ?? 'none', project) } : undefined}
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
-          openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
+          openChat={openRoutineRun}
           once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
-          viewMessage={messageId => { panel = null; workspace.jumpTo({ messageId }); }} close={() => panel = null}/>
+          close={() => panel = null}/>
       {:catch}{@render dialogLoadError()}{/await}
     {/key}
   {/if}
