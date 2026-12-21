@@ -38,6 +38,8 @@
   let settingsButton: HTMLButtonElement;
   let { active, archived, busy, rows, waiting } = $derived(workspace);
   let { id: selected, current, running, approvalNotice } = $derived(active);
+  let newChatDraft = $derived(selected ? workspace.drafts.get('') : undefined);
+  let hasDraft = $derived(newChatDraft && (newChatDraft.attachments.length || /\S/.test(newChatDraft.text)));
   let selectedApproval = $derived(current ? !!approvalNotice : undefined);
   let today = $state(new Date().setHours(0, 0, 0, 0));
   onMount(() => {
@@ -175,7 +177,10 @@
     <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
     <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={close}><Icon name="close" /></button>
   </div>
-  <button class="sidebar-new" onclick={newChat} disabled={busy}><Icon name="plus" /> New chat</button>
+  <button class="sidebar-new" onclick={newChat} disabled={busy} aria-description={hasDraft ? 'Unsent draft' : undefined}>
+    <Icon name="plus" /> New chat
+    {#if hasDraft}<small aria-hidden="true">Draft</small>{/if}
+  </button>
   <button class="sidebar-routines" aria-label="All routines" aria-haspopup="dialog" disabled={busy}
     onclick={() => openPanel('all-routines')}><Icon name="calendar"/> Routines</button>
   <div class="chat-search">
@@ -242,6 +247,7 @@
 </aside>
 
 <style>
+  .sidebar-new small { margin-inline-start:auto; color:var(--muted); }
   .nav-heading { display:flex; align-items:baseline; gap:.5rem; }
   .nav-title { min-width:0; flex:1; }
   .nav-time { white-space:nowrap; font-variant-numeric:tabular-nums; }

@@ -536,6 +536,44 @@ test('disables and re-enables an installed browser extension in Settings', async
   await expect(page.getByRole('option', {name:/\/starter/})).toBeVisible();
 });
 
+test('New chat marks an unfinished prompt only while viewing another chat', async ({page,harness,isMobile,message}) => {
+  const [other] = await seedChats(page.request, harness, ['Other chat']);
+  const newChat = page.getByRole('button', {name:/^New chat/});
+  async function openNavigation() {
+    if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+  }
+  async function leaveDraft() {
+    await openNavigation();
+    await expect(newChat).toHaveAccessibleDescription('');
+    await page.getByRole('link', {name:other.title}).click();
+    await openNavigation();
+  }
+  await page.goto(harness.url + '/chats/new');
+  await message.fill('Finish this later');
+  await leaveDraft();
+  await expect(newChat).toHaveAccessibleDescription('Unsent draft');
+  await newChat.click();
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue('Finish this later');
+
+  await message.fill('   ');
+  await leaveDraft();
+  await expect(newChat).toHaveAccessibleDescription('');
+  await newChat.click();
+  await message.fill('');
+  await page.getByLabel('Choose text files, images, or PDFs').setInputFiles({
+    name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('Note')
+  });
+  await expect(page.getByRole('button', {name:'Remove note.txt'})).toBeVisible();
+  await leaveDraft();
+  await expect(newChat.getByText('Draft')).toBeVisible();
+  await page.reload();
+  await openNavigation();
+  await expect(newChat).toHaveAccessibleDescription('Unsent draft');
+  await newChat.click();
+  await expect(page.getByText('Reattach to send')).toBeVisible();
+});
+
 test('restores each draft and retries a lost create or send reply only on request', async ({page,harness,message}) => {
   const [other] = await seedChats(page.request, harness, ['Other chat']);
   const send = page.getByRole('button', {name:'Send', exact:true});
