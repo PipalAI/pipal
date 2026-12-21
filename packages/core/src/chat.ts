@@ -14,9 +14,9 @@ export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
 }
 
 // Only the binding crosses a workspace change. Approval grants belong to the interactive chat.
-export function workspacePin(meta: WorkspacePin, location = meta.location): WorkspacePin {
-  return { ...(location && { location }), ...(meta.project && { project: meta.project }),
-    ...(meta.projectScope && { projectScope: meta.projectScope }), ...(meta.workspaceRevision && { workspaceRevision: meta.workspaceRevision }) };
+export function workspacePin({ location, project, projectScope, workspaceRevision }: WorkspacePin): WorkspacePin {
+  return { ...(location && { location }), ...(project && { project }),
+    ...(projectScope && { projectScope }), ...(workspaceRevision && { workspaceRevision }) };
 }
 
 // Initial chats hide tools that require a saved ID. Release just that group's

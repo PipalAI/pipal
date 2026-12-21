@@ -36,7 +36,7 @@ import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
-import { createRoutines, pinRoutines, hasRoutines, routineReader, type RoutineServiceCheck } from './routines.ts';
+import { createRoutines, hasRoutines, routineReader, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { readAssistant } from './message-delivery.ts';
@@ -674,8 +674,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (patch.yolo || patch.model !== undefined || patch.thinkingLevel !== undefined || patch.archived !== undefined || patch.title !== undefined) {
       throw new RuntimeError(400, 'Switch workspaces separately from other chat settings.');
     }
-    // New routines store the binding on creation, even if they race this check.
-    const migrateRoutines = await hasRoutines(harness, conv.id);
     let revision = patch.workspaceRevision;
     const save = (checked?: WorkspaceBinding) => conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
@@ -696,7 +694,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const result = resolveProject(backend, patch.project, checked);
       if (result.open !== undefined) return result;
       const from = workspaceName(previous, meta.project);
-      if (migrateRoutines && !meta.workspaceRevision) await pinRoutines(tx, conv.id, workspacePin(meta, previous));
       bindProject(meta, location, backend, result.project);
       meta.workspaceRevision = revision + 1;
       meta.switchedSinceRun = true;
@@ -1064,7 +1061,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return async (tx: Tx, item: { id: string; name: string; prompt: string; workspace?: WorkspacePin }, scheduledAt: number) => {
       const { place, meta } = await admission(tx, conv);
       const pin = item.workspace;
-      if (pin?.location && pin.location !== 'none' && !boundWorkspace(pin)) {
+      // An unpinned standalone routine must never inherit a later workspace or its approvals.
+      if (pin ? pin.location !== 'none' && !boundWorkspace(pin) : meta.location !== undefined) {
         throw new RuntimeError(409, 'The original routine workspace is unavailable.');
       }
       const previousWorkspace = pin?.workspaceRevision === meta.workspaceRevision ? undefined : pin;

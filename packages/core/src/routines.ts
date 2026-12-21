@@ -178,11 +178,6 @@ export function routineReader(harness: Harness) {
   return { list, listAll };
 }
 
-// Older routines follow their chat until the first switch. Freeze them in the same transaction.
-export async function pinRoutines(tx: Tx, id: ConversationId, pin: WorkspacePin) {
-  for (const item of (await tx.doc(Routines, id)).items) item.workspace ??= { ...pin };
-}
-
 type Admit = (tx: Tx, item: Pick<StoredRoutine, 'id' | 'name' | 'prompt' | 'workspace'>, scheduledAt: number) => Promise<SubmissionId>;
 export function createRoutines(options: {
   enabled?: boolean;

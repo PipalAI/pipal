@@ -3060,6 +3060,23 @@ it('rejects stale routine creation but replays a committed request in its origin
   expect(await runtime.routines.list(id)).toEqual([saved]);
 });
 
+it.each([undefined, 'none'] as const)('keeps a routine with location %s out of a workspace selected after restart', async location => {
+  const { options, calls } = switchingFixture();
+  let runtime = await open();
+  const { id } = await runtime.create({ location });
+  const saved = await runtime.routines.create(id, morningRoutine);
+  await runtime.close();
+
+  runtime = await open({ ...options, dataDir: roots[0] });
+  await runtime.configure(id, { location: 'docker' });
+  await runtime.configure(id, { yolo: true });
+  await runtime.routines.edit(id, saved.id, { ...morningRoutine, schedule: onceIn(250) });
+  const lastRun = location === 'none' ? { status: 'completed' }
+    : { status: 'failed', reason: 'The original routine workspace is unavailable.' };
+  await vi.waitFor(async () => expect(await runtime.routines.list(id)).toMatchObject([{ lastRun }]), { timeout: 5000 });
+  expect(calls).toEqual([]);
+});
+
 it('keeps a scheduled run in its original project and restores the interactive workspace afterwards', async () => {
   const { options, calls } = switchingFixture();
   const runtime = await open(options);
