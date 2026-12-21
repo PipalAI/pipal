@@ -259,7 +259,12 @@
   onpopstate={() => { if (stage === 'ready') workspace.restore(); }} onkeydown={workspaceKeys} onresize={() => {
   if (drawer && !menuButton?.getClientRects().length) drawer = false;
 }} />
-<svelte:document bind:visibilityState={visibility} />
+<svelte:document bind:visibilityState={visibility} onbeforetogglecapture={event => {
+  // Chromium can return focus to the composer but leave the caret in a closing dialog.
+  if (event.newState !== 'closed' || !(event.target instanceof HTMLDialogElement)) return;
+  const selection = document.getSelection();
+  if (selection && event.target.contains(selection.anchorNode)) selection.removeAllRanges();
+}} />
 <svelte:head><title>{currentTitle === undefined ? 'Pipal · A minimal, durable AI harness.' : currentTitle + ' · Pipal'}</title></svelte:head>
 
 {#if stage === 'locked'}
@@ -271,6 +276,9 @@
   {#if stage === 'unavailable'}<button onclick={bootstrap}>Retry connection</button>{/if}</main>
 {:else}
   <div class="shell" bind:clientWidth={shellWidth} style:--sidebar-width={sidebarWidth + 'px'}>
+    {#if !drawer && !busy && !(current ?? selectedRow)?.archived}
+      <button class="skip-message" type="button" onclick={() => composer?.focus()}>Skip to message box</button>
+    {/if}
     {#if drawer}<button class="scrim" aria-hidden="true" tabindex="-1" onclick={() => setDrawer(false)}></button>{/if}
     <Sidebar bind:this={sidebar} {workspace} {drawer} {shortcut} {shellWidth} documentVisible={visibility === 'visible'}
       {newChat} {choose} {openChatRoutines}

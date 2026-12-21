@@ -2285,6 +2285,26 @@ test('opens archived search excerpts across history pages and refocuses same-cha
   await expect(page.getByRole('heading', {name:chat.title})).toBeFocused();
 });
 
+test('the first Tab offers a way past chat history without opening the keyboard on load', async ({page,harness,message,isMobile}) => {
+  const [chat] = await seedChats(page.request, harness, ['Project notes', 'Earlier chat']);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  await expect(page.getByRole('heading', {name:chat.title})).toBeVisible();
+  await expect(message).not.toBeFocused();
+  const skip = page.getByRole('button', {name:'Skip to message box'});
+  await page.keyboard.press('Tab');
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport();
+  await page.keyboard.press('Enter');
+  await expect(message).toBeFocused();
+  await page.keyboard.type('A draft');
+  await expect(message).toHaveValue('A draft');
+  if (isMobile) {
+    await page.getByRole('button', {name:'Open navigation'}).tap();
+    await expect(skip).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Close navigation'})).toBeFocused();
+  }
+});
+
 test('quick switcher finds recent and archived chats and preserves per-chat drafts', async ({page,harness,message}) => {
   const titles = ['Deployment notes', ...Array.from({ length: 7 }, (_, i) => 'Iteration ' + (i + 1))];
   const [archived] = await seedChats(page.request, harness, titles, 'Deployment notes');
@@ -2313,6 +2333,7 @@ test('quick switcher finds recent and archived chats and preserves per-chat draf
   await expect(page.getByRole('heading', {name:'Deployment notes'})).toBeVisible();
   await expect(page).toHaveURL(harness.url + '/chats/' + archived.id);
   await expect(message).toBeDisabled();
+  await expect(page.getByRole('button', {name:'Skip to message box'})).toHaveCount(0);
   await page.keyboard.press('Control+k');
   await search.fill('iteration 7');
   await search.press('Enter');
@@ -2330,12 +2351,16 @@ test('quick switcher opens actions and slash commands without submitting the dra
     if (isMobile && !await trigger.isVisible()) await page.getByRole('button', {name:'Open navigation'}).click();
     await trigger.click();
   }
-  await message.fill('An unsent question.');
+  await message.fill('An open question.');
+  await message.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(3, 7, 'backward'));
   await message.press('Control+k');
   await expect(search).toBeFocused();
   await search.press('Control+k');
   await expect(dialog).toBeHidden();
   await expect(message).toBeFocused();
+  // A focused composer can still lose keystrokes if the caret stayed in the dialog.
+  await page.keyboard.type('unsent');
+  await expect(message).toHaveValue('An unsent question.');
   await openSwitcher();
   await search.fill('no-matching-result-9382');
   await expect(dialog.getByRole('option')).toHaveCount(0);
@@ -2923,7 +2948,13 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
 test('schedules the composer draft from the quick switcher and clears it from the composer', async ({ page, harness, message }) => {
   const [chat] = await seedChats(page.request, harness, ['Key rotation']);
   await page.goto(harness.url + '/chats/' + chat.id);
-  await message.fill('Remind me to rotate the keys.');
+  await message.fill('/schedule');
+  await expect(page.getByRole('option', { name: /\/schedule/ })).toBeVisible();
+  await message.press('Enter');
+  await expect(page.getByRole('dialog').getByLabel('Name', { exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(message).toBeFocused();
+  await page.keyboard.type('Remind me to rotate the keys.');
   await message.press('Control+k');
   const switcher = page.getByRole('dialog', { name: 'Quick switcher' });
   await switcher.getByRole('combobox').fill('schedule');
