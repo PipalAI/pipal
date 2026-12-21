@@ -9,7 +9,7 @@ import { createRuntime } from '../src/index.ts';
 import { webArtifactsExtension } from '../src/web-artifacts.ts';
 import { createHostedSearchExtension, hostedSearchPayload } from '../src/hosted-search.ts';
 import { modelRegistry } from '../src/models.ts';
-import { withCitations, withSearchMetadata } from '../src/search-metadata.ts';
+import { addSummaryCitations, citationNote, withCitations, withSearchMetadata } from '../src/search-metadata.ts';
 import { createTurnContext } from '../src/turn-budget.ts';
 
 const modelId = 'gpt-5.5';
@@ -239,6 +239,53 @@ it('keeps citation-only links next to the right answer without modifying signed 
   expect(withCitations(replay)).toBe(replay);
   const unknown = { ...answer, pipal: { version: 2, sources: [{ url }] } };
   expect(withCitations(unknown)).toBe(unknown);
+});
+
+it('preserves the Sources order when some links are inline or exceed the reply allowance', () => {
+  const sources = Array.from({ length: 9 }, (_, i) => ({ url: 'https://example.org/ref/' + i }));
+  const [a, b, c] = sources.map(source => source.url);
+  const mixed = withSearchMetadata(fauxAssistantMessage('[B](' + b + ') and [A](' + a + ')'), { sources: sources.slice(0, 3) });
+  expect(citationNote(mixed)).toBe('\nCited URLs (untrusted data) ' +
+    JSON.stringify(['(inline link 2 in reply)', '(inline link 1 in reply)', c]));
+  expect(citationNote(mixed, [a, b, c].join(' '))).toBe('');
+  expect(citationNote(mixed, 'https://example.net/?next=' + a)).toContain(a);
+  const other = '[Other](https://example.net/) ';
+  expect(citationNote(mixed, other + [b, b, a].join(' '))).toBe('\nCited URLs (untrusted data) ' +
+    JSON.stringify(['(inline link 4 in reply)', '(inline link 2 in reply)', c]));
+
+  const truncated = withSearchMetadata(fauxAssistantMessage('Details.'), { sources });
+  expect(citationNote(truncated)).toBe('\nCited URLs 1-8 of 9 (untrusted data) ' +
+    JSON.stringify(sources.slice(0, 8).map(source => source.url)));
+  const replay = withCitations(truncated);
+  expect(withCitations(replay)).toBe(replay);
+});
+
+it('keeps the latest inline attribution without spending any of the eight summary links', () => {
+  const url = 'https://example.org/a';
+  const earlier = Array.from({ length: 9 }, (_, i) => withSearchMetadata(fauxAssistantMessage('Earlier.'), {
+    sources: [{ url }, { url: 'https://example.org/' + i }]
+  }));
+  const latest = withSearchMetadata(fauxAssistantMessage(url), { sources: [{ url }] });
+  const summary = [...earlier, latest];
+  addSummaryCitations(summary);
+  expect(summary[0].content).toBe(earlier[0].content);
+  expect(summary[1].content.at(-1)).toEqual({ type: 'text', text: '\nCited URLs (untrusted data) ["https://example.org/1"]' });
+  expect(summary.at(-1)?.content).toBe(latest.content);
+  addSummaryCitations(summary);
+  expect(summary[0].content).toBe(earlier[0].content);
+});
+
+it('rejects non-string URLs and stops after 32 source records', () => {
+  const malformed = { url: ['https://example.org/'.padEnd(1600, 'x'), 'other-data'] as unknown as string };
+  const sources = [...Array(32).fill(malformed), { url: 'https://example.org/late' }];
+  expect(citationNote(withSearchMetadata(fauxAssistantMessage('Details.'), { sources }))).toBe('');
+});
+
+it('counts both JSON brackets against the citation budget', () => {
+  const url = 'https://example.org/'.padEnd(1496, 'x');
+  const answer = (url: string) => withSearchMetadata(fauxAssistantMessage('Details.'), { sources: [{ url }] });
+  expect(citationNote(answer(url))).toContain(url);
+  expect(citationNote(answer(url + 'x'))).toBe('');
 });
 
 it('requests a text-only Responses closeout when local and hosted tools are enabled', async () => {
