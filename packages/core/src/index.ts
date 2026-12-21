@@ -971,8 +971,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
     if (live.run) throw new AdmissionBusy(409, 'This conversation is already running.', live.run.taskId);
-    // A new send can race the failed input's settlement callback.
-    if (live.runFailure && (await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer')) {
+    // A new send can race cleanup even after an answered run stops in an afterRun hook.
+    if ((await tx.doc(InboxDoc, conv.id)).items.some(item => item.mode === 'steer')) {
       throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
     }
     const agent = await tx.doc(AgentDoc, conv.id);
@@ -1359,8 +1359,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
       if (!run || String(run.taskId) !== runId) return;
       // The run can end after the read. Aborting this task can never stop its successor.
-      await harness.abortTask(run.taskId, context);
+      if (await harness.abortTask(run.taskId, context) === 'terminal') return;
       await harness.waitForTask(run.taskId, context);
+      // Pi settles inputs before afterRun, so stopping there has no unanswered receipt to trigger cleanup.
+      await exclusive(() => discardStrandedSteers(conv.id));
     }
   };
 }

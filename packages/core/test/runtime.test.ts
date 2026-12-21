@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
-  AgentDoc, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
+  AgentDoc, GenerationTask, Harness, ToolTask, configure, createRegistry, defineDoc, defineExtension, defineTool, hook,
   type AgentChange, type Conversation, type ConversationId
 } from '@earendil-works/pi-durable';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
@@ -888,6 +888,35 @@ it('counts a steered chat once and withdraws its queue on a targeted Stop', asyn
   const final = await settled(runtime, id);
   expect(final.messages.some(m => m.text === 'stop me')).toBe(false);
   expect(final.messages.at(-1)?.text).toBe('Local echo: new topic');
+});
+
+it('withdraws queued steering when Stop interrupts an afterRun hook after the answer was saved', async () => {
+  const answer = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  let hold = true;
+  const extension = defineExtension({ name: 'test.after', hooks: [hook(GenerationTask, {
+    async afterRun(_run, _api, ctx) {
+      if (!hold) return;
+      hold = false;
+      saved.resolve();
+      if (!ctx.abortSignal?.aborted) await new Promise(resolve => ctx.abortSignal?.addEventListener('abort', resolve, { once: true }));
+      return undefined;
+    }
+  })] });
+  const runtime = await open({ extensions: [extension], mockResponse: async () => {
+    await answer.promise;
+    return fauxAssistantMessage('Done.');
+  } });
+  const { id } = await runtime.create();
+  const first = await runtime.submit(id, 'Start', 'first');
+  const steer = () => runtime.submit(id, 'Leftover', 'two', undefined, [], undefined, undefined, first.id);
+  try { await steer(); } finally { answer.resolve(); }
+  await saved.promise;
+  await runtime.stop(id, (await runtime.get(id)).runId!);
+  expect((await runtime.get(id)).messages.at(-1)?.text).toBe('Done.');
+  await expect(steer()).rejects.toMatchObject({ status: 409 });
+  await runtime.submit(id, 'Fresh', 'three');
+  expect((await settled(runtime, id)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['Start', 'Fresh']);
 });
 
 it('caps concurrent runs, aborts explicitly, and releases the slot for a later submission', async () => {
