@@ -177,9 +177,9 @@
     <div class="brand"><Mark size={26}/><strong>Pipal</strong></div>
     <button class="menu drawer-close" aria-label="Close navigation" bind:this={closeButton} onclick={close}><Icon name="close" /></button>
   </div>
-  <button class="sidebar-new" onclick={newChat} disabled={busy} aria-description={hasDraft ? 'Unsent draft' : undefined}>
+  <button class="sidebar-new" onclick={newChat} disabled={busy} aria-describedby={hasDraft ? 'new-chat-draft' : undefined}>
     <Icon name="plus" /> New chat
-    {#if hasDraft}<small aria-hidden="true">Draft</small>{/if}
+    {#if hasDraft}<small id="new-chat-draft" aria-hidden="true">Draft</small>{/if}
   </button>
   <button class="sidebar-routines" aria-label="All routines" aria-haspopup="dialog" disabled={busy}
     onclick={() => openPanel('all-routines')}><Icon name="calendar"/> Routines</button>

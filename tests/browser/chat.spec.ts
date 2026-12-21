@@ -538,7 +538,7 @@ test('disables and re-enables an installed browser extension in Settings', async
 
 test('New chat marks an unfinished prompt only while viewing another chat', async ({page,harness,isMobile,message}) => {
   const [other] = await seedChats(page.request, harness, ['Other chat']);
-  const newChat = page.getByRole('button', {name:/^New chat/});
+  const newChat = page.getByRole('button', {name:'New chat',exact:true});
   async function openNavigation() {
     if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
   }
@@ -551,7 +551,7 @@ test('New chat marks an unfinished prompt only while viewing another chat', asyn
   await page.goto(harness.url + '/chats/new');
   await message.fill('Finish this later');
   await leaveDraft();
-  await expect(newChat).toHaveAccessibleDescription('Unsent draft');
+  await expect(newChat).toHaveAccessibleDescription('Draft');
   await newChat.click();
   await expect(message).toBeFocused();
   await expect(message).toHaveValue('Finish this later');
@@ -569,7 +569,7 @@ test('New chat marks an unfinished prompt only while viewing another chat', asyn
   await expect(newChat.getByText('Draft')).toBeVisible();
   await page.reload();
   await openNavigation();
-  await expect(newChat).toHaveAccessibleDescription('Unsent draft');
+  await expect(newChat).toHaveAccessibleDescription('Draft');
   await newChat.click();
   await expect(page.getByText('Reattach to send')).toBeVisible();
 });
