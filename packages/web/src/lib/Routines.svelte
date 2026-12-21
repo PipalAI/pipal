@@ -30,6 +30,8 @@
   let busy = $state(false);
   let dirty = $state(false);
   let error = $state.raw<Error>();
+  let failedAction = $state<string>();
+  let failedRow = $derived(error && !editor && groups?.[0]?.routines.find(item => item.id === failedAction));
   let conflict = $derived(error instanceof ApiError ? error.code : undefined);
   let stale = $state('');
   // Each change or Refresh fetches the list again.
@@ -56,14 +58,18 @@
         if (signal.aborted) return;
         // A refresh can push the focused action offscreen or detach its row while reordering.
         const focused = dialog.querySelector<HTMLElement>('section :focus, .foot :focus');
+        const row = focused?.closest<HTMLElement>('[data-routine]');
         const top = focused?.offsetTop;
         groups = result.filter(group => group.routines.length);
+        if (deleting && !groups[0]?.routines.some(confirmingDelete)) deleting = undefined;
         stale = ''; failures = 0;
         if (focused) {
           await tick();
           if (signal.aborted) return;
-          if (document.activeElement === document.body && focused.isConnected) focused.focus();
-          else if (document.activeElement === focused && focused.offsetTop !== top) focused.scrollIntoView({ block: 'nearest' });
+          if (document.activeElement === document.body) {
+            if (focused.isConnected) focused.focus();
+            else focusRoutine(row?.dataset.routine);
+          } else if (document.activeElement === focused && focused.offsetTop !== top) focused.scrollIntoView({ block: 'nearest' });
         }
       } catch (e) {
         if (signal.aborted || handleUnauthorized(e)) return;
@@ -95,8 +101,12 @@
     await tick();
     focusRoutine(routine);
   }
+  function confirmingDelete(item: Routine) {
+    return deleting?.id === item.id && deleting.revision === item.revision;
+  }
   // The confirmation replaces Delete. Focus moves to its Cancel, and back to Delete when it closes.
   async function setDeleteConfirmation(item: Routine, visible: boolean) {
+    error = undefined;
     deleting = visible ? item : undefined;
     await tick();
     dialog.querySelector<HTMLElement>(`[data-routine="${item.id}"] .${visible ? 'keep' : 'delete'}`)?.focus();
@@ -115,6 +125,7 @@
       deleting = undefined; editor = undefined; fetches++;
       return true;
     } catch (e) {
+      failedAction = editor ? undefined : routine;
       report(e);
       if (!editor && conflict === 'routine_revision_conflict') { deleting = undefined; fetches++; }
       return false;
@@ -165,7 +176,7 @@
   </div>
     <button class="dialog-close" aria-label="Close routines" onclick={() => { dialog.close(); close(); }}><Icon name="close"/></button>
   </div>
-  {#if error}<div class="error" role="alert">{error.message}
+  {#if error && !failedRow}<div class="error" role="alert">{error.message}
     {#if conflict === 'routine_revision_conflict' && editor?.initial}
       <button disabled={busy} onclick={reload}>Reload routine</button>
     {:else if conflict === 'submission_conflict' && editor && activeModel && !interactiveOnly && editor.expectedModel !== activeModel.id}
@@ -204,7 +215,11 @@
               {const labelId = $derived('routine-' + group.conversationId + '-' + item.id)}
               <li data-routine={item.id}>
                 <div class="routine-title"><h3 id={labelId}>{item.name}</h3>
-                  {#if item.state !== 'active'}<span class="state">{item.state === 'paused' ? 'Paused' : 'Finished'}</span>{/if}
+                  {#if item.state === 'paused'}
+                    <span class="state">Paused</span>
+                  {:else if item.state === 'finished' && item.lastRun?.status !== 'running' && item.lastRun?.status !== 'waiting'}
+                    <span class="state">Finished</span>
+                  {/if}
                 </div>
                 <p class="schedule">{describeSchedule(item.schedule)}</p>
                 {#if item.workspaceName}<p class="status">Workspace · {item.workspaceName}</p>{/if}
@@ -235,8 +250,9 @@
                   </p>
                 {/if}
                 {#if id}
+                  {#if error && failedRow === item}<p class="error" role="alert">{error.message}</p>{/if}
                   <div class="actions">
-                    {#if deleting?.id === item.id && deleting.revision === item.revision}
+                    {#if confirmingDelete(item)}
                       <span id={labelId + '-confirm'}>Delete this routine?</span>
                       <button class="keep" disabled={busy} aria-describedby={labelId + '-confirm'} onclick={() => setDeleteConfirmation(item, false)}>Cancel</button>
                       <button disabled={busy} aria-describedby={labelId + '-confirm'}
@@ -298,7 +314,11 @@
   .actions { margin-top:.6rem; font-size:.78rem; }
   .actions button,.message-link { font-size:inherit; }
   .message-link { padding:0 .25rem; border:0; background:transparent; color:var(--pipal-accent); text-decoration:underline; text-underline-offset:.2em; }
-  @media (pointer:coarse), (max-width:760px) { .message-link { display:block; min-height:44px; margin-inline-start:-.25rem; } }
+  @media (pointer:coarse), (max-width:760px) {
+    .actions button,.foot button,.message-link,.group-title,.dialog-close { min-height:44px; }
+    .message-link { display:block; margin-inline-start:-.25rem; }
+    .dialog-close { min-width:44px; }
+  }
   .foot { margin-top:1rem; justify-content:flex-end; }
   .foot button { display:flex; align-items:center; gap:.4rem; }
   .error { margin:.6rem 0; }

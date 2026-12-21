@@ -3400,6 +3400,36 @@ test('schedules the composer draft from the quick switcher and clears it from th
   await expect(message).toHaveValue('');
 });
 
+test('keeps routine errors and keyboard focus beside the affected action on refresh', async ({ page, harness, message }) => {
+  const [chat] = await seedChats(page.request, harness, ['Reports']);
+  const routines = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), name: 'Report ' + i, revision: 1, state: 'paused', nextRunAt: null, lastRun: null,
+    prompt: 'Report', schedule: { kind: 'once', localTime: '2020-06-07T09:00', timezone: 'UTC' }
+  }));
+  await page.route('**/conversations/' + chat.id + '/routines', route => route.fulfill({ json: routines }));
+  await page.route('**/conversations/' + chat.id + '/routines/9', route => route.fulfill({
+    status: 409, json: { error: 'This one-off time has passed. Edit its time to schedule it again.' }
+  }));
+  await page.goto(harness.url + '/chats/' + chat.id);
+  await message.fill('/routines');
+  await message.press('ControlOrMeta+Enter');
+  const dialog = page.getByRole('dialog');
+  const row = dialog.getByRole('listitem').last();
+  await row.getByRole('button', { name: 'Resume' }).click();
+  await expect(row.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  await row.getByRole('button', { name: 'Delete' }).press('Enter');
+  await expect(row.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  routines[9].revision++;
+  routines[9].name = 'Retitled';
+  for (const state of ['hidden', 'visible']) await page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await expect(row).toContainText('Retitled');
+  await expect(row.getByRole('button', { name: 'Confirm delete' })).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Edit' })).toBeFocused();
+});
+
 test('sidebar routines shows schedules across recent and archived chats and opens the owning chat', async ({ page, harness, isMobile }) => {
   const [first, second] = await seedChats(page.request, harness, ['Operations', 'Planning']);
   const base = harness.url + '/api/v1/conversations/';
@@ -3414,6 +3444,7 @@ test('sidebar routines shows schedules across recent and archived chats and open
     const response = await route.fetch();
     const groups = await response.json();
     for (const group of groups) {
+      if (group.conversationId === first.id) Object.assign(group.routines[0], { state:'finished', nextRunAt:null });
       group.routines[0].lastRun = group.conversationId === first.id
         ? { status:'waiting', scheduledAt:Date.now(), messageId:'1.0' }
         : { status:'failed', scheduledAt:Date.now(), reason:'Prompt unavailable' };
@@ -3427,6 +3458,7 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await expect(all.getByRole('heading', {name:'Operations report'})).toBeVisible();
   await expect(all.getByRole('heading', {name:'Planning report'})).toBeVisible();
   await expect(all.getByText('Paused', {exact:true})).toBeVisible();
+  await expect(all.getByText('Finished', {exact:true})).toHaveCount(0);
   await expect(all.getByText('Waiting for approval', {exact:true})).toHaveCSS('display', 'inline');
   await expect(all.getByText(/failed · Prompt unavailable/)).toBeVisible();
   await expect(all.getByRole('button', { name:'View in chat' })).toHaveCount(0);
