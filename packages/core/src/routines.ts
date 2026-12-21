@@ -15,16 +15,15 @@ import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { readAssistant } from './message-delivery.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
-import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
+import { routineDeadline, routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
 import { Chat, checkWorkspaceRevision, revealControls, workspacePin, type WorkspacePin } from './chat.ts';
 import { topLevelPages } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
-// `timeLimit` records that the run deadline ended the run.
 type StoredRoutine = Omit<Routine, 'lastRun'> & {
   workspace?: WorkspacePin;
   serviceState?: Exclude<RoutineCheck['status'], 'unavailable'>;
-  lastRun: { scheduledAt: number; submissionId?: SubmissionId; error?: string; timeLimit?: true } | null;
+  lastRun: { scheduledAt: number; submissionId?: SubmissionId; error?: string } | null;
 };
 type RoutineState = { items: StoredRoutine[]; alarm?: { id: TaskId; at: number } };
 type Occurrence = { routineId: string; revision: number; dueAt: number };
@@ -121,16 +120,16 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine, complete
   let lastRun = last?.submissionId !== undefined ? completed?.get(last.submissionId) : undefined;
   if (last && !lastRun) {
     const receipt = last.submissionId === undefined ? undefined : await tx.submission(last.submissionId);
-    // The run deadline aborts a run as Stop does, so the routine keeps whether the deadline ended it.
-    const aborted = receipt?.status === 'unanswered' && receipt.reason === 'aborted';
-    let reason = aborted && last.timeLimit ? timeLimitError : receipt?.status === 'unanswered' ? receipt.reason : last.error;
+    let reason = receipt?.status === 'unanswered' ? receipt.reason : last.error;
     let status: RoutineRun['status'];
     if (!receipt) status = 'failed';
     else if (receipt.status === 'done') {
       reason = receipt.answer && (await readAssistant(tx, receipt.answer)).cutoff;
       status = reason ? 'failed' : 'completed';
-    } else if (receipt.status === 'unanswered') status = reason === 'aborted' ? 'stopped' : 'failed';
-    else {
+    } else if (receipt.status === 'unanswered') {
+      if (reason === 'aborted' && (await routineDeadline(tx, id, receipt.id)).expired) reason = timeLimitError;
+      status = reason === 'aborted' ? 'stopped' : 'failed';
+    } else {
       // A chat admits one input at a time. Only its unsettled receipt needs a live approval check.
       const { run, tools } = await tx.doc(LiveDoc, id);
       status = run?.inputs.includes(receipt.id) && await waitingForUser(tx, id, tools) ? 'waiting' : 'running';
@@ -273,13 +272,14 @@ export function createRoutines(options: {
                 // A fresh admission sets live.run here. Reusing a settled receipt after a clock change starts no run.
                 const { submissionId } = lastRun;
                 const run = submissionId && (await tx.doc(LiveDoc, conv.id)).run;
-                const occurrence = run && submissionId && run.inputs.includes(submissionId) ? { run: run.taskId, submission: submissionId }
+                const occurrence = run && submissionId
+                  ? { submission: submissionId, ...(run.inputs.includes(submissionId) && { run: run.taskId }) }
                   : lastRun.error ? { error: lastRun.error } : undefined;
                 if (occurrence) {
-                  await tx.createTask(Notify, {
+                  await Notify.enqueue(tx, conv.id, {
                     destination: options.notifier.destination, name: item.name, timezone: item.schedule.timezone,
                     scheduledAt: lastRun.scheduledAt, dispatchedAt: now, ...occurrence
-                  }, { conversationId: conv.id, ownership: { kind: 'conversation' }, background: true });
+                  });
                 }
               }
             }
@@ -417,7 +417,7 @@ export function createRoutines(options: {
     }, ctx);
   }
   const updateParameters: typeof withCondition = options.checkService ? withCondition : obj(patchFields);
-  const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify], tools: [
+  const extension = defineExtension({ name: 'pipal.routines', tasks: [Alarm, Notify.task], tools: [
     defineTool({ name: 'create_routine', replay: 'safe', callers: ['model'],
       // Update always has create alongside it. Describe the shared formats once and validate both calls in full.
       description: 'Schedule a self-contained prompt in this chat even with the browser closed. Runs with the current model in the workspace selected now. Switching workspaces resets automatic approvals. Reuses an identical active routine in this workspace revision. Confirm only on success using nextRunLocal.'
@@ -490,15 +490,6 @@ export function createRoutines(options: {
       const state = await tx.doc(Routines, id);
       for (const item of state.items) pause(item);
       await rearm(tx, id, state);
-    },
-    /**
-     * The run deadline ended the run of `inputs`. A routine whose run it was reports the time limit.
-     * Only for a chat with routines (`hasRoutines()`): this creates the document.
-     */
-    async timeLimit(tx: Tx, id: ConversationId, inputs: readonly SubmissionId[]) {
-      for (const item of (await tx.doc(Routines, id)).items) {
-        if (item.lastRun?.submissionId !== undefined && inputs.includes(item.lastRun.submissionId)) item.lastRun.timeLimit = true;
-      }
     },
     async create(chat: string, input: RoutineInput, id?: string, workspaceRevision?: number) {
       return (await change(chat, createChange(input, id, workspaceRevision)))!;

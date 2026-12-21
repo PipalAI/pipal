@@ -17,15 +17,15 @@ const Received = defineDocFamily<{ received?: true }, null>({
 export function createDirectMessages(sender?: DirectMessenger) {
   const Reply = deliveryTask('pipal.direct-message-reply', sender,
     ({ answer }: ReplyInput) => 'submission' in answer ? answer.submission : undefined,
-    async (tx, { messageId, answer }) => {
+    async (tx, { messageId, answer }, receipt) => {
       if ('notice' in answer) return { messageId, text: answer.notice };
-      const result = await readAnswer(tx, answer.submission);
+      const result = await readAnswer(tx, receipt);
       const text = 'text' in result ? result.text || 'The response finished without text. Open the conversation in Pipal for details.'
         : 'Pipal could not finish this response (' + result.reason.replaceAll('_', ' ') + '). Open the conversation in Pipal for details.';
       return { messageId, text };
     });
   return {
-    extension: defineExtension({ name: 'pipal.direct-messages', tasks: [Reply] }),
+    extension: defineExtension({ name: 'pipal.direct-messages', tasks: [Reply.task] }),
     async receive(conv: Conversation, { destination, messageId, text }: Incoming, admit: Admit) {
       return conv.commit(async tx => {
         const receipt = await tx.doc(Received, conv.id, String(messageId), null);
@@ -41,7 +41,7 @@ export function createDirectMessages(sender?: DirectMessenger) {
             answer = { notice: error instanceof AdmissionBusy ? error.message + ' Send your message again when a response finishes.' : error.message };
           }
         }
-        await tx.createTask(Reply, { destination, messageId, answer }, { conversationId: conv.id, ownership: { kind: 'conversation' }, background: true });
+        await Reply.enqueue(tx, conv.id, { destination, messageId, answer });
         receipt.received = true;
         if ('submission' in answer) return answer.submission;
       }, context);

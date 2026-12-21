@@ -24,6 +24,8 @@ A conversation runs one response at a time. Explicit text steers use [Pi’s inb
 
 The [Pi Durable patch](../patches/pi-durable-1.10.0-runtime.patch) adds `Conversation.abortRun` for Stop. One transaction checks the current run ID, withdraws queued inputs and marks the task for cancellation. A stale Stop leaves the next response alone. Queued writes and inputs explicitly retained by Pi extensions survive. This also keeps a cancelled routine from starting under a later workspace grant. [Stop and recovery tests](../packages/core/test/runtime.test.ts)
 
+Pi requires admission before task creation in a transaction. The patch adds `tx.notifyQueuedInput` so a newly created delivery task can receive the settlement signal for a queued input from that same commit. This keeps a direct reply or routine notification attached to its prompt even if a prior response ends before the queued input is withdrawn. [Delivery task](../packages/core/src/message-delivery.ts)
+
 A consumer starts from the current Pi conversation view. The server sends a replacement snapshot on each change, coalescing changes while a consumer is slow. SSE reconnect opens a new view with its current baseline, so it needs no client cursor. Live partials and tool progress originate in Pi's live document. A progress update may be visible before the scheduled SQLite flush. History contains the entries Pi actually recorded. [Upstream watch and progress semantics](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/durable/README.md#watching-a-conversation)
 
 ## Recovery evidence

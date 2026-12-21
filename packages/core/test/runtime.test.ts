@@ -182,6 +182,25 @@ it('counts a Pi input committed just ahead of a Telegram message', async () => {
   await vi.waitFor(() => expect(send.mock.calls[1]?.[0].text).toMatch(/concurrent run limit/));
 });
 
+it('replies to a DM queued behind a retained Pi follow-up', async () => {
+  using opening = vi.spyOn(Harness, 'open');
+  const { extension, agent, workspaceApproval } = workspaceTool();
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  const runtime = await open({ extensions: [extension], agent, workspaceApproval, directMessenger: { destination: 'test', send },
+    mockResponse: (ctx, ...args) => inputText(lastMessage(ctx)) === 'New' ? fauxAssistantMessage('New answer') : runScript(ctx, ...args) });
+  await runtime.receiveDirectMessage(1, 'Start');
+  const [{ id }] = await runtime.list();
+  const harness: Harness = await opening.mock.results[0].value;
+  const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
+  await chat!.submit({ type: 'input', content: 'Earlier', whenBusy: 'followUp', onAbort: 'keep' }, BACKGROUND_CONTEXT);
+  await runtime.stop(id);
+
+  await runtime.receiveDirectMessage(2, 'New');
+  // Earlier needs approval before Pi can place the DM.
+  await decide(runtime, id, true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ messageId: 2, text: 'New answer' }, expect.anything()));
+});
+
 it('uses web approvals and busy replies for DMs and restores an archived chat on /start', async () => {
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
@@ -987,10 +1006,11 @@ it('keeps a Pi-only conversation private while it runs and across restart', asyn
   await expect(runtime.get(String(internal.id))).rejects.toMatchObject({ status: 404 });
 });
 
-async function retainInputs(whenBusy: 'followUp' | 'steer', ...inputs: string[]) {
+async function retainInputs(whenBusy: 'followUp' | 'steer', inputs: string[], extensions?: RuntimeOptions['extensions']) {
   using harnessOpen = vi.spyOn(Harness, 'open');
   const clock = manualClock();
-  const runtime = await open({ clock, runTimeoutMs: 60_000, maxConcurrentRuns: 1, mockResponse: async (_, options) => {
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ clock, extensions, routineNotifier, runTimeoutMs: 60_000, maxConcurrentRuns: 1, mockResponse: async (_, options) => {
     await waitForAbort(options?.signal);
     return fauxAssistantMessage('Stopped.');
   } });
@@ -999,11 +1019,11 @@ async function retainInputs(whenBusy: 'followUp' | 'steer', ...inputs: string[])
   const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
   await runtime.submit(id, 'Start', 'first');
   for (const content of inputs) await chat!.submit({ type: 'input', content, whenBusy, onAbort: 'keep' }, BACKGROUND_CONTEXT);
-  return { runtime, id, clock, chat: chat!, harness };
+  return { runtime, id, clock, chat: chat!, harness, routineNotifier };
 }
 
 it('keeps extension steers marked for replay across a timeout', async () => {
-  const { runtime, id, clock } = await retainInputs('steer', 'Keep');
+  const { runtime, id, clock } = await retainInputs('steer', ['Keep']);
   await clock.advance(60_000);
   await runtime.close();
   const reopened = await open({ clock, dataDir: roots[0] });
@@ -1013,7 +1033,7 @@ it('keeps extension steers marked for replay across a timeout', async () => {
 });
 
 it('applies an expired deadline when a Pi write places a retained follow-up', async () => {
-  const { runtime, id, clock, chat } = await retainInputs('followUp', 'Later');
+  const { runtime, id, clock, chat } = await retainInputs('followUp', ['Later']);
   await runtime.stop(id);
   await clock.advance(60_000);
   await chat.submit({ type: 'write', entry: { kind: 'test.write', model: [] } }, BACKGROUND_CONTEXT);
@@ -1021,23 +1041,83 @@ it('applies an expired deadline when a Pi write places a retained follow-up', as
   expect((await runtime.get(id)).error).toBe('time limit reached');
 });
 
-it.each(['live', 'recovered'])('expires a %s routine queued behind a retained Pi follow-up', async mode => {
-  const { runtime, id, clock } = await retainInputs('followUp', 'Earlier', 'Later');
+async function queueRoutine(extensions?: RuntimeOptions['extensions']) {
+  const retained = await retainInputs('followUp', ['Earlier', 'Later'], extensions);
+  const { runtime, id } = retained;
   await runtime.stop(id);
-  await runtime.routines.create(id, { name: 'Due', prompt: 'Scheduled', schedule: onceIn(250) });
+  const routine = await runtime.routines.create(id, { name: 'Due', prompt: 'Scheduled', schedule: onceIn(250) });
   await until(runtime, id, 'first follow-up', state => state.messages.find(m => m.text === 'Earlier'));
+  return { ...retained, routine };
+}
+
+it.each(['live', 'recovered'])('expires a %s routine queued behind a retained Pi follow-up', async mode => {
+  const { runtime, id, clock, chat, routineNotifier } = await queueRoutine();
   if (mode === 'recovered') await runtime.close();
   await clock.advance(60_000);
   if (mode === 'live') {
     expect(await runtime.get(id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
+    // Closing between the send and its confirmation deliberately leaves an unconfirmed delivery.
+    await vi.waitFor(async () => {
+      const tasks = await chat.commit(tx => tx.scanTasks({ conversationId: chat.id, kind: 'pipal.routine-notification' }, 2), BACKGROUND_CONTEXT);
+      expect(tasks.items).toMatchObject([{ state: { status: 'terminal', outcome: { status: 'completed' } } }]);
+    });
     await runtime.close();
   }
-  const reopened = await open({ clock, dataDir: roots[0] });
+  const reopened = await open({ clock, routineNotifier, dataDir: roots[0] });
   expect(await settled(reopened, id)).toMatchObject({ status: 'failed', error: 'time limit reached' });
   expect.soft((await reopened.routines.list(id))[0].lastRun).toMatchObject({ status: 'failed', reason: 'time limit reached' });
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  const [notice] = routineNotifier.send.mock.calls[0];
+  expect(notice).toMatchObject({ name: 'Due', status: 'failed', detail: 'time limit reached' });
+  expect(notice).not.toHaveProperty('startedAt');
   await reopened.submit(id, 'Fresh', 'new');
   const users = (await settled(reopened, id)).messages.filter(message => message.role === 'user');
   expect(users.map(message => message.text)).toEqual(['Start', 'Earlier', 'Later', 'Fresh']);
+});
+
+it('reports a stop before a queued routine starts', async () => {
+  const { runtime, id, routineNotifier } = await queueRoutine();
+  await runtime.stop(id);
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  const [notice] = routineNotifier.send.mock.calls[0];
+  expect(notice).toMatchObject({ name: 'Due', status: 'stopped', detail: '' });
+  expect(notice).not.toHaveProperty('startedAt');
+});
+
+it('notifies only for the scheduled answer after retained follow-ups and a restart', async () => {
+  let scheduled = false;
+  const saved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const extension = defineExtension({ name: 'test.after', hooks: [hook(GenerationTask, {
+    async afterRun() {
+      if (!scheduled) return;
+      saved.resolve();
+      await release.promise;
+    }
+  })] });
+  const { runtime, id, clock, routineNotifier, routine } = await queueRoutine([extension]);
+  await runtime.routines.remove(id, routine.id);
+  await runtime.close();
+
+  using opening = vi.spyOn(Harness, 'open');
+  await open({ clock, dataDir: roots[0], routineNotifier, extensions: [extension], mockResponse: ctx => {
+    const input = inputText(ctx.messages.findLast(m => m.role === 'user'));
+    scheduled = input === 'Scheduled';
+    return fauxAssistantMessage('Reply to ' + input);
+  } });
+  const harness: Harness = await opening.mock.results[0].value;
+  try {
+    await saved.promise;
+    await vi.waitFor(async () => {
+      const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+      expect(tasks.find(t => t.record.kind === 'pipal.routine-notification')?.record.state.status).toBe('waiting');
+    });
+    expect(routineNotifier.send).not.toHaveBeenCalled();
+  } finally { release.resolve(); }
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  expect(routineNotifier.send.mock.calls[0][0]).toMatchObject({
+    name: 'Due', scheduledAt: routine.nextRunAt, status: 'completed', detail: 'Reply to Scheduled', startedAt: expect.any(Number)
+  });
 });
 
 it.each(['a later send', 'a Pi write'])('withdraws a queued routine on targeted Stop before %s can start it', async trigger => {
@@ -1079,7 +1159,7 @@ it.each(['a later send', 'a Pi write'])('withdraws a queued routine on targeted 
 });
 
 it('withdraws inputs with the abort mark and leaves a successor and its queue alone', async () => {
-  const { runtime, id, harness, chat } = await retainInputs('followUp', 'Keep');
+  const { runtime, id, harness, chat } = await retainInputs('followUp', ['Keep']);
   const runId = (await runtime.get(id)).runId!;
   const steer = await chat.submit({ type: 'input', content: 'Discard', whenBusy: 'steer' }, BACKGROUND_CONTEXT);
   const write = await chat.submit({ type: 'write', entry: { kind: 'test.write', model: [] } }, BACKGROUND_CONTEXT);
@@ -1106,7 +1186,7 @@ it('withdraws inputs with the abort mark and leaves a successor and its queue al
 });
 
 it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
-  let { runtime, id } = await retainInputs('followUp', 'Earlier');
+  let { runtime, id } = await retainInputs('followUp', ['Earlier']);
   await runtime.stop(id);
   const upload = { id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf', parts: [{ type: 'text' as const, text: 'Page' }] };
   const prepare = vi.fn(async () => [upload]);

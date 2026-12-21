@@ -37,7 +37,7 @@ import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type RoutineServiceCheck } from './routines.ts';
-import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
+import { routineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { readAssistant } from './message-delivery.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
@@ -881,12 +881,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       for (const id of live.run?.inputs ?? []) {
         if (!(await tx.submission(id))?.requestId?.startsWith('routine:')) continue;
         scheduled.push(id);
-        if (live.run && options.routineNotifier) {
-          (await tx.doc(RoutineDeadline, conversationId, String(live.run.taskId), null)).expired = true;
-        }
         break;
       }
-      if (scheduled.length) await routines.timeLimit(tx, conversationId, scheduled);
+      for (const id of scheduled) (await routineDeadline(tx, conversationId, id)).expired = true;
       return { task: live.run?.taskId, queued };
     }, context);
     if (state === undefined) return;
