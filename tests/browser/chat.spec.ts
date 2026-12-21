@@ -811,6 +811,43 @@ test('keeps the instruction and image together when pasting over a selection', a
   });
 });
 
+async function pasteImage(message: Locator) {
+  await message.evaluate(async textarea => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 960;
+    canvas.height = 540;
+    canvas.getContext('2d')!.fillRect(0, 0, 480, 270);
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([blob], 'clipboard.png', {type:'image/png'}));
+    textarea.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+  });
+}
+
+test('previews and removes a pasted image without uploading or sending', async ({page,harness,message}) => {
+  await openWorkspace(page, harness);
+  await message.fill('Unsent draft');
+  const posts: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await pasteImage(message);
+  const trigger = page.getByRole('button', {name:'Preview clipboard.png'});
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', {name:'Preview clipboard.png'});
+  const image = dialog.getByRole('img', {name:'clipboard.png'});
+  await expect(dialog.getByRole('button', {name:'Close preview'})).toBeFocused();
+  await expect(image).toHaveAttribute('src', /^blob:/);
+  await expect(image).toBeInViewport({ratio:1});
+  expect((await image.boundingBox())!.width).toBeGreaterThan(200);
+  await image.drop({files:{name:'extra.txt', mimeType:'text/plain', buffer:Buffer.from('extra')}});
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await page.getByRole('button', {name:'Remove clipboard.png'}).click();
+  await expect(page.getByRole('list', {name:'Attached files'})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Attach files'})).toBeFocused();
+  await expect(message).toHaveValue('Unsent draft');
+  expect(posts).toEqual([]);
+});
+
 test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {
   const documentPage = await page.context().newPage();
   await documentPage.setContent('<h1>A report about pears</h1>');
@@ -818,22 +855,19 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   await documentPage.close();
 
   await openWorkspace(page, harness);
-  await message.evaluate(async textarea => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 12;
-    const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(new File([blob], 'clipboard.png', {type:'image/png'}));
-    textarea.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
-  });
+  await pasteImage(message);
   const chips = page.getByRole('list', {name:'Attached files'});
-  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 12);
+  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 960);
   const note = {name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('Pear target: 57')};
   const picker = page.getByLabel('Choose text files, images, or PDFs');
   await picker.setInputFiles([note, {name:'pear report.pdf', mimeType:'application/pdf', buffer:pdf}]);
   await expect(chips).toContainText('Page text and images');
   let uploads = 0;
-  page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/api/v1/uploads')) uploads++; });
+  const downloads: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/v1/uploads')) uploads++;
+    if (request.method() === 'GET' && request.url().includes('/api/v1/uploads/')) downloads.push(request.url());
+  });
   const submissions: {text:string; requestId:string; attachments:unknown[]}[] = [];
   await page.route('**/conversations/*/messages', async route => {
     submissions.push(route.request().postDataJSON());
@@ -844,7 +878,16 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('Please retry.');
   await page.reload();
-  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 12);
+  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 960);
+  const restored = await chips.locator('img').evaluate(image => (image as HTMLImageElement).src);
+  expect(restored).toContain('/api/v1/uploads/');
+  await chips.getByRole('button', {name:'Preview clipboard.png'}).click();
+  const dialog = page.getByRole('dialog', {name:'Preview clipboard.png'});
+  await expect(dialog.getByRole('img')).toHaveJSProperty('src', restored);
+  await expect(dialog.getByRole('img')).toHaveJSProperty('naturalWidth', 960);
+  await dialog.getByRole('button', {name:'Close preview'}).click();
+  await expect(chips.locator('img')).toHaveJSProperty('src', restored);
+  expect(downloads).toEqual([restored]);
   await picker.setInputFiles(note);
   await send.click();
   await expect(page.locator('.markdown')).toHaveText(/clipboard\.png[\s\S]*Pear target: 57[\s\S]*A report about pears/);
@@ -858,7 +901,7 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   const received = page.getByRole('list', {name:'Message attachments'});
   await expect(received.locator('a, summary')).toHaveText(['clipboard.png', 'note.txt', 'pear report.pdf']);
   await expect(received.getByRole('link', {name:'clipboard.png'})).toBeVisible();
-  await expect(received.locator('img')).toHaveJSProperty('naturalWidth', 12);
+  await expect(received.locator('img')).toHaveJSProperty('naturalWidth', 960);
   const documentLink = received.getByRole('link', {name:'pear report.pdf'});
   await expect(documentLink).toBeVisible();
   const original = await page.request.get(new URL((await documentLink.getAttribute('href'))!, harness.url).href);
@@ -1608,7 +1651,7 @@ test('preserves the full transcript when streaming advances during history loadi
   await expect(page.getByRole('button',{name:'Load earlier messages'})).toBeVisible();
 });
 
-test('opens message links across history pages and follows same-chat navigation', async ({page,harness}) => {
+test('opens message links across history pages and follows same-chat navigation', async ({page,harness,message:composer}) => {
   const [chat] = await seedChats(page.request, harness, ['Linked chat']);
   const url = harness.url + '/chats/' + chat.id;
   const message = (id: number) => ({ id:id + '.0', role:'user' as const, text:'Message ' + id });
@@ -1643,9 +1686,13 @@ test('opens message links across history pages and follows same-chat navigation'
   await page.goto(url + '#message-32.0');
   await expect(latest).toBeFocused();
   await expect(latest).toBeInViewport();
+  await pasteImage(composer);
+  await page.getByRole('button', {name:'Preview clipboard.png'}).click();
+  await expect(page.getByRole('button', {name:'Close preview'})).toBeFocused();
   await page.goBack();
   await expect(earlier).toBeFocused();
   await expect(earlier).toBeInViewport();
+  await page.getByRole('button', {name:'Remove clipboard.png'}).click();
   await page.goto(url + '#message-99.0');
   await expect(page.getByText(/Could not show that message/)).toBeVisible();
   expect(requests).toEqual([11]);
