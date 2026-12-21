@@ -12,7 +12,7 @@ import { cookieName, sessions, sessionSeconds } from './auth.ts';
 import type { PasskeyStore } from './passkey-store.ts';
 import { mountPasskeys } from './passkeys.ts';
 import type { ExtensionFetch } from './extensions.ts';
-import { body, boundedText, compileRequest, emptyBody, uuid, workspaceRevision } from './request.ts';
+import { body, boundedText, compileRequest, emptyBody, expectedModel, uuid, workspaceRevision } from './request.ts';
 import { mountRoutines } from './routine-routes.ts';
 import { hostGuard, apiGuard } from './request-guards.ts';
 import { conversationEvents } from './conversation-events.ts';
@@ -50,7 +50,6 @@ function webArtifactDisposition(title: string) {
 }
 const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
-const expectedModel = opt(name);
 const resumeRun = compileRequest(obj({ runId: taskId, expectedModel }));
 const timezone = boundedText(1, 128, true);
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.

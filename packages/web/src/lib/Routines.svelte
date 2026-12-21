@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
-  import type { Routine, RoutineGroup, RoutineInput } from '@pipal/core/contracts';
+  import type { ModelInfo, Routine, RoutineGroup, RoutineInput } from '@pipal/core/contracts';
   import type { Draft } from './attachments';
   import { api, ApiError, getUnauthorizedHandler, request } from './api';
   import Icon from './Icon.svelte';
@@ -8,8 +8,8 @@
   import { describeSchedule, formatRoutineTime } from './routine-schedule';
   import { describeRoutineRun } from './status-text';
 
-  let { id, title, archived, documentVisible, workspace, draft, serviceChecks, close, manageChat, openChat, scheduled }: {
-    id: string; title: string; archived: boolean; documentVisible: boolean;
+  let { id, title, activeModel, archived, documentVisible, workspace, draft, serviceChecks, close, manageChat, openChat, scheduled }: {
+    id: string; title: string; activeModel?: ModelInfo; archived: boolean; documentVisible: boolean;
     workspace?: { revision: number; name: string }; draft?: Draft; serviceChecks: boolean; close: () => void;
     manageChat: (group: RoutineGroup) => void;
     openChat: (group: RoutineGroup, messageId?: string) => void;
@@ -18,10 +18,10 @@
   const handleUnauthorized = getUnauthorizedHandler();
   let dialog: HTMLDialogElement;
   let heading: HTMLHeadingElement;
-  // Keep the ID and workspace revision across retries, even if the chat stream reports a switch.
-  type Editor = { id: string; initial?: Routine; draft?: Draft; workspaceRevision?: number };
+  // Keep the settings the user reviewed across retries, even if the chat stream reports a switch.
+  type Editor = { id: string; initial?: Routine; draft?: Draft; expectedModel?: string; workspaceRevision?: number };
   function newRoutine(draft?: Draft): Editor {
-    return { id: crypto.randomUUID(), draft, workspaceRevision: workspace?.revision };
+    return { id: crypto.randomUUID(), draft, expectedModel: draft?.settings?.model ?? activeModel?.id, workspaceRevision: workspace?.revision };
   }
   let editor = $state.raw<Editor | undefined>(untrack(() => draft ? newRoutine(draft) : undefined));
   let groups = $state.raw<RoutineGroup[]>();
@@ -129,11 +129,11 @@
   }
   async function save(input: RoutineInput) {
     if (!editor) return;
-    const { id: routine, initial, draft, workspaceRevision } = editor;
+    const { id: routine, initial, draft, expectedModel, workspaceRevision } = editor;
     const chat = id;
     const saved = await mutate(routine, () => initial
       ? api<Routine>(path + '/' + routine, 'PUT', { ...input, revision: initial.revision })
-      : api<Routine>(path, 'POST', { ...input, id: routine, workspaceRevision }));
+      : api<Routine>(path, 'POST', { ...input, id: routine, expectedModel, workspaceRevision }));
     if (saved && draft) scheduled(chat, draft);
   }
   // After a conflicting change the editor keeps what was typed until the user reloads the routine as it is now.
@@ -167,6 +167,11 @@
   {#if error}<div class="error" role="alert">{error.message}
     {#if conflict === 'routine_revision_conflict' && editor?.initial}
       <button disabled={busy} onclick={reload}>Reload routine</button>
+    {:else if conflict === 'submission_conflict' && editor && activeModel && editor.expectedModel !== activeModel.id}
+      <button disabled={busy} onclick={() => {
+        editor = { ...editor!, expectedModel: activeModel!.id };
+        error = undefined;
+      }}>Use {activeModel.name}</button>
     {:else if conflict === 'workspace_revision_conflict' && editor && workspace && editor.workspaceRevision !== workspace.revision}
       <button disabled={busy} onclick={() => {
         editor = { ...editor!, workspaceRevision: workspace!.revision };

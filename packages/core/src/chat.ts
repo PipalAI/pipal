@@ -8,6 +8,14 @@ export type WorkspacePin = {
   project?: string; projectScope?: string; location?: WorkspaceChoice; workspaceRevision?: number;
 };
 
+export function selectedModel(agent: AgentState, expected?: string) {
+  const id = agent.model ? agent.model.provider + '/' + agent.model.modelId : '';
+  if (expected !== undefined && id !== expected) {
+    throw new RuntimeError(409, 'The model changed. Review the selected model and try again.', 'submission_conflict');
+  }
+  return id;
+}
+
 export function checkWorkspaceRevision(meta: WorkspacePin, expected?: number) {
   if (expected !== undefined && expected !== (meta.workspaceRevision ?? 0)) {
     throw new RuntimeError(409, 'The workspace changed. Review the current workspace and try again.', 'workspace_revision_conflict');

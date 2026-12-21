@@ -26,6 +26,8 @@ export function boundedText(min: number, max: number, trim = false) {
   return str({ format });
 }
 
+export const expectedModel = opt(boundedText(1, 160, true));
+
 export function compileRequest<S extends JsonSchema>(schema: S) {
   return compile(schema, { formats: requestFormats });
 }

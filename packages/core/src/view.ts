@@ -8,7 +8,7 @@ import type {
   ChatMessage, ConversationSnapshot, ConversationSummary, Delegation, RetrySchedule,
   MessageAttachment, WebArtifactRef, WorkspaceApprovalRequest
 } from './contracts.ts';
-import type { Metadata } from './chat.ts';
+import { selectedModel, type Metadata } from './chat.ts';
 import { timeLimitError } from './contracts.ts';
 import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
@@ -134,12 +134,12 @@ type WorkspaceStatus = Pick<ConversationSummary, 'location' | 'workspaceUnavaila
 
 export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspace: WorkspaceStatus): ConversationSummary {
   const { title, project, archived, workspaceRevision, createdAt } = meta;
-  const { model, thinkingLevel } = agent;
+  const { thinkingLevel } = agent;
   // Keep the wire order. Lists serialize faster on Node 26 without conditional spreads.
   const row = Object.assign({ id: String(id), title }, project ? { project } : null,
     { archived, thinkingLevel: thinkingLevel ?? null });
   return Object.assign(row, workspace, workspaceRevision ? { workspaceRevision } : null,
-    { model: model ? `${model.provider}/${model.modelId}` : '', createdAt });
+    { model: selectedModel(agent), createdAt });
 }
 
 export function resumableTask(meta: Metadata, live: LiveState, last?: EntryRecord): { taskId: TaskId; partial?: AssistantMessage } | undefined {

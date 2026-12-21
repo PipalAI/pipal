@@ -26,7 +26,7 @@ import { attachmentCount, defaultDevelopmentProject, developmentProjectName, for
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
 import { apiProviders } from './api-models.ts';
-import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, selectedModel, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
   AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, isAttachmentInput, messages, resumableTask, snapshot, summary,
   topLevelPages, type SpecialistRequests
@@ -1037,13 +1037,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       : !attachments.length && content === text;
     if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
-  }
-  function selectedModel(agent: AgentState, expected?: string) {
-    const id = `${agent.model?.provider}/${agent.model?.modelId}`;
-    if (expected !== undefined && id !== expected) {
-      throw submissionConflict('The model changed. Review the selected model and try again.');
-    }
-    return id;
   }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
   async function admission(tx: Tx, conv: ConversationHandle, expectedModel?: string) {

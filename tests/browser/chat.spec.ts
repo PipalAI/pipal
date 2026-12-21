@@ -2827,6 +2827,27 @@ test.describe('conversation settings', () => {
     await expect(page.locator('.markdown')).toHaveText('Local echo: Stay here.');
   });
 
+  test('keeps a scheduled draft for review after another tab switches models', async ({page,harness,message}) => {
+    const [chat] = await seedChats(page.request, harness, ['Schedule draft']);
+    const url = harness.url + '/api/v1/conversations/' + chat.id;
+    await page.goto(harness.url + '/chats/' + chat.id);
+    const prompt = 'Review the release checklist';
+    await message.fill(prompt);
+    await page.getByRole('button', { name: 'Schedule message', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Schedule message' });
+    const save = dialog.getByRole('button', { name: 'Schedule message' });
+    await expect(save).toBeVisible();
+    expect(await page.request.patch(url, { headers: { Origin: harness.origin }, data: { model: 'faux/faux-1' } })).toBeOK();
+    await save.click();
+    await expect(dialog.getByRole('alert')).toContainText('model changed');
+    await expect(dialog.getByLabel('Prompt', {exact:true})).toHaveValue(prompt);
+    expect(await (await page.request.get(url + '/routines')).json()).toEqual([]);
+    await dialog.getByRole('button', {name:'Use Local echo'}).click();
+    await save.click();
+    await expect(page.getByRole('heading', {name:prompt})).toBeVisible();
+    expect(await (await page.request.get(url + '/routines')).json()).toMatchObject([{prompt}]);
+  });
+
   test('changes model and thinking level on an existing conversation', async ({page,harness}) => {
     await openWorkspace(page, harness);
     const trigger = page.getByRole('button',{name:/Runtime settings/});

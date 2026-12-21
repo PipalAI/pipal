@@ -16,7 +16,7 @@ import { readAssistant } from './message-delivery.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineDeadline, routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
-import { Chat, checkWorkspaceRevision, requireToolChat, revealControls, workspacePin, type WorkspacePin } from './chat.ts';
+import { Chat, checkWorkspaceRevision, requireToolChat, revealControls, selectedModel, workspacePin, type WorkspacePin } from './chat.ts';
 import { topLevelPages } from './view.ts';
 import { waitingForUser } from './workspace-approval.ts';
 
@@ -314,19 +314,24 @@ export function createRoutines(options: {
     if (at === undefined) delete state.alarm;
     else state.alarm = { id: await arm(tx, conversationId, at), at };
   }
-  async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false) {
+  async function changeIn(tx: Tx, id: ConversationId, apply: Change, fromTool = false, expectedModel?: string) {
     const state = await tx.doc(Routines, id);
     const chat = await tx.doc(Chat, id);
-    const first = !state.items.length;
+    const count = state.items.length;
     const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat, fromTool);
-    if (item && first) revealControls(await tx.doc(AgentDoc, id), controls);
+    // A replay returns the original routine even after a model or workspace change.
+    if (state.items.length > count) {
+      const agent = await tx.doc(AgentDoc, id);
+      selectedModel(agent, expectedModel);
+      if (!count) revealControls(agent, controls);
+    }
     const result = item && await present(tx, id, item);
     await rearm(tx, id, state);
     return result;
   }
-  async function change(chat: string, apply: Change) {
+  async function change(chat: string, apply: Change, expectedModel?: string) {
     const conv = await options.writable(chat);
-    return conv.commit(tx => changeIn(tx, conv.id, apply), context);
+    return conv.commit(tx => changeIn(tx, conv.id, apply, false, expectedModel), context);
   }
   function checkActive(archived: boolean) {
     if (archived) throw new RuntimeError(409, 'Restore this chat before scheduling a prompt.');
@@ -492,8 +497,8 @@ export function createRoutines(options: {
       for (const item of state.items) pause(item);
       await rearm(tx, id, state);
     },
-    async create(chat: string, input: RoutineInput, id?: string, workspaceRevision?: number) {
-      return (await change(chat, createChange(input, id, workspaceRevision)))!;
+    async create(chat: string, input: RoutineInput, id?: string, workspaceRevision?: number, expectedModel?: string) {
+      return (await change(chat, createChange(input, id, workspaceRevision), expectedModel))!;
     },
     /** Replace a routine's definition. With `revision`, only the routine at that revision: an editor's copy that is not current is refused. */
     async edit(chat: string, id: string, input: RoutineInput, revision?: number) {
