@@ -37,7 +37,7 @@ test('keeps focus inside Enabled features and restores it without sending a draf
   await expect(message).toHaveValue('Unsent draft');
 });
 
-test('Shade follows the system palette and restores saved choices after a browser opt-out', async ({ page, harness, isMobile, message }) => {
+test('Shade starts in Starship Dawn and restores saved choices after a browser opt-out', async ({ page, harness, isMobile, message }) => {
   const root = page.locator('html');
   const notes = page.getByRole('button', { name: 'Notes', exact: true });
   const home = page.getByRole('heading', { name: 'What are we working on?' });
@@ -60,11 +60,11 @@ test('Shade follows the system palette and restores saved choices after a browse
   await openWorkspace(page, harness);
   await expect(home).toBeInViewport();
   await expect(notes).toBeVisible();
-  await expect(root).toHaveAttribute('data-mode', 'system');
+  await expect(root).toHaveAttribute('data-mode', 'dark');
   await expect(root).toHaveAttribute('data-dark-theme', 'shade-starship-dawn');
   await expect(root).toHaveAttribute('data-light-theme', 'shade-catppuccin-latte');
-  await expect(root).toHaveAttribute('data-palette', isMobile ? 'shade-starship-dawn' : 'shade-catppuccin-latte');
-  await expect(root).toHaveCSS('background-color', isMobile ? 'rgb(30, 40, 43)' : 'rgb(239, 241, 245)');
+  await expect(root).toHaveAttribute('data-palette', 'shade-starship-dawn');
+  await expect(root).toHaveCSS('background-color', 'rgb(30, 40, 43)');
   await expect(root).toHaveAttribute('data-shade-ui-font', 'instrument-sans');
   await expect(root).toHaveAttribute('data-shade-chat-font', 'instrument-sans');
   await expect(root).not.toHaveAttribute('data-shade-size');
@@ -78,6 +78,12 @@ test('Shade follows the system palette and restores saved choices after a browse
   await expect(palette('Catppuccin Latte')).toBeChecked();
   await expect(palette('Tokyo Night')).toBeVisible();
   await expect(palette('Flexoki Light')).toBeVisible();
+  const modes = appearance.getByRole('group', { name: 'Color mode', exact: true });
+  await expect(modes.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+  await modes.getByRole('radio', { name: 'System', exact: true }).check();
+  await expect(root).toHaveAttribute('data-mode', 'system');
+  await expect(root).toHaveAttribute('data-palette', isMobile ? 'shade-starship-dawn' : 'shade-catppuccin-latte');
+  await expect(root).toHaveCSS('background-color', isMobile ? 'rgb(30, 40, 43)' : 'rgb(239, 241, 245)');
   await palette('Kanagawa').check();
   await appearance.getByText('Shade preferences').click();
   await appearance.getByRole('combobox', { name: 'UI font' }).selectOption('jetbrains');

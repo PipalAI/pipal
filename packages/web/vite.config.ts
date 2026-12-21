@@ -142,7 +142,8 @@ function workspaceAssets(): Plugin {
             const label = css.match(/^\s*\/\*\s*Theme:\s*([^*\n]+?)\s*\*\//)?.[1]
               ?? id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
             const attrs: Record<string, string> = { name: 'pipal-theme', content: id, 'data-scheme': scheme, 'data-label': label };
-            if (/^\/\* Preferred theme \*\/$/m.test(css)) attrs['data-preferred'] = 'true';
+            if (/^\/\* Default theme \*\/$/m.test(css)) attrs['data-preferred'] = 'default';
+            else if (/^\/\* Preferred theme \*\/$/m.test(css)) attrs['data-preferred'] = 'true';
             attrs['data-extension'] = extension;
             catalog.push({ tag: 'meta', injectTo: 'head', attrs });
             files.push(path + file);

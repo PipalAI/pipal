@@ -16,6 +16,7 @@
     if (disabled.has(tag.dataset.extension)) tag.remove();
     else if (tag instanceof HTMLLinkElement) tag.disabled = false;
   }
+  const defaultMode = document.querySelector('meta[name="pipal-theme"][data-preferred="default"]')?.dataset.scheme ?? 'system';
   const themeIds = scheme => {
     const tags = [...document.querySelectorAll(`meta[name="pipal-theme"][data-scheme="${scheme}"]`)];
     // An empty ID uses the base colors when no enabled extension sets a default.
@@ -42,7 +43,8 @@
   function render(input) {
     const settings = {};
     for (const [name, values] of Object.entries(choices)) {
-      settings[name] = values.includes(input?.[name]) ? input[name] : values[0];
+      const fallback = name === 'mode' ? defaultMode : values[0];
+      settings[name] = values.includes(input?.[name]) ? input[name] : fallback;
     }
     Object.assign(root.dataset, settings);
     setPalette();

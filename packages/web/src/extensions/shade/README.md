@@ -6,7 +6,7 @@ Shade is Pipal’s bundled example of an extension with a browser interface and 
 
 ## Personalize the workspace
 
-Shade follows your device by default, using [Starship Dawn](https://www.arpitjalan.com/posts/starship-dawn-a-dark-theme-for-omarchy/) in dark mode and Catppuccin Latte in light mode. Open **Appearance** to choose a palette for each mode. Expand **Shade preferences** to change fonts, text size or browser toolbar color, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
+Shade opens in [Starship Dawn](https://www.arpitjalan.com/posts/starship-dawn-a-dark-theme-for-omarchy/). In **Appearance**, choose **Light** for Catppuccin Latte or **System** to follow your device. Shade remembers your palette for each mode. Expand **Shade preferences** to change fonts, text size or browser toolbar color, or turn off **Show Shade home panel**. Accent choices apply to Shade palettes.
 
 **UI font** applies to navigation, titles and controls. **Chat font** applies to the composer, sent messages, replies and note previews. Both default to **Instrument Sans**, with 16px chat text at the standard browser size. Code, tool names and the note editor use **JetBrains Mono**. If you previously saved a single font, both settings start with that choice.
 
