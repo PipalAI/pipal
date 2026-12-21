@@ -2,7 +2,7 @@
   import createDOMPurify, { type Config } from 'dompurify';
   import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
   import { paths } from './Icon.svelte';
-  const parser = new Marked({ renderer: {
+  const parser = new Marked({ breaks: true, renderer: {
     checkbox: ({ checked }) => checked ? '☑ ' : '☐ ',
     image(token) {
       return this.link({ ...token, type: 'link' });

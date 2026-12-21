@@ -71,13 +71,21 @@ for (const [name, chunks] of Object.entries({
   });
 }
 
+test('preserves one message per line with or without Markdown hard breaks', async ({ page }) => {
+  const text = 'Moved **1 card** to In review. Undo\nMoved **12 cards** to June plans. Undo  \nDone';
+  expect(await page.evaluate(text => window.markdownFixture.compareStream(text, [
+    text.indexOf('\n'), text.indexOf('\n') + 2, text.length
+  ]), text)).toBeNull();
+  expect(await page.locator('.markdown p').innerText()).toBe('Moved 1 card to In review. Undo\nMoved 12 cards to June plans. Undo\nDone');
+});
+
 test('keeps a blank line in a reference title as a paragraph break', async ({ page }) => {
   const mismatch = await page.evaluate(() => {
     const text = '[r]: / "a\n\nb\n"';
     return window.markdownFixture.compareStream(text, [text.length - 1, text.length]);
   });
   expect(mismatch).toBeNull();
-  await expect(page.locator('.markdown p')).toHaveText(['[r]: / "a', 'b "']);
+  expect(await page.locator('.markdown p').allInnerTexts()).toEqual(['[r]: / "a', 'b\n"']);
 });
 
 test('recognizes a multiline definition completed inside a nested quote', async ({ page }) => {
