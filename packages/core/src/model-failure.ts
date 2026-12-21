@@ -17,7 +17,7 @@ function failureReason(text: string, status: number | undefined, refresh: boolea
   if (/^The host stopped while |^Compaction was interrupted /.test(text)) return 'interrupted';
   if (refresh && (status === 401 || status === 403 ||
       /"(?:code|error)"\s*:\s*"(?:invalid_grant|invalid_client|unauthorized_client|refresh_token_(?:reused|expired|revoked))"|does not contain an issued client ID/i.test(text))) return 'chatgpt_reconnect';
-  if (/insufficient_quota|quota exceeded|billing limit/i.test(text)) return 'quota';
+  if (/insufficient_quota|quota exceeded|billing limit|usage[_ -]limit/i.test(text)) return 'quota';
   if (status === 401 || /invalid[_ ]api[_ ]key/i.test(text)) return 'authentication';
   if (status === 429 || /rate[_ -]?limit|too many requests/i.test(text)) return 'rate_limit';
   if (/context[_ ]length[_ ]exceeded|exceeds the context window|prompt (?:is )?too long/i.test(text)) return 'context_limit';

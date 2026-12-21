@@ -39,7 +39,9 @@ Keep `data/passkeys/` private and back it up with the data directory. Credential
 1. Unlock your Pipal workspace. Open **Settings** in the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Start sign-in and follow the link to OpenAI.
 2. Choose your ChatGPT account and workspace and review the request to use your plan. OpenAI handles authentication and consent.
 3. If the new tab says **Authentication successful**, return to Pipal. If it says **This site can’t be reached**, copy the entire address from the address bar. In the original Pipal tab, paste it into **Return link**. Pipal finishes sign-in automatically. The link contains a one-time code for that workspace. If the attempt has expired, start again and use the new link.
-4. Once Pipal shows **Connected**, Pipal uses the connected model automatically in a new chat. In an existing conversation, select it in the composer. Usage is subject to the account’s plan limits and workspace policy. [ChatGPT usage settings](https://chatgpt.com/settings/usage)
+4. Once Pipal shows **Connected**, Pipal uses the connected model automatically in a new chat. In an existing conversation, select it in the composer.
+
+If your personal plan supports credits, you can let Pipal keep working after your included usage runs out. In [ChatGPT usage settings](https://chatgpt.com/settings/usage), review automatic purchases first. Then allow apps to use credits and set this app’s weekly limit to 100%. The permission applies across participating apps. A lower limit keeps that app from using credits. OpenAI enforces these settings and any workspace limits. Pipal never switches to API billing on its own. [How OpenAI handles app usage and credits](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)
 
 The model picker includes the visible chat models that your ChatGPT account and the installed [Pi](https://github.com/earendil-works/pi) catalog both support. [OpenAI model discovery](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 

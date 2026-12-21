@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { dockerShellHint, localShellHint, projectAccess, workspaceLabel } from './workspace-choice';
+  import ChatGPTUsage from './ChatGPTUsage.svelte';
   import Icon from './Icon.svelte';
   import { defaultDevelopmentProject, developmentProjectName } from '@pipal/core/contracts';
   import type { ConversationPatch, ModelInfo, AgentInfo, ThinkingLevel, WorkspaceChoice } from '@pipal/core/contracts';
@@ -162,13 +163,12 @@
     {/if}
   {/if}
   {#if usingChatGPTPlan}
-    <p class="plan-usage">Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>
+    <p class="plan-usage">Using ChatGPT plan · <ChatGPTUsage/></p>
   {/if}
 {/snippet}
 
 <style>
   .plan-usage { margin-top:.8rem; padding-top:.65rem; border-top:1px solid var(--line); font-size:.72rem; color:var(--muted); }
-  .plan-usage a { color:var(--pipal-accent); }
   .runtime-chip {
     anchor-name:--pipal-runtime; display:inline-flex; align-items:center; gap:7px; min-width:0;
     max-width:100%; height:var(--composer-control); padding:0 .4rem; background:transparent; border:0;

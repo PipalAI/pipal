@@ -8,6 +8,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { parseChatGPTCallback } from '@pipal/core/chatgpt-callback';
+  import ChatGPTUsage from './ChatGPTUsage.svelte';
   import { api, getUnauthorizedHandler } from './api';
   let { initial, close, updated }: {
     initial: ProviderStatus;
@@ -110,7 +111,9 @@
   {#if !status.enabled}
     <p>This server uses an OpenAI model configured by its operator.</p>
   {:else if status.connected}
-    <p role="status">Connected. Eligible requests use your ChatGPT plan. <a class="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>
+    <p role="status">Connected. Eligible requests use your ChatGPT plan.</p>
+    <p>Eligible personal plans can use credits after the plan limit. Review automatic purchases first. To opt in, allow apps to use credits in ChatGPT and set this app’s weekly limit to 100%.</p>
+    <p><ChatGPTUsage/></p>
     <div class="actions">
       <button disabled={busy} onclick={() => update('disconnect')}>Disconnect from Pipal</button>
       <button class="primary" disabled={busy} onclick={() => dialog.close()}>Done</button>
@@ -167,5 +170,4 @@
   form label, form input { display:block; width:100%; }
   form input { padding:.55rem; margin:.35rem 0 .65rem; }
   .cancel { margin-top:.6rem; }
-  .usage { color:var(--pipal-accent); }
 </style>

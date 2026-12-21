@@ -27,6 +27,8 @@ it('logs a task fault by its task, chat and error type, without the message that
 });
 
 it.each([
+  ["You've reached your subscription's shared usage limit. Try again later.", 'quota', undefined],
+  ['OpenAI API error (429): {"code":"subscription_sharing_workplace_individual_usage_limit_exceeded"}', 'quota', 429],
   ['OAuth refresh failed for openai: OpenAI OAuth token request failed (429): retry later', 'rate_limit', 429],
   ['OAuth refresh failed for openai: OpenAI OAuth token request failed (503): retry later', 'unavailable', 503],
   ['OAuth refresh failed for openai: unknown provider failure', 'chatgpt_refresh', undefined],

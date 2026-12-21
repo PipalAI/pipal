@@ -2648,6 +2648,25 @@ test('only a current session info request can lock the workspace', async ({page,
   await expect(page.getByRole('alert')).toHaveText('Session expired.');
 });
 
+test('offers ChatGPT credit settings only for a connected plan that reached its limit', async ({page,harness}) => {
+  const [chat] = await seedChats(page.request, harness, ['Quota']);
+  let connected = true;
+  const model = 'openai/test';
+  await page.route('**/api/v1/providers/openai/status', route => route.fulfill({json:{enabled:connected, connected}}));
+  await page.route('**/api/v1/models', route => route.fulfill({json:[
+    {id:model, name:'Test', provider:'openai', reasoning:false, thinkingLevels:[]}
+  ]}));
+  await openSnapshot(page, harness, {...chat, model, status:'failed', error:'model error', failureReason:'quota'});
+  const alert = page.getByRole('alert').filter({hasText:'usage limit'});
+  const usage = alert.getByRole('link', {name:'Manage usage and credits'});
+  await expect(usage).toHaveAttribute('href', 'https://chatgpt.com/settings/usage');
+  await expect(usage).toHaveAttribute('rel', 'noopener noreferrer');
+  connected = false;
+  await page.reload();
+  await expect(alert).toBeVisible();
+  await expect(usage).toHaveCount(0);
+});
+
 test('/login opens provider setup without submitting a chat message', async ({page,harness,isMobile,message}) => {
   let connected = false;
   let started = false;
@@ -2757,6 +2776,8 @@ test('/login opens provider setup without submitting a chat message', async ({pa
   const manage = settings.getByRole('button',{name:'Manage connection'});
   await manage.click();
   await expect(dialog.getByRole('button',{name:'Disconnect from Pipal'})).toBeVisible();
+  await expect(dialog.getByText(/weekly limit to 100%/)).toBeVisible();
+  await expect(dialog.getByRole('link', {name:'Manage usage and credits'})).toHaveAttribute('href', 'https://chatgpt.com/settings/usage');
   await dialog.getByRole('button',{name:'Done'}).click();
   await expect(manage).toBeFocused();
   await manage.click();

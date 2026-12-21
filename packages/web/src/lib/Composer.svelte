@@ -9,6 +9,7 @@
   import { slashCommands, type Action } from './commands';
   import { describeRunError, describeStoppedResponse } from './status-text';
   import { workspaceLabel } from './workspace-choice';
+  import ChatGPTUsage from './ChatGPTUsage.svelte';
   import ComposerInput from './ComposerInput.svelte';
   import ContextMeter from './ContextMeter.svelte';
   import Icon from './Icon.svelte';
@@ -32,6 +33,7 @@
   let { id: selected, current, running, archived: chatArchived, connection, delegations, loadingFiles } = $derived(active);
   let { draft, agent, models: catalog, model, thinkingLevel, activeModel, provider, location: workspaceChoice,
     locations, project, yolo, unavailableReason, invalidProject } = $derived(runtime);
+  let usingChatGPTPlan = $derived(provider.connected && activeModel?.provider === 'openai');
   let steering = $derived(current?.steering);
   let commands = $derived(slashCommands(actions, executeCommand));
   let attachments = $derived(draft.attachments);
@@ -158,7 +160,12 @@
           : connection === 'Disconnected' ? connection : connection + '…'}
       </p>
     {/if}
-    {#if error || runError}<p role="alert" class="error">{error || runError}</p>{/if}
+    {#if error || runError}
+      <p role="alert" class="error">
+        {error || runError}
+        {#if !error && usingChatGPTPlan && current?.failureReason === 'quota'}<ChatGPTUsage/>{/if}
+      </p>
+    {/if}
     {#if current?.resumableRunId && !chatArchived}
       <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
     {/if}
@@ -204,7 +211,7 @@
       <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
         onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}
         location={workspaceChoice === 'none' && !runtime.managed ? undefined : workspaceChoice} {locations} workspaceUnavailable={!!unavailableReason}
-        {project} projectLocked={!!selected} {yolo} {change} usingChatGPTPlan={provider.connected && activeModel?.provider === 'openai'}/>
+        {project} projectLocked={!!selected} {yolo} {change} {usingChatGPTPlan}/>
       {#if !selected}{@render workspacePicker()}{/if}
       <div class="extension-actions">{@render children()}</div>
       <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
