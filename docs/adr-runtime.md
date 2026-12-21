@@ -44,7 +44,9 @@ The SQLite part of the patch reads a document, its most recent checkpoint at the
 
 The runtime patch exposes Pi’s existing wait for earlier commits as `tx.waitForPriorCommits()`. Admission uses it before reading the set of pending submissions maintained by the commit observer. This keeps concurrent web, scheduled and Telegram requests in sync without scanning all tasks on every send.
 
-For OpenAI Responses, Pipal also patches Pi AI 1.10.0. When the provider confirms completion and all streamed items have closed, Pi finishes the turn without waiting for the connection to close. A completed snapshot can supply a missing assistant answer or extend an exact prefix. It cannot replace conflicting text, replay commentary or create a tool call. [Pi AI patch](../patches/pi-ai-1.10.0-responses.patch) · [Stream tests](../packages/core/test/responses-final.test.ts)
+Pipal patches Pi AI 1.10.0 for two OpenAI behaviors. The ChatGPT login adapter passes the ID token and one-time nonce to [Pipal’s verifier](../packages/core/src/chatgpt-session.ts) and refuses redirects during token exchange and refresh. Pi still owns PKCE and token rotation.
+
+For OpenAI Responses, Pi finishes the turn once the provider confirms completion and all streamed items have closed. A completed snapshot can supply a missing assistant answer or extend an exact prefix. It cannot replace conflicting text, replay commentary or create a tool call. [Pi AI patch](../patches/pi-ai-1.10.0-openai.patch) · [Stream tests](../packages/core/test/responses-final.test.ts)
 
 `pnpm spike` creates fresh temporary stores, runs the production adapter in child processes and removes the fixtures after verification. It uses Pi AI's local faux provider. The same scenarios run under `pnpm test`.
 

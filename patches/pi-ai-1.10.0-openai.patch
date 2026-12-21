@@ -104,3 +104,38 @@ diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-sha
  }
  /**
   * Record the replayed reasoning items the API withheld from the model, with the reason for each.
+diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.js
+--- a/dist/auth/oauth/openai-chatgpt.js
++++ b/dist/auth/oauth/openai-chatgpt.js
+@@ -110,6 +110,7 @@
+ async function requestToken(body, signal) {
+     const response = await fetch(TOKEN_URL, {
+         method: "POST",
++        redirect: "error",
+         headers: {
+             accept: "application/json",
+             "content-type": "application/x-www-form-urlencoded",
+@@ -162,12 +163,10 @@
+         redirect_uri: REDIRECT_URI,
+         resource: RESOURCE,
+     }), signal);
+-    // Pi does not use the ID token to identify the user or read profile data.
+-    // Keep the presence check as part of the token-response contract.
+     if (typeof token.id_token !== "string" || token.id_token.trim().length === 0) {
+         throw new Error("OpenAI OAuth token response did not contain an ID token");
+     }
+-    return credentialFromTokenResponse(token, clientId);
++    return { ...credentialFromTokenResponse(token, clientId), idToken: token.id_token };
+ }
+ async function refreshAccessToken(credential, signal) {
+     const clientId = credential.clientId;
+@@ -232,7 +231,8 @@
+     try {
+         const result = await Promise.race([callback.result, manualCode]);
+         interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
+-        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
++        const grant = await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
++        return { ...grant, nonce };
+     }
+     catch (error) {
+         if (interaction.signal.aborted)

@@ -1,4 +1,5 @@
 import type { Api, AuthInteraction, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
+import { verifyChatGPT } from './chatgpt-session.ts';
 import { ChatGPTStore, type PlanModel } from './credentials.ts';
 import { createModels, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -154,14 +155,16 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     auth = { oauth: {
       ...oauth,
       async login(interaction, options) {
-        const credential = await oauth.login(interaction, options);
+        const grant = await oauth.login(interaction, options);
+        const identity = await verifyChatGPT(grant, interaction.signal);
+        const { nonce: _, ...credential } = grant;
         const catalog = await discoverModels(credential.access, supported, interaction.signal);
         if (!catalog.pipalModels.length) throw new NoEligibleModels('No ChatGPT models available to this account match the installed Pi catalog.');
-        return { ...credential, ...catalog };
+        return { ...credential, ...identity, ...catalog };
       },
       async refresh(credential, signal) {
         const refreshed = await oauth.refresh(credential, signal);
-        return { ...refreshed, pipalModels: credential.pipalModels, pipalModelsFetchedAt: credential.pipalModelsFetchedAt };
+        return { ...credential, ...refreshed };
       }
     } };
   }

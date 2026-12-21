@@ -5,6 +5,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { createRuntime, NoEligibleModels } from '@pipal/core';
 import { createApp } from '../src/app.ts';
+import { testIssuer } from '../../core/test/chatgpt-issuer.ts';
 import { providerLogin } from '../src/provider-login.ts';
 
 const origin = 'https://pipal.example';
@@ -20,15 +21,20 @@ const authCode = 'fixture-once-code';
 it('relays Pi browser login to its initiating session and refreshes the provider catalog', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pipal-login-'));
   const shutdown = new AbortController();
+  const idp = await testIssuer();
+  let idToken = '';
   const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === 'https://auth.openai.com/.well-known/openid-configuration') return Response.json(idp.discovery);
+    if (url.href === idp.discovery.jwks_uri) return Response.json({ keys: idp.keys });
     if (url.href === 'https://auth.openai.com/api/accounts/oauth/token') {
+      expect(init?.redirect).toBe('error');
       const body = new URLSearchParams(init?.body as URLSearchParams);
       expect(body.get('code')).toBe(authCode);
       expect(body.get('client_id')).toBe('issued-client');
       expect(body.get('redirect_uri')).toBe(redirect);
       expect(body.get('code_verifier')?.length).toBeGreaterThan(32);
-      return Response.json({ access_token: access, id_token: 'fixture-id-token', refresh_token: refresh, expires_in: 3600, scope: 'chatgpt.tokens.use.direct' });
+      return Response.json({ access_token: access, id_token: idToken, refresh_token: refresh, expires_in: 3600, scope: 'chatgpt.tokens.use.direct' });
     }
     if (url.origin + url.pathname === 'https://api.openai.com/v1/models') {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + access);
@@ -65,26 +71,27 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     expect((await (await request(owner, 'POST', provider + '/login', {})).json()).attempt.id).toBe(id);
     const url = new URL((await state()).attempt.url);
     expect(url.origin + url.pathname).toBe('https://auth.openai.com/api/accounts/authorize');
-    const nonce = url.searchParams.get('state')!;
-    expect(nonce).toBeTruthy();
+    const stateValue = url.searchParams.get('state')!;
+    idToken = await idp.sign({ nonce: url.searchParams.get('nonce') });
+    expect(stateValue).toBeTruthy();
     expect(url.searchParams.get('agent_name_hint')).toBe('Pipal');
     expect(url.searchParams.get('scope')).toContain('chatgpt.tokens.use.direct');
     const send = (callback: string) => request(owner, 'POST', path + '/callback', { callback });
-    const valid = redirect + '?code=' + authCode + '&state=' + nonce + '&client_id=issued-client';
-    for (const invalid of [authCode, redirect + '?code=' + authCode, valid.replace(nonce, 'other'),
+    const valid = redirect + '?code=' + authCode + '&state=' + stateValue + '&client_id=issued-client';
+    for (const invalid of [authCode, redirect + '?code=' + authCode, valid.replace(stateValue, 'other'),
       valid.replace(redirect, origin + '/ai/auth/callback'), valid + '&error=access_denied',
-      valid + '&state=' + nonce, valid + '&client_id=duplicate', valid + '&code=duplicate', valid + '#fragment']) {
+      valid + '&state=' + stateValue, valid + '&client_id=duplicate', valid + '&code=duplicate', valid + '#fragment']) {
       expect((await send(invalid)).status).toBe(400);
     }
     expect(transport).not.toHaveBeenCalled();
-    expect((await send(redirect + '?code=' + authCode + '&state=' + nonce)).status).toBe(400);
+    expect((await send(redirect + '?code=' + authCode + '&state=' + stateValue)).status).toBe(400);
     expect((await send(valid)).status).toBe(202);
     await vi.waitFor(async () => expect((await state()).connected).toBe(true));
     expect((await state()).attempt).toBeUndefined();
     const models = await (await request(owner, 'GET', '/models')).json();
     expect(models).toContainEqual(expect.objectContaining({ id: 'openai/gpt-6.2-sol' }));
     const visible = JSON.stringify({ models, status: await state() });
-    for (const secret of [refresh, authCode, access, 'issued-client', 'fixture-id-token', token]) expect(visible).not.toContain(secret);
+    for (const secret of [refresh, authCode, access, 'issued-client', 'account-subject', idToken, token]) expect(visible).not.toContain(secret);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
     try {
       const reply = Promise.withResolvers<Response>();
@@ -125,7 +132,9 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     await vi.waitFor(async () => expect((await state()).attempt.status).toBe('ready'));
     const local = new URL(redirect);
     local.searchParams.set('code', authCode);
-    local.searchParams.set('state', new URL((await state()).attempt.url).searchParams.get('state')!);
+    const nextUrl = new URL((await state()).attempt.url);
+    idToken = await idp.sign({ nonce: nextUrl.searchParams.get('nonce') });
+    local.searchParams.set('state', nextUrl.searchParams.get('state')!);
     local.searchParams.set('client_id', 'issued-client');
     expect((await loopbackFetch(local, { redirect: 'error' })).status).toBe(200);
     await vi.waitFor(async () => expect((await state()).connected).toBe(true));
@@ -135,6 +144,19 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     expect(await state()).toMatchObject({ connected: false, revoked: false });
     expect(await (await unlink()).json()).toMatchObject({ connected: false, revoked: false });
     expect(transport).toHaveBeenCalledOnce();
+
+    // A correctly signed identity from the previous login must never activate this one.
+    transport.mockClear();
+    await request(owner, 'POST', provider + '/login', {});
+    await vi.waitFor(async () => expect((await state()).attempt.status).toBe('ready'));
+    local.searchParams.set('state', new URL((await state()).attempt.url).searchParams.get('state')!);
+    await loopbackFetch(local);
+    await vi.waitFor(async () => expect((await state()).attempt.status).toBe('failed'));
+    expect((await state()).connected).toBe(false);
+    expect(transport.mock.calls.map(([input]) => String(input))).toEqual([
+      issuer + '/api/accounts/oauth/token', issuer + '/.well-known/openid-configuration', idp.discovery.jwks_uri
+    ]);
+    expect(JSON.stringify(await state())).not.toContain(idToken);
     await request(owner, 'POST', provider + '/login', {});
     await vi.waitFor(async () => expect((await state()).attempt.status).toBe('ready'));
     await request(owner, 'DELETE', '/session');

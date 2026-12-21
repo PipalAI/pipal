@@ -7,6 +7,11 @@ import type { AuthInteraction, LoginOptions, OAuthCredential } from '@earendil-w
 import { createRuntime, NoEligibleModels, type PipalRuntime } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 
+vi.mock('../src/chatgpt-session.ts', async (original) => ({
+  ...await original<typeof import('../src/chatgpt-session.ts')>(),
+  verifyChatGPT: async () => ({ subject: 'test-subject' })
+}));
+
 const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0, rotating: vi.fn<() => Promise<void>>(), account: 'test-only', validForMs: 60_000 }));
 vi.mock('@earendil-works/pi-ai/providers/openai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@earendil-works/pi-ai/providers/openai')>();
