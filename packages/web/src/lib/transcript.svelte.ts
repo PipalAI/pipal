@@ -146,10 +146,9 @@ export class Transcript {
     if ((this.#history || retainDisplaced) && next.before !== this.snapshot.before) {
       // A wider reconnect can cover the missing range, or part of either loaded page.
       const joined = this.#excerpt && (next.before ?? 0) < this.#excerpt.next ? this.#excerpt : undefined;
-      const retained = joined ? [...joined.messages, ...this.#tail] : this.#tail;
-      const edge = joined ? this.before : this.#edge;
+      const edge = joined ? joined.before : this.#edge;
       if (joined) this.#excerpt = undefined;
-      this.#history = { before: earliest(next.before, edge), messages: outsideWindow(retained, incoming),
+      this.#history = { before: earliest(next.before, edge), messages: outsideWindow(joined?.messages ?? this.#tail, incoming),
         temporary: !this.#history || this.#history.temporary };
     }
     return incoming.map(message => previous.get(message.id) ?? message);
@@ -194,13 +193,10 @@ export class Transcript {
     this.#history ??= { messages: [], before: current };
     const next = page.next && page.next <= current ? page.next : undefined;
     if (above && !next) return this.prepend(page, current);
-    if (extend) {
-      page.messages = [...extend.messages, ...page.messages];
-      page.before = extend.before;
-    } else if (!above && excerpt && (page.before ?? 0) < excerpt.next) {
-      // An adjacent newer link can overlap the context we already loaded.
+    if (!above && excerpt && (page.before ?? 0) < excerpt.next) {
+      // Forward pages start at excerpt.next and omit before. A newer link can overlap the excerpt.
       page.messages = [...outsideWindow(excerpt.messages, page.messages), ...page.messages];
-      page.before = earliest(excerpt.before, page.before);
+      page.before = extend ? excerpt.before : earliest(excerpt.before, page.before);
     }
     this.#excerpt = next ? { ...page, next } : undefined;
     if (!next) this.prepend(page, current);
