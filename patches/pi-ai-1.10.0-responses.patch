@@ -1,0 +1,100 @@
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -396,6 +396,8 @@
+ }
+ export async function processResponsesStream(openaiStream, output, stream, model, options) {
+     let sawTerminalResponseEvent = false;
++    const messageSlots = model.provider === "openai" ? [] : undefined;
++    let completedOutput;
+     const outputSlots = new Map();
+     // Tool calls whose output_item.done has not arrived yet.
+     const unfinishedToolCalls = new Set();
+@@ -436,7 +438,8 @@
+             applyMessagePhaseStopReason(item);
+             const block = { type: "text", text: "" };
+             output.content.push(block);
+-            const slot = { type: "text", block, contentIndex: output.content.length - 1 };
++            const slot = { type: "text", block, contentIndex: output.content.length - 1, id: item.id, agent: item.agent, phase: item.phase };
++            messageSlots?.push(slot);
+             outputSlots.set(outputIndex, slot);
+             stream.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
+             return slot;
+@@ -489,6 +492,7 @@
+     const getOrCreateSlot = (outputIndex, item) => {
+         return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
+     };
++    const messageText = (item) => item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
+     // Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
+     // and provide it only in response.completed.response.output. Backfill the
+     // persisted reasoning signature from the terminal response to keep store:false
+@@ -669,7 +673,10 @@
+                 outputSlots.delete(event.output_index);
+             }
+             else if (item.type === "message" && slot?.type === "text") {
+-                slot.block.text = item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
++                slot.id = item.id;
++                slot.agent ??= item.agent;
++                slot.phase ??= item.phase;
++                slot.block.text = messageText(item);
+                 slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
+                 stream.push({
+                     type: "text_end",
+@@ -709,7 +716,16 @@
+             }
+         }
+         else if (event.type === "response.completed" || event.type === "response.incomplete") {
++            const complete = messageSlots && event.type === "response.completed" && event.response.status === "completed" &&
++                (!output.responseId || !event.response.id || output.responseId === event.response.id);
+             finalizeResponse(event.response);
++            if (complete) {
++                completedOutput = event.response.output;
++                // A settled answer can precede EOF by hundreds of milliseconds.
++                // Wait for late deltas only while a streamed item remains open.
++                if (!outputSlots.size && !unfinishedToolCalls.size)
++                    break;
++            }
+         }
+         else if (event.type === "error") {
+             throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
+@@ -738,6 +754,40 @@
+             throw new Error(`OpenAI Responses stream completed with an unfinished tool call: ${toolCall.name} (${toolCall.id})`);
+         }
+     }
++    // Recover only a missing answer or an exact extension, after all deltas and tool checks.
++    if (output.stopReason === "stop" && completedOutput?.length) {
++        const streamed = messageSlots.length;
++        for (const [index, item] of completedOutput.entries()) {
++            if (item.type !== "message" || item.role !== "assistant" || item.status !== "completed" ||
++                typeof item.id !== "string" || !item.id || (item.agent && item.agent !== "/root") || !Array.isArray(item.content))
++                continue;
++            let slot = messageSlots.findLast((message) => message.id === item.id);
++            const phase = item.phase ?? slot?.phase;
++            if ((!slot && getSlot(index, "text")) || (slot?.agent && slot.agent !== "/root") || slot?.phase === "commentary" ||
++                (phase !== "final_answer" && (phase != null || item !== completedOutput.at(-1))))
++                continue;
++            const text = messageText(item);
++            if (!text)
++                continue;
++            slot ??= createSlot(undefined, item);
++            slot.order = index;
++            const { block, contentIndex } = slot;
++            if ((block.textSignature && text.length <= block.text.length) || !text.startsWith(block.text))
++                continue;
++            block.text = text;
++            if (!block.textSignature) {
++                block.textSignature = encodeTextSignatureV1(item.id, phase);
++                stream.push({ type: "text_end", contentIndex, content: text, partial: output });
++            }
++        }
++        // A missing earlier answer was appended after an already streamed one.
++        // Restore only answer positions in the final message, keeping other blocks in place.
++        if (streamed && messageSlots.length > streamed) {
++            const answers = messageSlots.filter((slot) => slot.order !== undefined);
++            const ordered = answers.toSorted((a, b) => a.order - b.order);
++            answers.forEach((slot, i) => output.content[slot.contentIndex] = ordered[i].block);
++        }
++    }
+ }
+ /**
+  * Record the replayed reasoning items the API withheld from the model, with the reason for each.
