@@ -114,10 +114,11 @@ function validate(input: RoutineInput): RoutineInput {
   return { name: input.name.trim(), prompt: input.prompt, schedule: input.schedule,
     ...(condition && { condition: { kind: condition.kind, name: condition.name, scope: condition.scope ?? 'system' } }) };
 }
-async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise<Routine> {
-  let lastRun: RoutineRun | null = null;
+type CompletedRuns = Map<SubmissionId, RoutineRun>;
+async function present(tx: Tx, id: ConversationId, item: StoredRoutine, completed?: CompletedRuns): Promise<Routine> {
   const last = item.lastRun;
-  if (last) {
+  let lastRun = last?.submissionId !== undefined ? completed?.get(last.submissionId) : undefined;
+  if (last && !lastRun) {
     const receipt = last.submissionId === undefined ? undefined : await tx.submission(last.submissionId);
     // The run deadline aborts a run as Stop does, so the routine keeps whether the deadline ended it.
     const aborted = receipt?.status === 'unanswered' && receipt.reason === 'aborted';
@@ -139,9 +140,14 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise
       scheduledAt: last.scheduledAt, status, ...(reason && { reason }), ...(entry && { messageId: entry + '.0' }),
       ...(failure && { failureReason: failure })
     };
+    // Terminal receipts and answers are immutable. Keep only the status summary for repeated polls.
+    if (completed && receipt?.status === 'done') {
+      if (completed.size >= 512) completed.clear();
+      completed.set(receipt.id, lastRun);
+    }
   }
   const { serviceState: _baseline, workspace, ...definition } = item;
-  return { ...definition, schedule: { ...item.schedule }, lastRun,
+  return { ...definition, schedule: { ...item.schedule }, lastRun: lastRun ? { ...lastRun } : null,
     ...(workspace?.location && { workspaceName: workspaceName(workspace.location, workspace.project) }),
     ...(item.condition && { condition: { ...item.condition } }), ...(item.lastCheck && { lastCheck: { ...item.lastCheck } }) };
 }
@@ -150,25 +156,26 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise
 export async function hasRoutines(harness: Harness, id: ConversationId) {
   return (await harness.snapshot(Routines, id, context)) !== undefined;
 }
-/**
- * A chat's routines. A run that waits for a workspace decision is read from the chat's live state.
- * Reading snapshots first leaves a chat without a routines document untouched.
- */
-export async function listRoutines(harness: Harness, id: ConversationId) {
-  const state = await harness.snapshot(Routines, id, context);
-  if (!state?.items.length) return [];
-  return harness.commit(tx => Promise.all(state.items.map(item => present(tx, id, item))), context);
-}
-export async function listWorkspaceRoutines(harness: Harness, signal?: AbortSignal) {
-  const groups: RoutineGroup[] = [];
-  for await (const page of topLevelPages(harness, signal)) {
-    for (const { id } of page) {
-      const routines = await listRoutines(harness, id);
-      const meta = routines.length ? await harness.snapshot(Chat, id, context) : undefined;
-      if (meta) groups.push({ conversationId: String(id), title: meta.title, archived: meta.archived, routines });
-    }
+export function routineReader(harness: Harness) {
+  const completed: CompletedRuns = new Map();
+  async function list(id: ConversationId) {
+    // A snapshot leaves chats without a routines document untouched.
+    const state = await harness.snapshot(Routines, id, context);
+    if (!state?.items.length) return [];
+    return harness.commit(tx => Promise.all(state.items.map(item => present(tx, id, item, completed))), context);
   }
-  return groups;
+  async function listAll(signal?: AbortSignal) {
+    const groups: RoutineGroup[] = [];
+    for await (const page of topLevelPages(harness, signal)) {
+      for (const { id } of page) {
+        const routines = await list(id);
+        const meta = routines.length ? await harness.snapshot(Chat, id, context) : undefined;
+        if (meta) groups.push({ conversationId: String(id), title: meta.title, archived: meta.archived, routines });
+      }
+    }
+    return groups;
+  }
+  return { list, listAll };
 }
 
 // Older routines follow their chat until the first switch. Freeze them in the same transaction.

@@ -2910,5 +2910,9 @@ it('links a cut-off scheduled reply to its own answer after a tool round and a l
   expect(calls).toEqual(['read first']);
   const reason = 'Response cut short at the model’s output limit. Pipal skipped the tool calls in this message.';
   expect.soft(routineNotifier.send.mock.calls[0][0]).toMatchObject({ status: 'failed', detail: reason + '\nPartial text' });
-  expect(await runtime.routines.list(id)).toMatchObject([{ state: 'finished', lastRun: { status: 'failed', reason, messageId } }]);
+  const expected = { state: 'finished', lastRun: { status: 'failed', reason, messageId } };
+  const list = await runtime.routines.list(id);
+  expect(list).toMatchObject([expected]);
+  list[0].lastRun!.status = 'completed';
+  expect(await runtime.routines.listAll()).toMatchObject([{ routines: [expected] }]);
 });

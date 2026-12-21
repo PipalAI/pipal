@@ -36,7 +36,7 @@ import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
-import { createRoutines, pinRoutines, hasRoutines, listRoutines, listWorkspaceRoutines, type RoutineServiceCheck } from './routines.ts';
+import { createRoutines, pinRoutines, hasRoutines, routineReader, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { readAssistant } from './message-delivery.ts';
@@ -426,6 +426,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
   }, context);
 
+  const routineLists = routineReader(harness);
   async function find(id: string): Promise<Conversation> {
     const numeric = Number(id);
     const conv = /^[1-9]\d*$/.test(id) && Number.isSafeInteger(numeric)
@@ -1312,7 +1313,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async cancelDelegation(parentId: string, childId: string, assignmentId: string) {
       await workers.cancel(await writable(parentId), childId, assignmentId, context);
     },
-    routines: { list: async (id: string) => listRoutines(harness, (await find(id)).id), listAll: (signal?: AbortSignal) => listWorkspaceRoutines(harness, signal),
+    routines: { list: async (id: string) => routineLists.list((await find(id)).id), listAll: routineLists.listAll,
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
     list, waitingForApproval, search, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
     async create(input: ConversationInput = {}, requestId?: string) { return currentSnapshot(await createConversation(input, requestId)); },

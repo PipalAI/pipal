@@ -10,7 +10,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Routine, RoutineInput } from '../src/contracts.ts';
-import { createRoutines, hasRoutines, listRoutines } from '../src/routines.ts';
+import { createRoutines, hasRoutines, routineReader } from '../src/routines.ts';
 import { Chat } from '../src/chat.ts';
 
 // Keep real task addresses alive so their receipts survive reopening the SQLite store.
@@ -66,7 +66,7 @@ async function open() {
   };
   return {
     chat, routines, reopen, invocation, call,
-    list: () => listRoutines(harness, chat.id),
+    list: () => routineReader(harness).list(chat.id),
     hasRoutines: () => hasRoutines(harness, chat.id),
     child: async () => {
       const owner = await invocation();
