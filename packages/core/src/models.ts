@@ -80,7 +80,8 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
     ...faux.provider,
     streamSimple(model, context, options) {
       faux.appendResponses([mockResponse]);
-      return faux.provider.streamSimple(model, context, options);
+      // Pi's simulated prefix cache otherwise retains one entire prompt per chat until shutdown.
+      return faux.provider.streamSimple(model, context, mockResponse === echo ? { ...options, cacheRetention: 'none' } : options);
     }
   });
   const provider = openaiProvider();

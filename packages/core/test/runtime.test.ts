@@ -519,7 +519,9 @@ it('disconnects and reattaches during generation, retaining the final answer and
   expect((await stream.next()).done).toBe(true);
   const state = await settled(runtime, id);
   expect(state.messages.map(m => m.text)).toEqual([text, `Local echo: ${text}`]);
-  expect((await runtime.sessionInfo(id)).tokens.total).toBeGreaterThan(0);
+  const { tokens, models } = await runtime.sessionInfo(id);
+  expect(tokens.total).toBeGreaterThan(0);
+  expect(models[0]).toMatchObject({ cached: 0, cacheWrite: 0 });
 });
 
 it('keeps the run ID as sequential tools start and changes it between rounds', async () => {
