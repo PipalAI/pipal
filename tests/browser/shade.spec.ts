@@ -307,6 +307,32 @@ test('quotes selected Markdown above the draft without sending or dropping attac
   await expect(page.locator('.transcript article.user')).toHaveCount(1);
 });
 
+test('restores Quote on return to a selection and discards the previous quote immediately', async ({ page, harness, message }) => {
+  await openWorkspace(page, harness);
+  await send(page, Array.from({ length: 60 }, (_, i) => 'Paragraph ' + i).join('\n\n'));
+  const paragraphs = page.locator('.transcript article .markdown p');
+  await expect(paragraphs).toHaveCount(60);
+  const selected = paragraphs.nth(30);
+  await selected.scrollIntoViewIfNeeded();
+  await selected.evaluate(node => getSelection()!.selectAllChildren(node));
+  const quote = page.getByRole('button', { name: 'Quote', exact: true });
+  await expect(quote).toBeVisible();
+  await selected.evaluate(node => {
+    const pane = node.closest('.transcript')!;
+    pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().bottom - 10;
+  });
+  await expect(quote).toBeHidden();
+  await selected.scrollIntoViewIfNeeded();
+  await expect(quote).toBeVisible();
+  await paragraphs.nth(31).evaluate(node => {
+    getSelection()!.selectAllChildren(node);
+    document.dispatchEvent(new Event('selectionchange'));
+    document.querySelector<HTMLButtonElement>('.save-clip button')?.click();
+  });
+  await quote.click();
+  await expect(message).toHaveValue('> Paragraph 31\n\n');
+});
+
 test('saving a selection preserves tables, code and the link to the source message', async ({ page, harness }) => {
   await openWorkspace(page, harness);
   const text = 'Remember this\n\n| Step | Command |\n| --- | --- |\n| Test | `pnpm test` |\n\n```bash\npnpm build  # Build the UI\n```';

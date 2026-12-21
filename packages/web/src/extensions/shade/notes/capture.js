@@ -1,7 +1,6 @@
 const region = '[data-pipal-region="transcript"]';
 const skip = '.speaker,.actions,.code-bar,.visually-hidden,[aria-hidden="true"],.delegate-transcript,.sent-files img,.sent-files small';
 const rows = 'article[data-message-id], details.tool-activity, details.tool-group';
-const hasArea = rect => rect.width && rect.height;
 
 function closedDetailsBody(node) {
   const parent = node.parentElement;
@@ -23,14 +22,35 @@ function linkTarget(node, attribute) {
   return url && ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
 }
 
+// The transcript scrolls independently of the window. An endpoint behind the
+// composer shouldn't leave controls floating over unrelated content.
+function placement(range, transcript) {
+  const bounds = transcript.getBoundingClientRect();
+  const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
+  const visible = rect => rect.width && rect.height && rect.bottom > top && rect.top < bottom;
+  const rects = range.getClientRects();
+  const last = Array.prototype.findLast.call(rects, visible);
+  if (!last) return null;
+  const first = Array.prototype.find.call(rects, visible);
+  return {
+    left: last.right,
+    top: Math.max(8, Math.min(innerHeight - 52, first.top > 56 ? first.top - 52 : last.bottom + 4))
+  };
+}
+
 // Keep the original ancestors so a partial selection in a code block, table
 // or nested list retains its Markdown structure and fence language.
-export function captureSelection(conversationId) {
+export function captureSelection(conversationId, previous) {
   const selection = document.getSelection();
   if (!selection?.rangeCount || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
   const transcript = document.querySelector(region);
   if (!transcript?.contains(range.commonAncestorContainer)) return null;
+  // A scroll or resize keeps the markup of the current selection.
+  if (previous && previous.conversationId === conversationId) {
+    const point = placement(range, transcript);
+    return point && { ...previous, ...point };
+  }
   const flow = transcript.querySelector(':scope > .transcript-flow');
   if (!flow) return null;
   // Walk just the selected siblings, even when the range spans several messages.
@@ -39,18 +59,13 @@ export function captureSelection(conversationId) {
   else if (row === flow) row = flow.childNodes[range.startOffset];
   while (row && row.parentNode !== flow) row = row.parentNode;
   const parts = [];
-  let gap = 0, first, last;
+  let gap = 0, point;
   for (; row && range.intersectsNode(row); row = row.nextSibling) {
     if (row.nodeType !== 1) continue;
     if (row.classList.contains('history-gap')) gap = parts.length;
     if (!row.matches(rows)) continue;
-    if (!last) {
-      // A scroll can move the selection out of view. Check before converting it.
-      const rects = range.getClientRects();
-      last = Array.prototype.findLast.call(rects, hasArea);
-      if (!last || last.bottom < 0 || last.top > innerHeight) return null;
-      first = Array.prototype.find.call(rects, hasArea);
-    }
+    point ??= placement(range, transcript);
+    if (!point) return null;
     // Touching a row at a range endpoint can leave Markdown structure (such
     // as an empty table cell) even when none of its content was selected.
     let hasContent = false;
@@ -84,8 +99,7 @@ export function captureSelection(conversationId) {
     body: parts.map(p => parts.length > 1 && p.name ? '**' + p.name + ':**\n' + p.text : p.text).join('\n\n'),
     quote() { return blockquote(this.body); },
     source: { url: source.href, title },
-    left: last.right,
-    top: Math.max(8, Math.min(innerHeight - 52, first.top > 56 ? first.top - 52 : last.bottom + 4))
+    ...point
   };
 }
 

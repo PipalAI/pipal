@@ -268,17 +268,23 @@
     catch (cause) { console.warn('Could not load Shade selection tools.', cause); }
   }
 
+  let tracking = false;
   function selectionChanged() {
     if (clipBusy) return;
-    clearTimeout(clipTimer);
+    clip = null;
     const selection = document.getSelection();
-    if (!selection || selection.isCollapsed || !document.querySelector('[data-pipal-region="transcript"]')?.contains(selection.anchorNode)) {
-      clip = null;
-      return;
-    }
+    tracking = selection && !selection.isCollapsed
+      && document.querySelector('[data-pipal-region="transcript"]')?.contains(selection.anchorNode);
+    if (tracking) reposition();
+    else clearTimeout(clipTimer);
+  }
+
+  function reposition() {
+    if (!tracking || clipBusy) return;
+    clearTimeout(clipTimer);
     clipTimer = setTimeout(async () => {
       const capture = await loadCapture();
-      if (capture && !disposed && !clipBusy) clip = capture.captureSelection(context.conversationId);
+      if (capture && tracking && !disposed && !clipBusy) clip = capture.captureSelection(context.conversationId, clip);
     }, 120);
   }
 
@@ -344,7 +350,8 @@
     window.addEventListener('pagehide', flush, options);
     document.addEventListener('visibilitychange', hidden, options);
     document.addEventListener('selectionchange', selectionChanged, options);
-    document.addEventListener('scroll', () => { if (clip) selectionChanged(); }, { ...options, capture:true, passive:true });
+    window.addEventListener('resize', reposition, options);
+    document.addEventListener('scroll', reposition, { ...options, capture:true, passive:true });
     media.addEventListener('change', responsive, options);
     if (read('open') === '1') void enter('resume', { focus:false });
     return () => {
