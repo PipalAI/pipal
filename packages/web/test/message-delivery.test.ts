@@ -219,6 +219,7 @@ it('recovers an accepted receipt with the original model and workspace after rel
     .mockImplementationOnce(accepted('2.0'));
   vi.stubGlobal('fetch', request);
   await expect(send(drafts, 3)).rejects.toThrow('Could not reach Pipal.');
+  drafts.set('chat', { ...drafts.get('chat')!, settings: { model: 'other/model', thinkingLevel: null } });
   const restored = new Drafts();
   restored.restore();
   expect(request).toHaveBeenCalledOnce();
@@ -261,10 +262,38 @@ it('reuses acknowledged uploads and the original admission after their replies s
   expect(drafts.has('chat')).toBe(false);
 });
 
+it.each(['new', 'existing'])('retries a rejected scan on the confirmed model after reload (%s chat)', async chat => {
+  mockStorage();
+  const { request } = mockDelivery();
+  const pdf = await readAttachment(new File(['pdf'], 'scan.pdf'));
+  const id = chat === 'new' ? '' : 'chat';
+  drafts.set(id, { text: 'Read this', attachments: [pdf], settings });
+  if (!id) {
+    request.mockResolvedValueOnce(Response.json({ id: 'chat', model: settings.model, messages: [] }));
+    await createConversation(drafts, drafts.get('')!, settings, 0);
+  }
+  const uploadId = crypto.randomUUID();
+  request.mockResolvedValueOnce(Response.json({ id: uploadId }))
+    .mockResolvedValueOnce(Response.json({ error: 'No selectable text' }, { status: 400 }))
+    .mockImplementationOnce(accepted('1.0'));
+  await expect(send(drafts, 0, settings.model)).rejects.toThrow('No selectable text');
+  const first = JSON.parse(String(request.mock.lastCall![1]?.body));
+  expect(first).toMatchObject({ attachments: [uploadId], expectedModel: settings.model, workspaceRevision: 0 });
+
+  const model = 'test/vision';
+  drafts.set('chat', { ...drafts.get('chat')!, settings: { model, thinkingLevel: null } });
+  const restored = new Drafts();
+  restored.restore();
+  await expect(send(restored, 0, model)).resolves.toMatchObject({ messageId: '1.0' });
+  expect(JSON.parse(String(request.mock.lastCall![1]?.body))).toEqual({ ...first, expectedModel: model });
+  expect(request.mock.calls.filter(([url]) => String(url).endsWith('/uploads'))).toHaveLength(1);
+  expect(restored.has('chat')).toBe(false);
+});
+
 it.each([400, 404, 413, 429])('remembers the target of a rejected send (%i) without reporting uncertain delivery', async status => {
   mockStorage();
   const pdf = { kind: 'upload' as const, name: 'scan.pdf', mimeType: 'application/pdf', size: 42, uploadId: crypto.randomUUID() };
-  drafts.set('chat', { text: 'Read this', attachments: [pdf] });
+  drafts.set('chat', { text: 'Read this', attachments: [pdf], settings: { model: 'first/model', thinkingLevel: null } });
   const { request } = mockDelivery();
   request.mockResolvedValueOnce(Response.json({}, { status }))
     .mockRejectedValueOnce(new Error('Lost reply'))

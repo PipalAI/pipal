@@ -281,7 +281,8 @@ export class ChatWorkspace {
       }
       if (patch.model) {
         const draft = this.drafts.get(id);
-        if (draft) this.drafts.set(id, { ...draft, settings: { model: result.model, thinkingLevel: result.thinkingLevel } });
+        // A concurrent switch can change the returned summary after this selection.
+        if (draft) this.drafts.set(id, { ...draft, settings: { model: patch.model, thinkingLevel: result.thinkingLevel } });
       }
       if (patch.location !== undefined) this.runtime.rememberProject(result.project, result.location);
       if (owner === this.active && id === owner.id && patch.archived !== undefined) {

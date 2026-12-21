@@ -154,11 +154,15 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     const message = { text: draft.text.trim(), ...(attachments.length && { attachments }) };
     const digest = await messageDigest(message);
     if (drafts.get(id) !== draft) return;
-    // Keep the original target and timezone across retries, even after a reload.
+    // Keep the original target and timezone for an unconfirmed send, even after a reload.
     let attempt = draft.attempt?.digest === digest ? draft.attempt
       : { digest, requestId: crypto.randomUUID(), expectedModel, workspaceRevision, timezone: browserTimezone(), steerId };
     attempt.expectedModel ??= expectedModel;
-    if (attempt.rejected) attempt = { ...attempt, rejected: undefined, timezone: browserTimezone() };
+    if (attempt.rejected) {
+      attempt = { ...attempt, rejected: undefined, timezone: browserTimezone() };
+      // Only a model confirmed for this draft can replace the rejected one. Keep the workspace and steer pinned.
+      if (draft.settings?.model === expectedModel) attempt.expectedModel = expectedModel;
+    }
     if (draft.attempt && draft.attempt !== attempt && !attempt.steerId) options.onEditedRetry();
     pending = { ...draft, attempt };
     drafts.set(id, pending);
