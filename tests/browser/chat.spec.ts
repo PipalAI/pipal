@@ -3410,6 +3410,8 @@ test('keeps routine errors and keyboard focus beside the affected action on refr
   await page.route('**/conversations/' + chat.id + '/routines/9', route => route.fulfill({
     status: 409, json: { error: 'This one-off time has passed. Edit its time to schedule it again.' }
   }));
+  // Managing the chat's schedules uses its summary and is independent of the live transcript.
+  await page.route('**/conversations/' + chat.id + '/events?delta=1', route => route.abort());
   await page.goto(harness.url + '/chats/' + chat.id);
   await message.fill('/routines');
   await message.press('ControlOrMeta+Enter');
