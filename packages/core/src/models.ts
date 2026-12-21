@@ -97,7 +97,6 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
   const configured = openaiModel ? supported.get(openaiModel) : undefined;
   const lifetime = new AbortController();
   let loginAbort: AbortController | undefined;
-  let loggingOut: Promise<void> | undefined;
   let catalogAbort: AbortController | undefined;
   let lastFailure: number | undefined;
 
@@ -115,7 +114,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
 
   function accountCatalog() {
     const cached = credentials?.catalog;
-    if (!credentials || !cached || catalogAbort || loginAbort || loggingOut || lifetime.signal.aborted) return cached;
+    if (!credentials || !cached || catalogAbort || loginAbort || lifetime.signal.aborted) return cached;
     const now = Date.now();
     if (recent(credentials.catalogFetchedAt, now, catalogMaxAgeMs) || recent(lastFailure, now, catalogRetryMs)) return cached;
     const attempt = catalogAbort = new AbortController();
@@ -198,10 +197,11 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     status() {
       const plans = accountCatalog();
       const model = plans?.find(plan => supported.has(plan.id));
-      return { enabled: !!credentials, connected: !!plans, model: model ? 'openai/' + model.id : '' };
+      return { enabled: !!credentials, connected: !!plans, revoked: credentials?.revoked, model: model ? 'openai/' + model.id : '' };
     },
     async login(interaction: AuthInteraction) {
       if (!credentials) throw new Error('ChatGPT sign-in is disabled while an API-key model is configured.');
+      if (credentials.disconnecting) throw new Error('ChatGPT disconnect is in progress.');
       if (loginAbort) throw new Error('Another ChatGPT sign-in is in progress.');
       if (process.env.PI_OAUTH_CALLBACK_HOST && process.env.PI_OAUTH_CALLBACK_HOST !== '127.0.0.1') {
         throw new Error('ChatGPT sign-in requires PI_OAUTH_CALLBACK_HOST to be unset or 127.0.0.1.');
@@ -221,8 +221,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
       lifetime.signal.throwIfAborted();
       loginAbort?.abort();
       cancelCatalogRefresh();
-      loggingOut ??= models.logout('openai').finally(() => { loggingOut = undefined; });
-      await loggingOut;
+      await models.logout('openai', { signal: lifetime.signal });
     }
   };
   let checking: ReturnType<typeof readGoUsage> | undefined;

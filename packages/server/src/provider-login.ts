@@ -38,8 +38,8 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
   let unlinking = false;
 
   function status(owner: AbortSignal) {
-    const { enabled, connected, model } = provider.status();
-    const base = { enabled, connected, model };
+    const { enabled, connected, model, revoked } = provider.status();
+    const base = { enabled, connected, model, revoked };
     if (!attempt || attempt.owner !== owner) return base;
     const { id, prompt, error } = attempt;
     const status = error ? 'failed' : prompt?.deliver ? 'ready' : 'pending';
@@ -131,7 +131,7 @@ export function providerLogin(provider: Pick<PipalRuntime['chatgpt'], 'status' |
     if (unlinking || (attempt && !attempt.error)) throw new HTTPException(409, { message: 'An account change is in progress.' });
     unlinking = true;
     try { await provider.logout(); }
-    catch { throw new HTTPException(500, { message: 'Could not remove the saved connection.' }); }
+    catch { throw new HTTPException(500, { message: 'Could not confirm local removal. Check storage on the Pipal host and review access in ChatGPT Settings.' }); }
     finally { unlinking = false; }
     attempt = undefined;
     return status(owner);

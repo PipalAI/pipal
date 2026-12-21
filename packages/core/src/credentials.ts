@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { revokeChatGPT } from './chatgpt-session.ts';
 import type { AuthOperationOptions, Credential, CredentialStore, OAuthCredential } from '@earendil-works/pi-ai';
 
 export interface PlanModel { id: string; name: string; efforts?: string[] }
@@ -29,6 +30,8 @@ function isChatGPTCredential(value: unknown): value is ChatGPTCredential {
 export class ChatGPTStore implements CredentialStore {
   private readonly path: string;
   private saved?: Saved;
+  private removing?: Promise<void>;
+  revoked?: boolean;
   private line: Promise<unknown> = Promise.resolve();
 
   constructor(dataDir: string) {
@@ -78,16 +81,18 @@ export class ChatGPTStore implements CredentialStore {
     return this.saved!.deviceId;
   }
 
-  get catalog() { return this.saved?.credential?.pipalModels; }
+  get disconnecting() { return !!this.removing; }
+  private get current() { return this.removing ? undefined : this.saved?.credential; }
+  get catalog() { return this.current?.pipalModels; }
   get catalogFetchedAt() { return this.saved?.credential?.pipalModelsFetchedAt; }
 
   async read(id: string, options?: AuthOperationOptions) {
     options?.signal?.throwIfAborted();
-    return id === 'openai' ? this.saved?.credential : undefined;
+    return id === 'openai' ? this.current : undefined;
   }
   async list(options?: AuthOperationOptions) {
     options?.signal?.throwIfAborted();
-    return this.saved?.credential ? [{ providerId: 'openai', type: 'oauth' as const }] : [];
+    return this.current ? [{ providerId: 'openai', type: 'oauth' as const }] : [];
   }
   private enqueue<T>(task: () => Promise<T>) {
     const result = this.line.then(task);
@@ -104,14 +109,23 @@ export class ChatGPTStore implements CredentialStore {
       if (!next) return current;
       if (!isChatGPTCredential(next)) throw new Error('Invalid ChatGPT credential.');
       this.replace({ deviceId: this.saved?.deviceId ?? randomUUID(), credential: next });
+      this.revoked = undefined;
       return next;
     });
   }
-  delete(id: string, options?: AuthOperationOptions) {
-    return this.enqueue(async () => {
+  // A refresh already in the queue can rotate the token. Detach its result before contacting OpenAI.
+  async delete(id: string, options?: AuthOperationOptions) {
+    if (id !== 'openai') return;
+    return this.removing ??= this.enqueue(async () => {
       options?.signal?.throwIfAborted();
-      if (id === 'openai' && this.saved?.credential) this.replace({ deviceId: this.saved.deviceId });
-    });
+      const credential = this.saved?.credential;
+      if (!this.saved || !credential) return;
+      try { this.replace({ deviceId: this.saved.deviceId }); }
+      finally {
+        // A directory sync can fail after the rename has already removed the token.
+        if (!this.saved.credential) this.revoked = await revokeChatGPT(credential, options?.signal);
+      }
+    }).finally(() => { this.removing = undefined; });
   }
   async drain() { await this.line; }
 }

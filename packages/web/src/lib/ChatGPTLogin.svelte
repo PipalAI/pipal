@@ -2,6 +2,7 @@
   export interface ProviderStatus {
     enabled: boolean;
     connected: boolean;
+    revoked?: boolean;
     attempt?: { id:string; status:'pending'|'ready'|'failed'; url?:string; error?:string };
   }
 </script>
@@ -148,6 +149,9 @@
     {/if}
     <button class="cancel" disabled={busy} onclick={() => update('cancel')}>Cancel sign-in</button>
   {:else}
+    {#if status.revoked === false}
+      <p class="error" role="alert">Disconnected from Pipal. OpenAI didn’t confirm sign-out. Remove Pipal in ChatGPT Settings to revoke access.</p>
+    {/if}
     <p>Connect ChatGPT once for this workspace. Anyone with access to the workspace can use the connected plan for eligible chats.</p>
     {#if status.attempt?.error}<p class="error" role="alert">{status.attempt.error}</p>{/if}
     <div class="actions"><button class="primary" disabled={busy} onclick={() => update('start')}>Continue with ChatGPT</button></div>

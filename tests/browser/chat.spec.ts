@@ -2703,7 +2703,7 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     await disconnect.promise;
     connected = false;
     started = false;
-    await route.fulfill({json:status()});
+    await route.fulfill({json:{...status(),revoked:!isMobile}});
   });
   await page.route('**/api/v1/models',route => route.fulfill({json:[
     {id:'faux/faux-1',name:'Local echo',provider:'faux',reasoning:false,thinkingLevels:[]},
@@ -2792,6 +2792,8 @@ test('/login opens provider setup without submitting a chat message', async ({pa
     disconnect.resolve();
   }
   await expect(dialog.getByRole('button',{name:'Continue with ChatGPT'})).toBeVisible();
+  if (isMobile) await expect(dialog.getByRole('alert')).toContainText('ChatGPT Settings');
+  else await expect(dialog.getByRole('alert')).toHaveCount(0);
   await dialog.getByRole('button',{name:'Close connection dialog'}).click();
   await expect(settings.getByRole('button',{name:'Connect ChatGPT'})).toBeVisible();
   await page.keyboard.press('Escape');

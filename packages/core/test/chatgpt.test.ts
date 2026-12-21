@@ -7,7 +7,7 @@ import type { AuthInteraction, LoginOptions, OAuthCredential } from '@earendil-w
 import { createRuntime, NoEligibleModels, type PipalRuntime } from '../src/index.ts';
 import { modelRegistry } from '../src/models.ts';
 
-const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0, account: 'test-only', validForMs: 60_000 }));
+const fixture = vi.hoisted(() => ({ devices: [] as string[], refreshes: 0, rotating: vi.fn<() => Promise<void>>(), account: 'test-only', validForMs: 60_000 }));
 vi.mock('@earendil-works/pi-ai/providers/openai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@earendil-works/pi-ai/providers/openai')>();
   return { openaiProvider() {
@@ -21,7 +21,8 @@ vi.mock('@earendil-works/pi-ai/providers/openai', async (importOriginal) => {
       async refresh(credential: OAuthCredential): Promise<OAuthCredential> {
         expect(credential.refresh).toBe('test-only-refresh');
         fixture.refreshes++;
-        return { type: 'oauth', access: 'rotated-access', refresh: 'rotated-refresh', expires: Date.now() + 3_600_000 };
+        await fixture.rotating();
+        return { type: 'oauth', clientId: 'pipal-client', access: 'rotated-access', refresh: 'rotated-refresh', expires: Date.now() + 3_600_000 };
       }
     } } };
   } };
@@ -115,6 +116,40 @@ it('serializes the Pi refresh operation and atomically retains its new token pai
   expect(contents.credential.refresh).toBe('rotated-refresh');
   expect(fixture.refreshes).toBe(1);
   await next.close();
+});
+
+it('hides a disconnecting account immediately and revokes the latest token exactly once after rotation', async () => {
+  const registry = modelRegistry({ dataDir: dir });
+  const rotation = Promise.withResolvers<void>();
+  const confirmed = Promise.withResolvers<Response>();
+  const issuer = 'https://auth.openai.com';
+  try {
+    await registry.chatgpt.login(interaction);
+    fixture.rotating.mockReturnValueOnce(rotation.promise);
+    const refresh = registry.models.getAuth('openai');
+    await vi.waitFor(() => expect(fixture.refreshes).toBe(1));
+    transport.mockClear().mockResolvedValueOnce(Response.json({ issuer, revocation_endpoint: issuer + '/revoke' }))
+      .mockReturnValueOnce(confirmed.promise);
+    const disconnect = Promise.all([registry.chatgpt.logout(), registry.chatgpt.logout()]);
+    expect(registry.chatgpt.status().connected).toBe(false);
+    expect(registry.catalog()).toHaveLength(1);
+    expect(transport).not.toHaveBeenCalled();
+    rotation.resolve();
+    await refresh;
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+    expect(transport.mock.calls[1][1].body.get('token')).toBe('rotated-refresh');
+    expect(await registry.models.getAuth('openai')).toBeUndefined();
+    expect(await readFile(join(dir, 'chatgpt-auth.json'), 'utf8')).not.toContain('rotated');
+    await expect(registry.chatgpt.login(interaction)).rejects.toThrow('disconnect');
+    confirmed.resolve(new Response(null, { status: 400 }));
+    await disconnect;
+    expect(registry.chatgpt.status().revoked).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally {
+    rotation.resolve();
+    confirmed.resolve(new Response());
+    await registry.close();
+  }
 });
 
 it('does not commit a grant when the authenticated model list fails or has no compatible models', async () => {

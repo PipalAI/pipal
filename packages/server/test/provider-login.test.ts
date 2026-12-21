@@ -98,8 +98,27 @@ it('relays Pi browser login to its initiating session and refreshes the provider
       expect(await catalog()).toMatchObject([{ id: 'faux/faux-1' }, { id: 'openai/gpt-5.5', thinkingLevels: ['low'] }]);
       expect((await state()).model).toBe('openai/gpt-5.5');
     } finally { clock.mockRestore(); }
-    expect((await request(owner, 'DELETE', provider + '/connection')).status).toBe(200);
-    expect((await state()).connected).toBe(false);
+    const issuer = 'https://auth.openai.com';
+    const revoke = issuer + '/api/accounts/oauth/revoke';
+    const discovery = () => Response.json({ issuer, revocation_endpoint: revoke });
+    const unlink = () => request(owner, 'DELETE', provider + '/connection');
+    expect((await request(owner, 'DELETE', provider + '/connection', undefined, 'https://other.example')).status).toBe(403);
+    transport.mockClear().mockResolvedValueOnce(discovery()).mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response());
+    const disconnected = await unlink();
+    expect(disconnected.status).toBe(200);
+    expect(await disconnected.json()).toMatchObject({ connected: false, revoked: true });
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport).toHaveBeenNthCalledWith(1, issuer + '/.well-known/openid-configuration',
+      expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) }));
+    for (const [url, init] of transport.mock.calls.slice(1)) {
+      expect(url).toBe(revoke);
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) });
+      expect(Object.fromEntries(new URLSearchParams(init?.body as URLSearchParams))).toEqual({
+        token: refresh, token_type_hint: 'refresh_token', client_id: 'issued-client'
+      });
+    }
+    expect(await state()).toMatchObject({ connected: false, revoked: true });
 
     const nextId = (await (await request(owner, 'POST', provider + '/login', {})).json()).attempt.id;
     expect(nextId).not.toBe(id);
@@ -110,7 +129,12 @@ it('relays Pi browser login to its initiating session and refreshes the provider
     local.searchParams.set('client_id', 'issued-client');
     expect((await loopbackFetch(local, { redirect: 'error' })).status).toBe(200);
     await vi.waitFor(async () => expect((await state()).connected).toBe(true));
-    await request(owner, 'DELETE', provider + '/connection');
+    expect((await state()).revoked).toBeUndefined();
+    transport.mockClear().mockResolvedValueOnce(Response.json({ issuer, revocation_endpoint: 'https://example.org/revoke' }));
+    expect(await (await unlink()).json()).toMatchObject({ connected: false, revoked: false });
+    expect(await state()).toMatchObject({ connected: false, revoked: false });
+    expect(await (await unlink()).json()).toMatchObject({ connected: false, revoked: false });
+    expect(transport).toHaveBeenCalledOnce();
     await request(owner, 'POST', provider + '/login', {});
     await vi.waitFor(async () => expect((await state()).attempt.status).toBe('ready'));
     await request(owner, 'DELETE', '/session');
@@ -132,7 +156,7 @@ it('reports safe failures, cancels blocked prompts and protects managed accounts
   let enabled = false;
   const logout = vi.fn();
   const methods: Parameters<typeof providerLogin>[0] = {
-    status: () => ({ enabled, connected: false, model: '' }), logout,
+    status: () => ({ enabled, connected: false, model: '', revoked: undefined }), logout,
     async login() { throw new Error(secret); }
   };
   const shutdown = new AbortController();
