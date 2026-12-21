@@ -70,7 +70,8 @@ it('lets Pipal inspect project files and rejects legacy writes and shell calls',
 
 it('reads literal names even when Pi would normalize them to a different file', async () => {
   await writeFile(join(project, 'test file'), 'other');
-  const names = ['@test file', 'test\u00a0file'];
+  await mkdir(join(project, '~'));
+  const names = ['@test file', 'test\u00a0file', '~/test file'];
   for (const name of names) await writeFile(join(project, name), name);
   const { results } = await run(names.map(path => fauxToolCall('read', { path })));
   expect(results.map(result => result.text)).toEqual(names);
