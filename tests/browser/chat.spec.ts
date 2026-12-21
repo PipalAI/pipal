@@ -2982,6 +2982,38 @@ test('sidebar routines shows schedules across recent and archived chats and open
   await expect(scoped.getByRole('heading', {name:'Operations report'})).toHaveCount(0);
 });
 
+test('a newer message link supersedes a routine approval while its chat is loading', async ({page,harness,isMobile}) => {
+  const [chat] = await seedChats(page.request, harness, ['Operations']);
+  const routine = {
+    id:'1', revision:1, name:'Verify', state:'active', nextRunAt:null, lastRun:{status:'waiting', scheduledAt:1},
+    schedule:{kind:'cron', expression:'0 9 * * 1-5', timezone:'UTC'}
+  };
+  await page.route('**/api/v1/routines', route => route.fulfill({json:[
+    {conversationId:chat.id, title:chat.title, archived:false, routines:[routine]}
+  ]}));
+  chat.status = 'running';
+  chat.messages = [{id:'1.0', role:'user', text:'Earlier request'}];
+  chat.liveTools = [{name:'bash', status:'sleeping', output:'', approval:{taskId:'22', park:1, arguments:'{}'}}];
+  await streamSnapshot(page, chat);
+  const release = Promise.withResolvers<void>();
+  await page.route('**/conversations/' + chat.id + '/events?delta=1', async route => {
+    await release.promise;
+    await route.fallback();
+  }, {times:1});
+  await page.goto(harness.url + '/chats/new');
+  if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+  await page.getByRole('button', {name:'All routines', exact:true}).click();
+  await page.getByRole('button', {name:'Open chat', exact:true}).click();
+  await page.evaluate(() => new Promise<void>(resolve => {
+    window.addEventListener('popstate', () => resolve(), {once:true});
+    location.hash = '#message-1.0';
+  }));
+  await expect(page.getByRole('button', {name:'Latest message'})).toHaveCount(0);
+  release.resolve();
+  await expect(page.getByRole('region', {name:'Workspace approval'})).toBeVisible();
+  await expect(page.locator('[id="message-1.0"]')).toBeFocused();
+});
+
 test('keeps the full approval and pairs all requested replacements, including deletions', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Edit approval']);
   const edits = [{oldText:'alpha\nbeta', newText:'alpha'}, {oldText:'<em>title</em>\u202e', newText:''}];

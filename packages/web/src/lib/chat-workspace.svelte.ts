@@ -8,6 +8,7 @@ import { Drafts } from './drafts';
 import { createConversation, postMessage } from './message-delivery';
 import { workspaceSettingsKey } from './workspace-choice';
 
+type JumpTarget = 'approval' | { messageId: string };
 type Preview = { text: string; files: string[]; previousUser?: string; messageId?: string };
 
 function delegationNotice(child: Delegation) {
@@ -15,16 +16,14 @@ function delegationNotice(child: Delegation) {
   return names ? [`${child.title} needs approval for ${names}.`] : [];
 }
 
-// One instance per selection, even when returning to the same chat. Closing
-// the selection releases the stream and anyone waiting for its first snapshot.
+// One instance per selection, even when returning to the same chat.
 class ActiveConversation {
   readonly id: string;
   readonly transcript = new Transcript();
-  readonly shown = Promise.withResolvers<void>();
   watch?: ReturnType<typeof watchConversation>;
   connection = $state('Connecting');
   follow = $state(true);
-  messageJump = $state<string>();
+  jump = $state.raw<JumpTarget>();
   loadingFiles = $state(false);
   busy = $state(false);
   current = $derived(this.transcript.snapshot);
@@ -53,7 +52,6 @@ class ActiveConversation {
   }
 
   close() {
-    this.shown.resolve();
     this.watch?.();
   }
 }
@@ -170,13 +168,13 @@ export class ChatWorkspace {
   }
   #followHash(hash: string) {
     const message = /^#message-([1-9]\d*\.\d+)$/.exec(hash);
-    if (message) this.viewMessage(message[1]);
-    else this.active.messageJump = undefined;
+    if (message) this.jumpTo({ messageId: message[1] });
+    else this.active.jump = undefined;
   }
-  viewMessage(id: string) {
+  jumpTo(target: JumpTarget) {
     this.active.follow = false;
     this.error = '';
-    this.active.messageJump = id;
+    this.active.jump = target;
   }
 
   toggleArchiveFilter() {
@@ -207,7 +205,6 @@ export class ChatWorkspace {
       chat.transcript.apply(snapshot, !chat.follow);
       if (chat.accepted?.messageId && chat.reached(chat.accepted.messageId)) chat.accepted = undefined;
       this.remember(snapshot);
-      chat.shown.resolve();
     };
     const bound = initial ?? this.byId.get(id);
     this.runtime.rememberProject(bound?.project, bound?.location);

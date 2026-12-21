@@ -228,14 +228,10 @@
   }
   // A routine's run waits for a workspace decision. The request shows at the end of its chat, on the tool that made it
   // or on the delegate call of the child task that waits.
-  async function openRoutineApproval(row: Pick<ConversationSummary, 'id' | 'archived'>) {
+  function openRoutineApproval(row: Pick<ConversationSummary, 'id' | 'archived'>) {
     panel = null;
-    const chosen = choose(row);
-    const owner = active;
-    await Promise.all([chosen, owner.shown.promise]);
-    await tick();
-    if (owner !== active) return;
-    thread?.focusApproval();
+    workspace.choose(row);
+    workspace.jumpTo('approval');
   }
   // Schedule message takes the composer's text, which should then not be sent as well.
   function clearScheduledDraft(id: string, text: string) {
@@ -337,7 +333,7 @@
           manageChat={group => openChatRoutines({ id: group.conversationId, archived: group.archived })}
           openChat={group => openRoutineApproval({ id: group.conversationId, archived: group.archived })}
           once={panel === 'schedule'} draft={draft.text} serviceChecks={!!agent?.routineServiceChecks} scheduled={clearScheduledDraft}
-          viewMessage={id => { panel = null; workspace.viewMessage(id); }} close={() => panel = null}/>
+          viewMessage={messageId => { panel = null; workspace.jumpTo({ messageId }); }} close={() => panel = null}/>
       {:catch}{@render dialogLoadError()}{/await}
     {/key}
   {/if}

@@ -43,7 +43,7 @@
   });
 
   export function scrollToLatest() {
-    owner.messageJump = undefined;
+    owner.jump = undefined;
     transcript.scrollTop = transcript.scrollHeight;
     // A reader can scroll before the programmatic scroll event arrives.
     followsTranscript(transcript);
@@ -55,11 +55,11 @@
     transcriptHeight = height;
   }
 
-  export function focusApproval() {
+  function focusApproval() {
     scrollToLatest();
     // The dialog that held the focused button is gone, so focus moves to the request.
     const card = transcript.querySelector<HTMLElement>('section[aria-label="Workspace approval"]');
-    if (!card) return;
+    if (!card) return onmissing();
     card.tabIndex = -1;
     card.focus({ preventScroll: true });
   }
@@ -110,7 +110,7 @@
     const following = owner.follow;
     await loadHistory('gap', signal => chat.readExcerpt(selected, signal));
     await tick();
-    if (lifetime.signal.aborted || owner.messageJump) return;
+    if (lifetime.signal.aborted || owner.jump) return;
     // A send or a jump to Latest can resume following while this page loads.
     if (!following && owner.follow) return scrollToLatest();
     if (index < 0 || transcript.scrollTop !== top || document.activeElement !== document.body) return;
@@ -121,9 +121,11 @@
     } else button.focus(); // A page can contain only internal entries.
   }
 
-  // A direct link or View in chat can arrive before the first snapshot.
+  // Only the latest destination should take focus when the first snapshot arrives.
   $effect(() => {
-    if (owner.messageJump && ready) void jumpToMessage(owner.messageJump, getAbortSignal());
+    if (!owner.jump || !ready) return;
+    if (owner.jump === 'approval') focusApproval();
+    else void jumpToMessage(owner.jump.messageId, getAbortSignal());
   });
 
   async function jumpToMessage(id: string, signal: AbortSignal) {
@@ -141,7 +143,7 @@
       await tick();
     }
     if (signal.aborted) return;
-    owner.messageJump = undefined;
+    owner.jump = undefined;
     const target = anchor();
     const active = document.activeElement;
     const restoreFocus = active === document.body || (active === trigger && !(active instanceof HTMLTextAreaElement && active.value));
@@ -210,7 +212,7 @@
   <div data-pipal-region="transcript" data-pipal-message-links class="transcript" bind:this={transcript}
     bind:clientHeight={null, resizeTranscript} onscroll={event => {
       // A queued scroll from the previous location must not resume following during a jump.
-      if (!owner.messageJump) owner.follow = followsTranscript(event.currentTarget);
+      if (!owner.jump) owner.follow = followsTranscript(event.currentTarget);
     }}>
     {#if !selected && !preview}
       {@render children()}
@@ -237,7 +239,7 @@
       </div>
     {/if}
   </div>
-  {#if selected && !owner.follow}
+  {#if ready && !owner.follow}
     <button class="jump" title="Latest message" aria-label="Latest message" onclick={scrollToLatest}>
       <Icon name="down"/><span>Latest message</span>
     </button>
