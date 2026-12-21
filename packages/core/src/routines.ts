@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
 import {
-  AgentDoc, LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationId, type Harness, type SubmissionId,
+  AgentDoc, LiveDoc, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type Conversation, type ConversationHandle, type ConversationId, type Harness, type SubmissionId,
   type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { bool, lit, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
@@ -178,15 +178,14 @@ export function routineReader(harness: Harness) {
   return { list, listAll };
 }
 
-type Admit = (tx: Tx, item: Pick<StoredRoutine, 'id' | 'name' | 'prompt' | 'workspace'>, scheduledAt: number) => Promise<SubmissionId>;
+export type AdmitRoutine = (tx: Tx, item: Pick<StoredRoutine, 'id' | 'name' | 'prompt' | 'workspace'>, scheduledAt: number) => Promise<SubmissionId>;
 export function createRoutines(options: {
   enabled?: boolean;
   notifier?: RoutineNotifier;
   checkService?: RoutineServiceCheck;
-  conversation: (id: ConversationId) => Promise<Conversation | undefined>;
   writable: (id: string) => Promise<Conversation>;
   exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
-  prepare: (conv: Conversation) => Promise<Admit | null>;
+  prepare: (conv: ConversationHandle) => AdmitRoutine | null;
 }) {
   const Notify = routineNotificationTask(options.notifier);
   // One background alarm per chat. Editing or pausing wakes the superseded alarm, even if the
@@ -213,8 +212,8 @@ export function createRoutines(options: {
         }
         await options.exclusive(async () => {
           // Only a top-level chat has routines, and it keeps its ownership.
-          const conv = (await options.conversation(task.conversationId))!;
-          const admit = await options.prepare(conv);
+          const conv = (await runtime.conversation(task.conversationId, ctx))!;
+          const admit = options.prepare(conv);
           const attempt = (failure?: unknown) => runtime.commit(async tx => {
             const state = await tx.doc(Routines, conv.id);
             if (state.alarm?.id !== task.id) return done;

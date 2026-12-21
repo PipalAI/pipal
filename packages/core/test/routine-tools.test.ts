@@ -26,9 +26,8 @@ async function open() {
   const directory = await mkdtemp(join(tmpdir(), 'pipal-routine-tools-'));
   let harness!: Harness;
   const routines = createRoutines({
-    conversation: id => harness.conversation(id, context),
     writable: async id => (await harness.conversation(Number(id) as ConversationId, context))!,
-    exclusive: fn => fn(), prepare: async () => null
+    exclusive: fn => fn(), prepare: () => null
   });
   const registry = createRegistry();
   registry.install({ name: 'test.routine-invocations', tasks: [Invocation] });

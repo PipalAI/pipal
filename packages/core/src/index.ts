@@ -10,7 +10,7 @@ import { attachmentMessage, sameAttachments, type PreparedAttachment } from './a
 import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
-  type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
+  type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
@@ -36,7 +36,7 @@ import { createTranscriptIndex } from './transcript-search.ts';
 import { findArtifact } from './web-artifacts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
 import { taskFaultEvent } from './fault-log.ts';
-import { createRoutines, hasRoutines, routineReader, type RoutineServiceCheck } from './routines.ts';
+import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { readAssistant } from './message-delivery.ts';
@@ -235,7 +235,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const workers = createWorkers({
     maxWorkers: maxConcurrentRuns, now: clock.now,
     authorize: authorizeDelegate, prepare: prepareChild,
-    conversation: id => harness.conversation(id, context),
     async beginBudget(tx, id, parent) {
       const meta = await tx.doc(Chat, id);
       meta.timezone = parent.timezone;
@@ -247,7 +246,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   registry.install(workers.extension);
   const routines = createRoutines({
     enabled: routinesEnabled, notifier: options.routineNotifier, checkService: options.routineServiceCheck,
-    conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission
+    writable, exclusive, prepare: prepareRoutineAdmission
   });
   registry.install(routines.extension);
   const workerControls = (workers.extension.tools ?? []).filter(tool => tool.name !== 'delegate');
@@ -1008,7 +1007,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return prior;
   }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
-  async function admission(tx: Tx, conv: Conversation) {
+  async function admission(tx: Tx, conv: ConversationHandle) {
     const meta = await tx.doc(Chat, conv.id);
     if (meta.archived) throw new RuntimeError(409, 'Restore this conversation before sending.');
     const live = await tx.doc(LiveDoc, conv.id);
@@ -1061,9 +1060,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return { model, meta, agent, live, place };
   }
-  async function prepareRoutineAdmission(conv: Conversation) {
+  function prepareRoutineAdmission(conv: ConversationHandle): AdmitRoutine | null {
     if (closed) return null;
-    return async (tx: Tx, item: { id: string; name: string; prompt: string; workspace?: WorkspacePin }, scheduledAt: number) => {
+    return async (tx, item, scheduledAt) => {
       const { place, meta } = await admission(tx, conv);
       const pin = item.workspace;
       // An unpinned standalone routine must never inherit a later workspace or its approvals.

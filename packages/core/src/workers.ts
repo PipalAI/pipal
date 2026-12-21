@@ -31,7 +31,6 @@ export function createWorkers(options: {
   maxWorkers: number; now(): number;
   authorize(tx: Tx, parent: ConversationId): Promise<void>;
   prepare(tx: Tx, parentId: ConversationId, parent: Metadata, child: ConversationId, title: string): Promise<void>;
-  conversation(id: ConversationId): Promise<Conversation | undefined>;
   beginBudget(tx: Tx, child: ConversationId, parent: Metadata): Promise<void>;
   finishWait(parent: ConversationId): Promise<void>;
 }) {
@@ -61,7 +60,7 @@ export function createWorkers(options: {
     phases: {
       start: async (task, runtime, ctx) => {
         const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
-        const child = await options.conversation(stored.child);
+        const child = await runtime.conversation(stored.child, ctx);
         await runtime.commit(async tx => {
           const parent = await tx.doc(Chat, task.conversationId);
           const w = record(parent, task.id);
@@ -83,7 +82,7 @@ export function createWorkers(options: {
         const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
         // The durable cancellation marker and signal are committed together. A crash at any
         // point repeats the abort before collecting, including HTTP cancellations without a caller to retry.
-        if (stored.stopping) await (await options.conversation(stored.child))?.abort(ctx);
+        if (stored.stopping) await (await runtime.conversation(stored.child, ctx))?.abort(ctx);
         return runtime.commit(async tx => {
           const w = record(await tx.doc(Chat, task.conversationId), task.id);
           const receipt = w.submission && await tx.submission(w.submission);
