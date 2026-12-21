@@ -12,6 +12,7 @@ import {
   type Routine, type RoutineCheck, type RoutineCondition, type RoutineGroup, type RoutineInput, type RoutineRun
 } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
+import { readAssistant } from './message-delivery.ts';
 import { modelFailure } from './model-failure.ts';
 import { dueOccurrence, nextOccurrence } from './routine-schedule.ts';
 import { routineNotificationTask, type RoutineNotifier } from './routine-notifications.ts';
@@ -120,11 +121,13 @@ async function present(tx: Tx, id: ConversationId, item: StoredRoutine): Promise
     const receipt = last.submissionId === undefined ? undefined : await tx.submission(last.submissionId);
     // The run deadline aborts a run as Stop does, so the routine keeps whether the deadline ended it.
     const aborted = receipt?.status === 'unanswered' && receipt.reason === 'aborted';
-    const reason = aborted && last.timeLimit ? timeLimitError : receipt?.status === 'unanswered' ? receipt.reason : last.error;
+    let reason = aborted && last.timeLimit ? timeLimitError : receipt?.status === 'unanswered' ? receipt.reason : last.error;
     let status: RoutineRun['status'];
     if (!receipt) status = 'failed';
-    else if (receipt.status === 'done') status = 'completed';
-    else if (receipt.status === 'unanswered') status = reason === 'aborted' ? 'stopped' : 'failed';
+    else if (receipt.status === 'done') {
+      reason = receipt.answer && (await readAssistant(tx, receipt.answer)).cutoff;
+      status = reason ? 'failed' : 'completed';
+    } else if (receipt.status === 'unanswered') status = reason === 'aborted' ? 'stopped' : 'failed';
     else {
       // A chat admits one input at a time. Only its unsettled receipt needs a live approval check.
       const { run, tools } = await tx.doc(LiveDoc, id);

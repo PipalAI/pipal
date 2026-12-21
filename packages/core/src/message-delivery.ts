@@ -1,5 +1,5 @@
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { AssistantEntry, LiveDoc, defineTask, type SubmissionId, type TaskId, type Tx } from '@earendil-works/pi-durable';
+import { AssistantEntry, LiveDoc, defineTask, type EntryId, type SubmissionId, type TaskId, type Tx } from '@earendil-works/pi-durable';
 
 export interface DeliveryTarget<Message> {
   destination: string;
@@ -7,13 +7,22 @@ export interface DeliveryTarget<Message> {
   send(message: Message, signal: AbortSignal): Promise<void | { retryAfterMs: number }>;
 }
 
-export async function readAnswer(tx: Tx, id: SubmissionId): Promise<{ text: string; task?: TaskId } | { reason: string }> {
+// Pi settles length-limited replies as done, but skips every proposed tool call in that message.
+export async function readAssistant(tx: Tx, answer: EntryId) {
+  const entry = await tx.entry(AssistantEntry, answer);
+  const assistant = entry?.model?.find(message => message.role === 'assistant');
+  const cutoff = assistant?.stopReason === 'length' ? 'Response cut short at the model’s output limit.'
+    + (assistant.content.some(block => block.type === 'toolCall') ? ' Pipal skipped the tool calls in this message.' : '') : undefined;
+  return { assistant, task: entry?.byTaskId, cutoff };
+}
+
+export async function readAnswer(tx: Tx, id: SubmissionId): Promise<{ text: string; task?: TaskId; cutoff?: string } | { reason: string }> {
   const receipt = await tx.submission(id);
   if (receipt?.status === 'unanswered') return { reason: receipt.reason };
   if (receipt?.type !== 'input' || receipt.status !== 'done') throw new Error('Missing terminal submission receipt.');
-  const entry = await tx.entry(AssistantEntry, receipt.answer);
-  const assistant = entry?.model?.find(message => message.role === 'assistant');
-  return { text: assistant ? contentText(assistant.content).trim() : '', task: entry?.byTaskId };
+  const { assistant, task, cutoff } = await readAssistant(tx, receipt.answer);
+  const text = assistant ? contentText(assistant.content).trim() : '';
+  return { text: cutoff ? [cutoff, text].filter(Boolean).join('\n') : text, task, cutoff };
 }
 
 const first = { phase: 'send', attempt: 0 } as const;

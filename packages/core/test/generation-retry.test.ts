@@ -125,6 +125,23 @@ it('titles only the first and fifth successful exchanges, without tools or dupli
   expect((await runtime.get(id)).messages).toHaveLength(12);
 });
 
+it('waits for a complete answer to generate the first title', async () => {
+  const done = { ...item, content: [{ type: 'output_text', text: 'Partial', annotations: [] }] };
+  reply = (res, n) => {
+    if (n !== 1) return answer(res, false, n === 2 ? 'April planting advice' : 'Garden planting schedule');
+    res.end(frames(added, { type: 'response.output_item.done', output_index: 0, item: done },
+      { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [done] } }));
+  };
+  runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini' });
+  const { id } = await runtime.create({ title: 'Hello', autoTitle: true });
+  await runtime.submit(id, 'Garden', 'one');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).messages.at(-1)?.text).toBe('Partial'));
+  await runtime.submit(id, 'What can I plant in April?', 'two');
+  await vi.waitFor(async () => expect((await runtime!.get(id)).title).toBe('Garden planting schedule'));
+  expect(requests).toHaveLength(3);
+  expect(JSON.stringify(requests[2].body.input)).toContain('April planting advice');
+});
+
 it('protects even an identical manual rename while a title request is in flight', async () => {
   let titleRequest: ServerResponse;
   reply = (res, n) => { if (n === 2) titleRequest = res; else answer(res); };

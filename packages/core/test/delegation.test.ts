@@ -268,3 +268,32 @@ it('refreshes child instructions and enabled tools on a follow-up after restart 
   expect(state.thinkingLevel).toBe('off');
   expect(state.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['first child turn', 'second child turn']);
 });
+
+it('reports a cut-off follow-up to both worker tools without returning the previous answer', async () => {
+  let child = '';
+  const reports: string[] = [];
+  const runtime = await open({ mockResponse: ctx => {
+    const input = text(ctx), last = lastMessage(ctx);
+    if (input === 'first') return done('Earlier answer');
+    if (input === 'second') return fauxAssistantMessage([{ type: 'text', text: 'New finding' },
+      fauxToolCall('skipped', { secret: 'private value' })], { stopReason: 'length' });
+    if (last?.role !== 'toolResult') return child ? tool('continue_delegate', { id: child, task: 'second' })
+      : tool('delegate', { task: 'first' });
+    if (last.toolName === 'delegate' || last.toolName === 'continue_delegate') {
+      child = contentText(last.content).match(/Task (\d+)/)![1];
+      return tool('wait_delegate', { id: child });
+    }
+    reports.push(contentText(last.content));
+    return last.toolName === 'wait_delegate' && input === 'follow' ? tool('delegation_status', { id: child }) : done();
+  } });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'start', 'start');
+  await finished(runtime, id);
+  await runtime.submit(id, 'follow', 'follow');
+  const parent = await finished(runtime, id);
+  expect(reports).toEqual([`Task ${child} completed.\nEarlier answer`,
+    ...Array(2).fill(`Task ${child} failed.\nResponse cut short at the model’s output limit. Pipal skipped the tool calls in this message.\nNew finding`)]);
+  expect(parent.delegations?.[0].status).toBe('failed');
+  expect(parent.messages.findLast(m => m.name === 'wait_delegate')?.delegation?.status).toBe('failed');
+  expect((await runtime.get(child)).messages.some(m => m.role === 'tool')).toBe(false);
+});

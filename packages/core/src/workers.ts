@@ -1,11 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
-  AssistantEntry, LiveDoc, SubmissionSettled, defineDoc, defineExtension, defineSignal, defineTask, defineTool,
+  LiveDoc, SubmissionSettled, defineDoc, defineExtension, defineSignal, defineTask, defineTool,
   type Conversation, type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type Tx
 } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Chat, type Metadata } from './chat.ts';
+import { readAssistant } from './message-delivery.ts';
 import { RuntimeError } from './errors.ts';
 import { citationNote } from './search-metadata.ts';
 import { messageLimit, timeLimitError, type Delegation, type WebArtifactRef } from './contracts.ts';
@@ -90,6 +91,7 @@ export function createWorkers(options: {
         return runtime.commit(async tx => {
           const w = record(await tx.doc(Chat, task.conversationId), task.id);
           const receipt = w.submission && await tx.submission(w.submission);
+          if (receipt?.answer && (await readAssistant(tx, receipt.answer)).cutoff) return finish(tx, w, 'failed');
           const reason = receipt?.status === 'unanswered' ? receipt.reason : undefined;
           return finish(tx, w, receipt?.status === 'done' ? 'completed' : w.stopping ? 'stopped' : 'failed',
             reason === 'aborted' && !w.stopping && (await tx.doc(Chat, w.child)).timeLimit ? timeLimitError : reason);
@@ -115,14 +117,18 @@ export function createWorkers(options: {
       if (awaitingApproval(live.tools)) status = 'waiting';
       detail = (live.tools ?? []).filter(t => t.status !== 'done').map(t =>
         t.name + ' (' + t.status + ')' + (t.output ? '\n' + t.output.slice(-1024) : '')).join('\n');
-    } else if (w.status === 'completed' && w.submission) {
+    } else if ((w.status === 'completed' || w.status === 'failed') && w.submission) {
       const rec = await tx.submission(w.submission);
-      const msg = rec?.status === 'done' && rec.type === 'input' && (await tx.entry(AssistantEntry, rec.answer))?.model?.[0];
-      if (msg && msg.role === 'assistant') {
-        detail = contentText(msg.content);
+      if (rec?.answer) {
+        const { assistant, cutoff } = await readAssistant(tx, rec.answer);
+        detail = assistant ? contentText(assistant.content) : '';
         // Pi keeps the beginning of long tool results, including in summary prompts.
-        const links = citationNote(msg, detail);
+        const links = assistant && citationNote(assistant, detail);
         if (links) detail = links.trimStart() + '\n' + detail;
+        if (cutoff) {
+          w.status = status = 'failed';
+          detail = [cutoff, detail].filter(Boolean).join('\n');
+        }
       }
     }
     if (w.artifacts?.length) detail += '\nPublished artifacts: ' + w.artifacts.map(ref => `${ref.id} (${ref.title})`).join(', ');

@@ -5,6 +5,7 @@ import { addAbortListener } from 'node:events';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { measureContext } from './context-window.ts';
 import {
@@ -38,7 +39,7 @@ import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, pinRoutines, hasRoutines, listRoutines, listWorkspaceRoutines, type RoutineServiceCheck } from './routines.ts';
 import { RoutineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
-import { readAnswer } from './message-delivery.ts';
+import { readAssistant } from './message-delivery.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -901,19 +902,21 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return { expired: state === 'expired', entry };
   }
-  async function updateTitle(conv: Conversation, id: SubmissionId, entry: EntryId, model: ReturnType<typeof getModel>) {
+  async function updateTitle(conv: Conversation, answerId: EntryId, entry: EntryId, model: ReturnType<typeof getModel>) {
     const job = await conv.commit(async tx => {
       const meta = await tx.doc(Chat, conv.id);
       if (meta.autoTitleTurns === undefined || meta.autoTitleTurns >= 5) return;
+      const { assistant, cutoff } = await readAssistant(tx, answerId);
+      if (!assistant || cutoff) return;
       const turn = ++meta.autoTitleTurns;
       if (meta.archived || (turn !== 1 && turn !== 5)) return;
-      const answer = await readAnswer(tx, id);
-      if (!('text' in answer) || !answer.text) return;
+      const answer = contentText(assistant.content).trim();
+      if (!answer) return;
       // End at this prompt so even a long tool run can't push it out of the window.
       const { items } = await tx.scanEntries({ conversationId: conv.id, maxEntryId: entry }, turn === 1 ? 1 : transcriptPageSize);
       const prompts = messages(items.filter(e => UserEntry.is(e) || AttachmentMessage.is(e)).slice(0, 5).reverse())
         .map(m => m.text.slice(0, 600));
-      return { turn, title: meta.title, prompts, answer: answer.text.slice(0, 800) };
+      return { turn, title: meta.title, prompts, answer: answer.slice(0, 800) };
     }, context);
     if (!job || closed) return;
     const candidate = await providers.generateTitle(model, job.title, job.prompts, job.answer);
@@ -953,7 +956,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (closed) return;
       if (receipt.status === 'unanswered' && receipt.entry) await exclusive(() => discardStrandedSteers(conv.id));
       if (titleModel && receipt.type === 'input' && receipt.status === 'done') {
-        await updateTitle(conv, submissionId, receipt.entry, titleModel);
+        await updateTitle(conv, receipt.answer, receipt.entry, titleModel);
       }
     }, disarm).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
     return (await expire(conv, submissionId))?.entry;

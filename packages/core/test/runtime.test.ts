@@ -2874,3 +2874,41 @@ it('fails a routine if the original project was replaced instead of running it i
   expect(calls).toEqual([]);
   expect((await runtime.get(id)).messages).toHaveLength(1);
 });
+
+it('labels cut-off direct replies even without visible text', async () => {
+  const send = vi.fn<DirectMessenger['send']>().mockResolvedValue(undefined);
+  const mockResponse = vi.fn().mockReturnValueOnce(fauxAssistantMessage('Earlier answer'))
+    .mockReturnValueOnce(fauxAssistantMessage('Partial text', { stopReason: 'length' }))
+    .mockReturnValueOnce(fauxAssistantMessage(fauxToolCall('skipped', { secret: 'private value' }), { stopReason: 'length' }));
+  const runtime = await open({ directMessenger: { destination: 'test', send }, mockResponse });
+  for (const id of [1, 2, 3]) {
+    await runtime.receiveDirectMessage(id, 'Question ' + id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(id));
+  }
+  expect(send.mock.calls.map(([msg]) => msg)).toEqual([
+    { messageId: 1, text: 'Earlier answer' },
+    { messageId: 2, text: 'Response cut short at the model’s output limit.\nPartial text' },
+    { messageId: 3, text: 'Response cut short at the model’s output limit. Pipal skipped the tool calls in this message.' }
+  ]);
+  expect(mockResponse).toHaveBeenCalledTimes(3);
+});
+
+it('links a cut-off scheduled reply to its own answer after a tool round and a later success', async () => {
+  const { extension, agent, calls } = workspaceTool();
+  const routineNotifier = recordingNotifier();
+  const runtime = await open({ extensions: [extension], agent, routineNotifier, mockResponse: vi.fn()
+    .mockReturnValueOnce(fauxAssistantMessage(fauxToolCall('read', { path: 'first' }), { stopReason: 'toolUse' }))
+    .mockReturnValueOnce(fauxAssistantMessage([{ type: 'text', text: 'Partial text' },
+      fauxToolCall('read', { path: 'second' })], { stopReason: 'length' }))
+    .mockReturnValue(fauxAssistantMessage('Later answer')) });
+  const { id } = await runtime.create();
+  await runtime.routines.create(id, { name: 'Report', prompt: 'Check both.', schedule: onceIn(200) });
+  await vi.waitFor(() => expect(routineNotifier.send).toHaveBeenCalledTimes(1));
+  const messageId = (await runtime.get(id)).messages.at(-1)!.id;
+  await runtime.submit(id, 'New request', 'new');
+  expect((await settled(runtime, id)).messages.at(-1)?.text).toBe('Later answer');
+  expect(calls).toEqual(['read first']);
+  const reason = 'Response cut short at the model’s output limit. Pipal skipped the tool calls in this message.';
+  expect.soft(routineNotifier.send.mock.calls[0][0]).toMatchObject({ status: 'failed', detail: reason + '\nPartial text' });
+  expect(await runtime.routines.list(id)).toMatchObject([{ state: 'finished', lastRun: { status: 'failed', reason, messageId } }]);
+});

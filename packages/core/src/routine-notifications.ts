@@ -36,7 +36,7 @@ async function notification(tx: Tx, occurrence: Occurrence, lastRun?: TaskId): P
   const final = finalId === run.id ? run : await tx.task(finalId);
   if (final?.endedAt === undefined) throw new Error('Missing terminal routine run.');
   const timing = { ...base, ...(run.startedAt !== undefined && { startedAt: run.startedAt }), finishedAt: final.endedAt };
-  if ('text' in answer) return { ...timing, status: 'completed', detail: answer.text };
+  if ('text' in answer) return { ...timing, status: answer.cutoff ? 'failed' : 'completed', detail: answer.text };
   if (answer.reason === 'aborted') {
     const expired = (await tx.doc(RoutineDeadline, run.conversationId, String(finalId), null)).expired;
     return expired
