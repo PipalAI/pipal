@@ -362,8 +362,10 @@ export class ChatWorkspace {
         onUpload(progress) { pending.uploading = progress; },
         onEditedRetry() { pending.preview = input; }
       });
+      // Cancel leaves the draft intact. Moving focus to Message could turn a second Enter into a retry.
+      if (!receipt) return;
       const chat = this.active;
-      if (receipt && id === chat.id && this.#outbox.get(id) === pending) {
+      if (id === chat.id && this.#outbox.get(id) === pending) {
         const { messageId, id: submission } = receipt;
         if (messageId) {
           if (!chat.reached(messageId)) chat.accepted = { ...input, messageId };

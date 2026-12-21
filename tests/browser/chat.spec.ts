@@ -968,8 +968,18 @@ test('cancels a transfer before sending, then retries only the unfinished file',
     await expect.poll(() => transfers).toBe(2);
     await expect(page.getByText('Uploading… 1 of 2 complete')).toBeVisible();
     const cancel = page.getByRole('button', {name:'Cancel upload'});
-    if (isMobile) await cancel.tap();
-    else await cancel.press('Enter');
+    if (isMobile) {
+      const { x, y, width, height } = (await cancel.boundingBox())!;
+      const tap = () => page.touchscreen.tap(x + width / 2, y + height / 2);
+      await tap();
+      await tap();
+    } else {
+      await cancel.press('Enter');
+      await expect(cancel).toHaveCount(0);
+      await expect(message).not.toBeFocused();
+      await page.keyboard.press('Enter');
+    }
+    await expect(send).toBeEnabled();
     await expect(message).toBeEditable();
     await expect(message).toHaveValue('Compare these');
     await expect(previews).toHaveCount(2);
@@ -981,6 +991,43 @@ test('cancels a transfer before sending, then retries only the unfinished file',
   await expect(page.getByRole('list', {name:'Message attachments'})).toBeVisible();
   expect(transfers).toBe(3);
   expect(submissions).toBe(1);
+});
+
+test('keeps a Cancel press with its original upload across Back', async ({page,harness,isMobile,message}) => {
+  const [first, second] = await seedChats(page.request, harness, ['First chat', 'Second chat']);
+  await page.goto(harness.url + '/chats/' + first.id);
+  // Build the history before sending. Sidebar links are disabled during uploads.
+  for (const chat of [second, first]) {
+    if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+    await page.getByRole('link', {name:chat.title}).click();
+    await expect(page.getByRole('heading', {name:chat.title})).toBeVisible();
+  }
+  const cancel = page.getByRole('button', {name:'Cancel upload'});
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/v1/uploads', async route => {
+    await release.promise;
+    await route.abort();
+  });
+  try {
+    for (const chat of [first, second]) {
+      if (chat === second) await page.goBack();
+      await expect(page.getByRole('heading', {name:chat.title})).toBeVisible();
+      await message.fill(chat.title);
+      await pasteImage(message);
+      await page.getByRole('button', {name:'Send', exact:true}).click();
+      await expect(cancel).toBeVisible();
+    }
+    await cancel.dispatchEvent('pointerdown');
+    await page.goBack();
+    await expect(page.getByRole('heading', {name:first.title})).toBeVisible();
+    await cancel.dispatchEvent('click', {detail:1});
+    await page.goForward();
+    await expect(message).toHaveValue(second.title);
+    await expect(message).toBeEditable();
+    await page.goBack();
+    await expect(page.getByRole('heading', {name:first.title})).toBeVisible();
+    await expect(cancel).toBeVisible();
+  } finally { release.resolve(); }
 });
 
 test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {

@@ -123,12 +123,26 @@
   function actionButton(event: MouseEvent) {
     return (event.target as Element).closest('button');
   }
+  let pressedCancel: (() => void) | undefined;
+  let lastCancel: { x: number; y: number; at: number } | undefined;
+  function startPress(event: PointerEvent) {
+    pressed = actionButton(event);
+    pressedCancel = pressed?.hasAttribute('data-cancel-upload') ? pending?.uploading?.cancel : undefined;
+  }
   function guardPress(event: MouseEvent) {
-    if (event.detail && pressed && pressed !== actionButton(event)) {
+    const button = actionButton(event);
+    const { x, y, timeStamp: at } = event;
+    // An attachment's Remove button can reappear under a double tap on Cancel.
+    const repeat = lastCancel && at - lastCancel.at < 350 && Math.hypot(x - lastCancel.x, y - lastCancel.y) < 16;
+    if (event.detail && (repeat || (pressed && pressed !== button))) {
       event.preventDefault();
       event.stopPropagation();
+      // Back can swap chats between touch-down and release. Only cancel the original upload.
+      if (!repeat && button?.hasAttribute('data-cancel-upload')) pressedCancel?.();
     }
+    if (event.detail && pressedCancel) lastCancel = { x, y, at };
     pressed = null;
+    pressedCancel = undefined;
   }
   export function stop() {
     if (!running) return;
@@ -230,7 +244,7 @@
         {/await}
       {/key}
     {/if}
-    <form class="message-form" onsubmit={send}
+    <form class="message-form" onsubmit={send} onpointerdowncapture={startPress} onclickcapture={guardPress}
       ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
       ondrop={event => {
         if (!event.dataTransfer?.types.includes('Files')) return;
@@ -246,7 +260,7 @@
           {project} {selected} {yolo} {change} chatGPT={provider.connected}/>
         {#if !selected}{@render workspacePicker()}{/if}
         <div class="extension-actions">{@render children()}</div>
-        <div class="send-controls" onpointerdowncapture={event => pressed = actionButton(event)} onclickcapture={guardPress}>
+        <div class="send-controls">
           {#if running}
             {#key current?.runId}
               <button class="send stop" type="button" aria-describedby={steering?.queued.length ? 'stop-queue' : undefined} onclick={stop}>

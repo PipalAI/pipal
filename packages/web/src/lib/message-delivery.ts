@@ -149,9 +149,21 @@ async function prepareFiles(drafts: Drafts, id: string, draft: Draft, onUpload: 
       const bytes = first.size + (pair ? second.size : 0);
       const transferMs = Math.ceil(bytes / (40 * 1024)) * 1000;
       // Keep a late acknowledgement even when the other upload failed or the user cancelled.
-      const results = await Promise.allSettled(batch.map(async item => {
-        const uploadId = await sendRequest(sendTimeout + transferMs, `Uploading ${item.name} timed out. Try sending again.`,
-          signal => uploadAttachment(item, AbortSignal.any([signal, stop])));
+      let failure: unknown;
+      await Promise.all(batch.map(async item => {
+        let uploadId: string;
+        try {
+          uploadId = await sendRequest(sendTimeout + transferMs, `Uploading ${item.name} timed out. Try sending again.`,
+            signal => uploadAttachment(item, AbortSignal.any([signal, stop])));
+        } catch (error) {
+          // An expired session must lock immediately, even when the other file is still in flight.
+          if (error instanceof ApiError && error.status === 401) {
+            transfer.abort();
+            throw error;
+          }
+          failure ??= error;
+          return;
+        }
         if (drafts.get(id) !== draft) return;
         item.uploadId = uploadId;
         drafts.set(id, draft);
@@ -159,8 +171,7 @@ async function prepareFiles(drafts: Drafts, id: string, draft: Draft, onUpload: 
         if (!stop.aborted && completed < total) onUpload({ completed, total, cancel });
       }));
       if (stop.aborted || drafts.get(id) !== draft) return;
-      const failed = results.find(result => result.status === 'rejected');
-      if (failed) throw failed.reason;
+      if (failure) throw failure;
     }
     onUpload();
   }

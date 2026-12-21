@@ -320,6 +320,17 @@ it('saves a late acknowledgement after its peer fails and retries in selection o
   ]);
 });
 
+it.each(['pending', 'rejected'])('reports an expired session immediately when the other upload is %s', async peer => {
+  const files = ['one.pdf', 'two.pdf'].map(name => new File(['file'], name));
+  drafts.set('chat', { text: 'Read these', attachments: await Promise.all(files.map(readAttachment)) });
+  const { request } = mockDelivery();
+  if (peer === 'pending') request.mockReturnValueOnce(new Promise<Response>(() => {}));
+  else request.mockResolvedValueOnce(Response.json({ error: 'Bad file' }, { status: 400 }));
+  request.mockResolvedValueOnce(Response.json({ error: 'Sign in' }, { status: 401 }));
+  await expect(send(drafts)).rejects.toMatchObject({ status: 401 });
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+});
+
 it.each(['aborted', 'completed'])('stops a cancelled send and preserves acknowledged files (last upload %s)', async outcome => {
   mockStorage();
   const files = ['one.pdf', 'note.txt', 'two.pdf'].map(name => new File(['file'], name));
