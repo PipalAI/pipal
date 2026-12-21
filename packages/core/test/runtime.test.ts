@@ -471,6 +471,42 @@ it.each(['blocking', 'background', 'overflow'])('shows %s compaction, its backof
   } finally { release.resolve(); }
 });
 
+it('keeps a stopped answer and its sources in context when the user types a follow-up', async () => {
+  const source = { url: 'https://example.org/policy', title: 'External title' };
+  const file = { name: 'policy.ts', text: 'export const retries = 2;' };
+  const runtime = await open({ mockResponse: () => withSearchMetadata(fauxAssistantMessage([
+    { type: 'thinking', thinking: 'Private reasoning' },
+    { type: 'text', text: 'Use backoff(42). ' + 'Further details. '.repeat(300) }
+  ]), { sources: [source] }) });
+  const { id } = await runtime.create();
+  await runtime.submit(id, 'Review the retry policy.', 'review', undefined, [file]);
+  const running = await until(runtime, id, 'partial suggestion', s => s.partial.includes('backoff(42)') ? s : undefined);
+  await runtime.stop(id, running.runId);
+  const stopped = (await settled(runtime, id)).messages.at(-1)!;
+  expect(stopped).toMatchObject({ failed: true, text: expect.stringContaining('backoff(42)'), sources: [source] });
+  await runtime.close();
+
+  const requests: Message[][] = [];
+  const reopened = await open({ dataDir: roots[0], mockResponse: ({ messages }) => {
+    requests.push(messages.filter(m => m.role !== 'system'));
+    return fauxAssistantMessage('Done.');
+  } });
+  const question = 'Explain that number using the source you just cited.';
+  const send = () => reopened.submit(id, question, 'followup');
+  const receipt = await send();
+  const done = await settled(reopened, id);
+  expect(await send()).toEqual(receipt);
+  expect(done.messages.map(m => m.text)).toEqual(['Review the retry policy.', stopped.text, question, 'Done.']);
+  expect(requests[0].map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+  expect(inputText(requests[0][0])).toContain(file.text);
+  const reply = contentText(requests[0][1].content);
+  expect(reply).toContain(stopped.text);
+  expect(reply).toContain(source.url);
+  expect(JSON.stringify(requests[0])).not.toMatch(/Private reasoning|External title|Continue the previous request/);
+  expect(inputText(requests[0][2])).toBe(question);
+  expect(await reopened.search('interrupted')).toEqual([]);
+});
+
 it.each(['before', 'after'])('resumes the stopped reply when a background summary finishes %s Stop', async when => {
   let runtime = await open();
   const { id } = await runtime.create();

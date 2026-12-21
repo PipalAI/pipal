@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message, TextContent } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Message, TextContent, UserMessage } from '@earendil-works/pi-ai';
 import { estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
@@ -7,23 +7,24 @@ import {
   type ConversationId, type Harness, type LiveRun, type SubmissionId, type Tx
 } from '@earendil-works/pi-durable';
 import { Chat } from './chat.ts';
+import { AttachmentMessage } from './view.ts';
 import { messageLimit, workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
 import { addSummaryCitations, citationNote, withCitations } from './search-metadata.ts';
 
-// Keep the excerpt and the Resume input in one entry. A summary can be queued
+// Keep the excerpt and the follow-up in one entry. A summary can be queued
 // ahead of that entry, so the start of the run need not be the user's input.
 type Draft = TextContent & { interrupted?: Pick<AssistantMessage, 'api' | 'provider' | 'model' | 'timestamp'> };
-export function resumeInput(partial?: AssistantMessage) {
-  const prompt = 'Continue the previous request from the saved results and the end of any interrupted reply. Do not repeat completed actions. Check the workspace before retrying an interrupted action.';
+const resumePrompt = 'Continue the previous request from the saved results and the end of any interrupted reply. Do not repeat completed actions. Check the workspace before retrying an interrupted action.';
+export function followUpInput(partial?: AssistantMessage, prompt: UserMessage['content'] = resumePrompt) {
   if (!partial) return prompt;
   const tail = contentText(partial.content).slice(-messageLimit / 2).toWellFormed();
   const excerpt = tail + citationNote(partial, tail);
   if (!excerpt.trim()) return prompt;
   const { api, provider, model, timestamp } = partial;
   const draft: Draft = { type: 'text', text: '[Interrupted reply]\n' + excerpt, interrupted: { api, provider, model, timestamp } };
-  return [draft, { type: 'text' as const, text: prompt }];
+  return typeof prompt === 'string' ? [draft, { type: 'text' as const, text: prompt }] : [draft, ...prompt];
 }
 
 // Restore only visible assistant text for both generation and summarization.
@@ -89,9 +90,12 @@ async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }
     const input = await tx.submission(inputs[i]);
     if (!input?.entry) break;
     if (input.entry >= marker.head) continue;
-    const message = (await tx.entry(UserEntry, input.entry))?.model?.[0];
-    if (message?.role !== 'user' || typeof message.content !== 'string') break;
-    const line = '\n\n' + new Date(message.timestamp).toISOString() + '\n' + message.content;
+    const entry = await tx.entry(input.entry);
+    const message = entry?.model?.[0];
+    if (message?.role !== 'user') break;
+    const text = AttachmentMessage.is(entry) ? entry.data.text : UserEntry.is(entry) ? message.content : undefined;
+    if (typeof text !== 'string') break;
+    const line = '\n\n' + new Date(message.timestamp).toISOString() + '\n' + text;
     remaining -= Buffer.byteLength(line);
     if (remaining < 0) break;
     context = line + context;

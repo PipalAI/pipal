@@ -16,7 +16,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { createTurnContext, resumeInput } from './turn-budget.ts';
+import { createTurnContext, followUpInput } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInfo, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, TextFile, ThinkingLevel,
@@ -1037,8 +1037,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
-      if (isAttachmentInput(draft.entry)) meta.attachmentInput = id;
-      else delete meta.attachmentInput;
+      if (isAttachmentInput(draft.entry) && (draft.entry.data.attachments.length || draft.entry.data.textFiles?.length)) {
+        meta.attachmentInput = id;
+      } else delete meta.attachmentInput;
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };
       else delete meta.routineWorkspace;
@@ -1071,6 +1072,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           ...(previousWorkspace?.location && { workspaceName: workspaceName(previousWorkspace.location, previousWorkspace.project) }) } }
       }, previousWorkspace);
     };
+  }
+  async function lastAttempt(tx: Tx, id: ConversationId, meta: Metadata, live: LiveState) {
+    const failure = live.runFailure;
+    let last: EntryRecord | undefined;
+    if ((!failure && !meta.closeoutRun) || failure?.reason === 'aborted' || failure?.reason === 'model_error') {
+      // A background summary can finish after the reply and append its own entry.
+      const query = { conversationId: id, minEntryId: failure?.first };
+      let page = await tx.scanEntries(query, 1);
+      while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
+      last = page.items[0];
+    }
+    return resumableTask(meta, live, last);
   }
   async function submit(target: string | ConversationInput, text: string, requestId: string, attachments?: AttachmentBatch,
     textFiles: readonly TextFile[] = [], timezone?: string, workspaceRevision?: number, steerId?: string) {
@@ -1113,7 +1126,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           return { id, fresh: true };
         }
 
-        const { model, meta, agent, place } = await admission(tx, conv, pending);
+        const { model, meta, agent, live, place } = await admission(tx, conv, pending);
         checkWorkspaceRevision(meta, typeof target === 'string' ? workspaceRevision : 0);
         if (typeof target !== 'string') {
           // A lost create reply may resolve to a chat another tab has already changed.
@@ -1131,10 +1144,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           throw new RuntimeError(400, 'Select a model that supports images to send this attachment.');
         }
         const modelText = textFiles.length ? formatMessageText(text, textFiles.map(modelFile)) : text;
-        const content = files.length
+        const prompt = files.length
           ? [...(modelText ? [{ type: 'text' as const, text: modelText }] : []), ...files.flatMap(file => file.parts)]
           : modelText;
-        const entry = files.length || textFiles.length ? { kind: AttachmentMessage.kind, data: {
+        // A typed follow-up can refer to the same visible text as Resume, with its own instructions.
+        const partial = meta.interactive && live.runFailure ? (await lastAttempt(tx, conv.id, meta, live))?.partial : undefined;
+        const content = followUpInput(partial, prompt);
+        // Persist the original prompt separately whenever there is model-only context.
+        const entry = content !== text ? { kind: AttachmentMessage.kind, data: {
           text, ...(textFiles.length && { textFiles: [...textFiles] }),
           attachments: files.map(({ id, name, mimeType, mode }) => ({ id, name, mimeType, ...(mode && { mode }) }))
         } } : undefined;
@@ -1175,20 +1192,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const prior = await tx.submissionByRequest(conv.id, requestId);
         if (prior) return { id: prior.id, fresh: false };
         const { meta, live, place } = await admission(tx, conv, submissions);
-        const failure = live.runFailure;
-        let last: EntryRecord | undefined;
-        if ((!failure && !meta.closeoutRun) || failure?.reason === 'aborted' || failure?.reason === 'model_error') {
-          // A background summary can finish after the reply and append its own entry.
-          const query = { conversationId: conv.id, minEntryId: failure?.first };
-          let page = await tx.scanEntries(query, 1);
-          while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
-          last = page.items[0];
-        }
-        const attempt = resumableTask(meta, live, last);
+        const attempt = await lastAttempt(tx, conv.id, meta, live);
         if (!attempt || attempt.taskId !== Number(runId)) {
           throw new RuntimeError(409, 'This response is no longer available to resume.');
         }
-        const content = resumeInput(attempt.partial);
+        const content = followUpInput(attempt.partial);
         const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } }, meta.routineWorkspace);
         return { id: receipt, fresh: true };
       }, context);
