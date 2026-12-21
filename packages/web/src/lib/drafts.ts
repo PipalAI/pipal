@@ -1,7 +1,15 @@
+import { messageLimit } from '@pipal/core/contracts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { Draft, DraftAttachment } from './attachments';
 
 const prefix = 'pipal.draft:v2:' + import.meta.env.BASE_URL + ':';
+
+// Keep the full edit intact. The cap applies to the final message (including text files).
+export function lengthWarning(length: number) {
+  const excess = length - messageLimit;
+  if (excess > 0) return excess.toLocaleString() + (excess === 1 ? ' character' : ' characters') +
+    ' over the ' + messageLimit.toLocaleString() + '-character limit.';
+}
 
 export function draftTitle(text: string) {
   return text.trim().slice(0, 72).split(/\r?\n/, 1)[0].replace(/[\uD800-\uDBFF]$/, '');
@@ -17,6 +25,10 @@ function savedFile(file: DraftAttachment): DraftAttachment {
   return { kind: 'missing', name: file.name };
 }
 
+function forgetSavedDraft(id: string) {
+  try { sessionStorage.removeItem(prefix + id); } catch { /* Storage may be disabled. */ }
+}
+
 export class Drafts extends SvelteMap<string, Draft> {
   readonly unsaved = new SvelteSet<string>();
 
@@ -30,12 +42,16 @@ export class Drafts extends SvelteMap<string, Draft> {
     try {
       sessionStorage.setItem(prefix + id, JSON.stringify({ ...draft, attachments: draft.attachments.map(savedFile) }));
       this.unsaved.delete(id);
-    } catch { this.unsaved.add(id); }
+    } catch {
+      // A reload must never restore an earlier version as the current draft.
+      forgetSavedDraft(id);
+      this.unsaved.add(id);
+    }
     return this;
   }
 
   override delete(id: string) {
-    try { sessionStorage.removeItem(prefix + id); } catch { /* Storage may be disabled. */ }
+    forgetSavedDraft(id);
     this.unsaved.delete(id);
     return super.delete(id);
   }

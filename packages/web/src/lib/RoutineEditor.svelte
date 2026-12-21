@@ -1,9 +1,9 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
-  import { messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
+  import { sameRoutineCondition, sameSchedule, serviceNamePattern, type Routine, type RoutineCondition, type RoutineInput, type RoutineSchedule } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
   import type { Draft } from './attachments';
-  import { draftTitle } from './drafts';
+  import { draftTitle, lengthWarning } from './drafts';
   import { browserTimezone } from './dates';
   import Icon from './Icon.svelte';
   import { days, frequencyOf, type Frequency } from './routine-schedule';
@@ -74,7 +74,8 @@
   let expanded = $state(false);
   let issue = $state('');
   let serviceIssue = $derived(condition && !serviceNamePattern.test(condition.name));
-  let canSave = $derived(!!name.trim() && !!prompt.trim() && !!(preview || unchanged) && !serviceIssue);
+  let tooLong = $derived(lengthWarning(prompt.length));
+  let canSave = $derived(!!name.trim() && !!prompt.trim() && !tooLong && !!(preview || unchanged) && !serviceIssue);
   $effect(() => {
     dirty = name !== initialName || prompt !== initialPrompt || scheduleChanged
       || !sameRoutineCondition(original?.condition, condition);
@@ -108,7 +109,9 @@
 <form onsubmit={event => { event.preventDefault(); if (!busy && canSave) void save({ name, prompt, schedule, ...(condition && { condition }) }); }}>
   <fieldset disabled={busy}>
     <label>Name<input bind:this={nameInput} required maxlength="160" bind:value={name} placeholder="Morning system report"/></label>
-    <label>Prompt<textarea rows="3" required maxlength={messageLimit} bind:value={prompt} placeholder="What should Pipal do?"></textarea></label>
+    <label>Prompt<textarea rows="3" required bind:value={prompt} placeholder="What should Pipal do?"
+      aria-invalid={!!tooLong} aria-describedby={tooLong ? 'routine-prompt-limit' : undefined}></textarea></label>
+    {#if tooLong}<p role="alert" class="error" id="routine-prompt-limit">{tooLong}</p>{/if}
     {#if source?.attachments.length}
       <p class="preview">Only the text will be scheduled. Your draft and files will stay in the composer.</p>
     {/if}

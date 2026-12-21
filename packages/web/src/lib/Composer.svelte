@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { formatMessageText, messageLimit } from '@pipal/core/contracts';
+  import { formatMessageText } from '@pipal/core/contracts';
+  import { lengthWarning } from './drafts';
   import type { ChatWorkspace } from './chat-workspace.svelte';
   import { api, ApiError } from './api';
   import { onMissingUpdate } from './watch-conversation';
@@ -45,6 +46,7 @@
   let prompt = $derived(draft.text.trim());
   // The prompt and the first file are separated by a blank line when both are present.
   let messageLength = $derived(prompt.length + fileLength + (prompt && fileLength ? 2 : 0));
+  let tooLong = $derived(lengthWarning(messageLength));
   let responseStatus = $derived(current?.status === 'stopped' ? describeStoppedResponse(delegations) :
     current?.status === 'idle' && current.resumableRunId && !current.messages.findLast(m => m.role === 'assistant')?.outputLimited
       ? describeRunError('turn limit') :
@@ -54,7 +56,7 @@
   let missingFiles = $derived(attachments.some(file => file.kind === 'missing'));
   let canSend = $derived(!!activeModel && !draftModelChanged && !composingDisabled && (!running || (!!steering && !attachments.length)) && !chatArchived
     && !loadingFiles && !needsVision && !missingFiles && !invalidProject && (!!selected || !unavailableReason)
-    && (messageLength > 0 || hasBinary) && messageLength <= messageLimit);
+    && (messageLength > 0 || hasBinary) && !tooLong);
 
   export function focus() {
     composer?.focus({ preventScroll: true });
@@ -175,7 +177,7 @@
     <p role="status">Delivery is unconfirmed. Check {selected ? 'this chat' : 'recent chats'} before retrying.</p>
   {/if}
   {#if runtime.unsaved}<p role="status">This browser could not save your draft for reload.</p>{/if}
-  {#if messageLength > messageLimit}<p role="alert" class="error">Shorten the message or remove a file to fit within 32,768 characters.</p>{/if}
+  {#if tooLong}<p role="alert" class="error" id="message-limit">{tooLong}{fileLength ? ' Shorten the message or remove a file.' : ''}</p>{/if}
   {#if !chatArchived && !busy && model && !activeModel}
     <p role="status" class="error">{model} is unavailable.
       <button type="button" disabled={controlsDisabled} onclick={() => openRuntime('model')}>Choose a model</button>
@@ -216,7 +218,7 @@
       event.preventDefault();
       void attachFiles(Array.from(event.dataTransfer.files));
     }}>
-    <ComposerInput bind:element={composer} draft={pending?.preview ? { text: '', attachments: [] } : draft}
+    <ComposerInput bind:element={composer} invalid={!!tooLong} draft={pending?.preview ? { text: '', attachments: [] } : draft}
       update={next => runtime.updateDraft(next)} {loadingFiles} uploading={!!pending?.uploading} steering={!!steering}
       supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} {commands} {send} {busy} archived={chatArchived}>
       <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}

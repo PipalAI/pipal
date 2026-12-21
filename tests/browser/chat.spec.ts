@@ -704,14 +704,20 @@ test('can send a draft when tab storage is full', async ({page,harness,message})
   await page.addInitScript(() => {
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
-      if (this === sessionStorage && key.startsWith('pipal.draft:')) throw new DOMException('Full', 'QuotaExceededError');
+      if (this === sessionStorage && key.startsWith('pipal.draft:') && value.includes('Keep working')) {
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
       write.call(this, key, value);
     };
   });
   await openWorkspace(page, harness);
+  const stored = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('pipal.draft:')));
+  await message.fill('Earlier draft');
+  expect(await stored()).toHaveLength(1);
   await message.fill('Keep working');
   const warning = page.getByText('This browser could not save your draft for reload.');
   await expect(warning).toBeVisible();
+  expect(await stored()).toHaveLength(0);
   await page.getByRole('button', {name:'Send', exact:true}).click();
   await expect(page.locator('article.user')).toContainText('Keep working');
   await expect(message).toHaveValue('');
@@ -761,6 +767,38 @@ test('switches prompt starters, restores edits after reload and sends the draft 
   expect(snapshot.messages[0].text).toBe(text);
 });
 
+test('preserves the end of an oversized paste until the user shortens it', async ({page,harness,message}) => {
+  const [chat] = await seedChats(page.request, harness, ['Review']);
+  const path = '/api/v1/conversations/' + chat.id;
+  const posts = conversationPosts(page);
+  const send = page.getByRole('button', { name:'Send', exact:true });
+  const text = 'x'.repeat(messageLimit) + 'DO NOT RELEASE.';
+  await page.goto(harness.url + '/chats/' + chat.id);
+  await page.context().grantPermissions(['clipboard-write']);
+  await message.focus();
+  await page.evaluate(value => navigator.clipboard.writeText(value), text);
+  await message.press('ControlOrMeta+v');
+  expect((await message.inputValue()).endsWith('DO NOT RELEASE.')).toBe(true);
+  await expect(page.getByRole('alert')).toContainText('15 characters over');
+  await expect(send).toBeDisabled();
+  await message.press('ControlOrMeta+Enter');
+  await page.reload();
+  await expect(message).toHaveValue(text);
+  await expect(send).toBeDisabled();
+  expect(posts).toHaveLength(0);
+
+  const corrected = text.slice(-messageLimit);
+  await message.fill(corrected);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  const accepted = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith(path + '/messages'));
+  await send.click();
+  expect((await accepted).ok()).toBe(true);
+  await expect(message).toHaveValue('');
+  const saved: ConversationSnapshot = await (await page.request.get(harness.url + path)).json();
+  expect(saved.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual([corrected]);
+  expect(posts.filter(url => url.endsWith('/messages'))).toHaveLength(1);
+});
+
 test('counts the prompt and attached text against the same message limit', async ({page,harness}) => {
   await openWorkspace(page, harness);
   const file = { name: 'notes.txt', text: 'x'.repeat(messageLimit - 100) };
@@ -775,6 +813,7 @@ test('counts the prompt and attached text against the same message limit', async
   await expect(send).toBeEnabled();
   await message.press('x');
   await expect(send).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('1 character over');
   await message.clear();
   await expect(send).toBeEnabled();
 });
@@ -3197,7 +3236,18 @@ test('schedules draft text directly without losing attached files or sending the
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Review deployment status');
   await expect(dialog.getByLabel('Local date and time')).toBeFocused();
-  await expect(dialog.getByLabel('Prompt', { exact: true })).toHaveValue(draft);
+  const prompt = dialog.getByLabel('Prompt', { exact: true });
+  const save = dialog.getByRole('button', { name:'Schedule message' });
+  await expect(prompt).toHaveValue(draft);
+  await expect(save).toBeEnabled();
+  await prompt.fill('x'.repeat(messageLimit));
+  await prompt.press('ControlOrMeta+End');
+  await prompt.press('y');
+  expect((await prompt.inputValue()).endsWith('y')).toBe(true);
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toContainText('1 character over');
+  await prompt.fill(draft);
+  await expect(save).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(message).toHaveValue(draft);

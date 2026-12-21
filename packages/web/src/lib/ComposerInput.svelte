@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { messageLimit } from '@pipal/core/contracts';
   import type { Draft } from './attachments';
   import { getAbortSignal, tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
@@ -7,11 +6,12 @@
   import { apiPath } from './api';
 
   let {
-    element = $bindable(), draft, update, commands, send, busy, archived, steering,
+    element = $bindable(), draft, update, invalid, commands, send, busy, archived, steering,
     onfiles, loadingFiles, uploading, supportsImages, children
   }: {
     element?: HTMLTextAreaElement;
     draft: Draft;
+    invalid: boolean;
     update: (draft: Draft) => void;
     commands: { command: string; label: string; run: () => void }[];
     send: () => void;
@@ -147,7 +147,8 @@
   {#if loadingFiles || uploading}<div class="file-status" role="status">{uploading ? 'Uploading files…' : 'Reading files…'}</div>{/if}
   <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
     aria-controls={first ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
-    rows="1" maxlength={messageLimit} bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
+    aria-invalid={invalid} aria-describedby={invalid ? 'message-limit' : undefined}
+    rows="1" bind:this={element} {value} oninput={event => { resetSuggestions(); update({ ...draft, text: event.currentTarget.value }); }}
     placeholder={archived ? 'Restore this conversation to send a message.' : steering ? 'Steer the response…' : 'Write a message…'}
     readonly={busy} disabled={archived} onkeydown={keys} onpaste={paste}
     onfocus={resetSuggestions} onblur={() => showSuggestions = false}
