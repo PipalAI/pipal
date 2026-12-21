@@ -31,7 +31,7 @@ On supported POSIX hosts other than macOS, local server starts reuse Node’s pr
 
 To use your ChatGPT plan, open **Settings** at the foot of the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Follow the OpenAI sign-in link, choose your account and approve plan usage. In a new chat, Pipal uses the connected model automatically. For an existing conversation, select it in the composer. Setup happens in the browser. For an offline test, select **Local echo**. It repeats the text you send. [ChatGPT connection](docs/server.md#connect-chatgpt)
 
-For OpenAI, DeepSeek, Claude, Gemini or OpenRouter API access, [choose models in the server configuration](docs/server.md#api-models). Each signed-in user can use the models you enable.
+[Configure API models](docs/server.md#api-models) for OpenAI, DeepSeek, Claude, Gemini or OpenRouter. You can also use a paid OpenCode Go plan for chat. Each signed-in user can use the models you enable.
 
 ## Deploy on a server
 

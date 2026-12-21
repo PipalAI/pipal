@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { ConversationSummary, RoutineGroup } from '@pipal/core/contracts';
+  import { requiresInteractiveSession, type ConversationSummary, type RoutineGroup } from '@pipal/core/contracts';
   import { onMissingUpdate } from './lib/watch-conversation';
   import { ChatWorkspace } from './lib/chat-workspace.svelte';
   import { switcherItems, type Action } from './lib/commands';
@@ -82,7 +82,7 @@
     { label: 'Choose reasoning effort', command: '/effort', available: !!activeModel?.thinkingLevels.length && activeModel.reasoning && !controlsDisabled, run: () => composer?.openRuntime('thinking') },
     { label: 'Show session info', command: '/session', run: () => { panel = 'session'; } },
     { label: 'Manage routines', command: '/routines', available: hasConversation, run: () => { panel = 'routines'; } },
-    { label: 'Schedule message', command: '/schedule', available: hasConversation && !chatArchived && !!activeModel && !runtime.draftModelChanged, run: () => { panel = 'schedule'; } },
+    { label: 'Schedule message', command: '/schedule', available: hasConversation && !chatArchived && !!activeModel && !requiresInteractiveSession(activeModel.provider) && !runtime.draftModelChanged, run: () => { panel = 'schedule'; } },
     { label: 'ChatGPT connection', command: '/login', run: openProvider },
     { label: 'Rename conversation', command: '/rename', available: hasConversation && !busy && title === undefined, run: startRename },
     { label: chatArchived ? 'Restore conversation' : 'Archive conversation', command: '/archive',

@@ -2806,7 +2806,31 @@ test('/login opens provider setup without submitting a chat message', async ({pa
 });
 
 test.describe('conversation settings', () => {
-  test.use({apiKeyModel:'gpt-5.4'});
+  test.use({runtime:'openai_model = "gpt-5.4"\napi_models = ["opencode-go/kimi-k3"]'});
+
+  test('shows Go billing and keeps scheduling out of user-started Go chats', async ({page,harness,message,isMobile}) => {
+    const [chat] = await seedChats(page.request, harness, ['Review code']);
+    await page.goto(harness.url + '/chats/' + chat.id);
+    const trigger = page.getByRole('button', {name:/Runtime settings/});
+    await trigger.click();
+    const panel = page.getByRole('dialog', {name:'Runtime settings'});
+    const model = panel.getByRole('combobox', {name:'Model'});
+    await model.selectOption('opencode-go/kimi-k3');
+    await expect(panel).toContainText('Use balance');
+    await expect(panel).not.toContainText('scheduled prompts');
+    await panel.getByRole('button', {name:'Switch to OpenCode Go'}).click();
+    await expect(model).toHaveValue('opencode-go/kimi-k3');
+    await expect(panel).toContainText('overage charges');
+    await page.keyboard.press('Escape');
+    await message.fill('Review the change.');
+    await expect(page.getByRole('button', {name:'Schedule message'})).toHaveCount(0);
+    if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+    await openChatOptions(page.getByRole('button', {name:'Options for Review code'}));
+    await page.getByRole('button', {name:'Routines', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Routines'});
+    await expect(dialog).toContainText('Choose another model');
+    await expect(dialog.getByRole('button', {name:'New routine'})).toHaveCount(0);
+  });
 
   test('keeps an unsent draft on its original model when another tab changes the chat', async ({page,harness,message}) => {
     const [chat] = await seedChats(page.request, harness, ['Pinned draft']);

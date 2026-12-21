@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getAbortSignal, onMount, tick, untrack } from 'svelte';
-  import type { ModelInfo, Routine, RoutineGroup, RoutineInput } from '@pipal/core/contracts';
+  import { requiresInteractiveSession, type ModelInfo, type Routine, type RoutineGroup, type RoutineInput } from '@pipal/core/contracts';
   import type { Draft } from './attachments';
   import { api, ApiError, getUnauthorizedHandler, request } from './api';
   import Icon from './Icon.svelte';
@@ -15,6 +15,7 @@
     openChat: (group: RoutineGroup, messageId?: string) => void;
     scheduled: (id: string, draft: Draft) => void;
   } = $props();
+  let interactiveOnly = $derived(requiresInteractiveSession(activeModel?.provider));
   const handleUnauthorized = getUnauthorizedHandler();
   let dialog: HTMLDialogElement;
   let heading: HTMLHeadingElement;
@@ -167,7 +168,7 @@
   {#if error}<div class="error" role="alert">{error.message}
     {#if conflict === 'routine_revision_conflict' && editor?.initial}
       <button disabled={busy} onclick={reload}>Reload routine</button>
-    {:else if conflict === 'submission_conflict' && editor && activeModel && editor.expectedModel !== activeModel.id}
+    {:else if conflict === 'submission_conflict' && editor && activeModel && !interactiveOnly && editor.expectedModel !== activeModel.id}
       <button disabled={busy} onclick={() => {
         editor = { ...editor!, expectedModel: activeModel!.id };
         error = undefined;
@@ -243,7 +244,7 @@
                     {:else}
                       <button class="edit" disabled={busy} aria-describedby={labelId} onclick={() => edit(item)}>Edit</button>
                       {#if item.state !== 'finished'}
-                        <button disabled={busy || (archived && item.state === 'paused')} aria-describedby={labelId}
+                        <button disabled={busy || ((archived || interactiveOnly) && item.state === 'paused')} aria-describedby={labelId}
                           onclick={() => mutate(item.id, () => api<Routine>(path + '/' + item.id, 'PATCH', { paused: item.state === 'active', revision: item.revision }))}>
                           {item.state === 'active' ? 'Pause' : 'Resume'}
                         </button>
@@ -262,6 +263,7 @@
     {/if}
     {#if id}<div class="foot">
       {#if archived}<p>Restore this chat to schedule a prompt.</p>
+      {:else if interactiveOnly}<p>Choose another model in Runtime to schedule prompts or resume a routine.</p>
       {:else}<button class="primary" disabled={busy} onclick={() => edit()}><Icon name="plus"/> New routine</button>{/if}
     </div>{/if}
   {/if}

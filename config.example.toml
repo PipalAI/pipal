@@ -38,6 +38,7 @@ max_concurrent_runs = 2
 # api_models = [
 #   "anthropic/claude-sonnet-4-6",        # ANTHROPIC_API_KEY
 #   "google/gemini-3.5-flash",            # GEMINI_API_KEY
+#   "opencode-go/kimi-k3",               # OPENCODE_API_KEY (paid OpenCode Go plan)
 #   "openrouter/anthropic/claude-sonnet-4.6", # OPENROUTER_API_KEY
 # ]
 

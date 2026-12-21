@@ -49,6 +49,7 @@
       case 'openai': return chatGPT ? 'ChatGPT' : 'OpenAI API';
       case 'anthropic': return 'Claude API';
       case 'google': return 'Gemini API';
+      case 'opencode-go': return 'OpenCode Go';
       case 'openrouter': return 'OpenRouter';
       case 'deepseek': return 'DeepSeek API';
       default: return provider;
@@ -150,7 +151,10 @@
   {#if visible && target}
     <div class="review">
       <h2>Switch to {target.name}?</h2>
-      <p id={panelId + '-hint'}>Future replies and scheduled prompts can send earlier messages, files and tool results to {account(target.provider)}.</p>
+      <p id={panelId + '-hint'}>
+        {target.provider === 'opencode-go' ? 'Future replies' : 'Future replies and scheduled prompts'} can send earlier messages, files and tool results to {account(target.provider)}.
+        {#if target.provider === 'opencode-go'}{@render goNotice()}{/if}
+      </p>
       <div>
         <button type="button" bind:this={cancel} onclick={() => finishReview()}>Cancel</button>
         <button type="button" class="primary" {disabled} onclick={() => finishReview(target)}>Switch to {account(target.provider)}</button>
@@ -160,6 +164,10 @@
     {@render controls()}
   {/if}
 </div>
+
+{#snippet goNotice()}
+  Turn off <strong>Use balance</strong> in OpenCode to avoid <a href="https://opencode.ai/docs/console/go/#usage-limits" target="_blank" rel="noreferrer">overage charges</a>.
+{/snippet}
 
 {#snippet controls()}
   <div class="panel-heading">
@@ -207,12 +215,15 @@
   {/if}
   {#if activeModel?.provider === 'openai' && chatGPT}
     <p class="plan-usage">Using ChatGPT plan · <ChatGPTUsage/></p>
+  {:else if activeModel?.provider === 'opencode-go'}
+    <p class="plan-usage">{@render goNotice()}</p>
   {:else if activeModel && activeModel.provider !== 'faux'}
     <p class="plan-usage">{account(activeModel.provider)} billing</p>
   {/if}
 {/snippet}
 
 <style>
+  .runtime-panel a { color:var(--pipal-accent); }
   .plan-usage { margin-top:.8rem; padding-top:.65rem; border-top:1px solid var(--line); font-size:.72rem; color:var(--muted); }
   .runtime-chip {
     anchor-name:--pipal-runtime; display:inline-flex; align-items:center; gap:7px; min-width:0;

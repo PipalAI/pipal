@@ -98,20 +98,28 @@ For access over a tailnet, keep the loopback listener, restrict access through y
 
 ### API models
 
-Set the keys in the server process environment. Under `[runtime]` in `config.toml`, list only the models you want to offer. Each signed-in user can spend the configured account’s balance. A chat’s next reply can send earlier messages, attachments and tool results to the selected provider. Scheduled prompts use the chat’s current model too.
+Set the keys in the server process environment. Under `[runtime]` in `config.toml`, list only the models you want to offer. Each signed-in user can spend the configured account’s balance. A chat’s next reply can send earlier messages, attachments and tool results to the selected provider. Where available, scheduled prompts use the chat’s current model too.
 
 ```toml
 [runtime]
-api_models = ["anthropic/claude-sonnet-4-6", "google/gemini-3.5-flash", "openrouter/anthropic/claude-sonnet-4.6"]
+api_models = [
+  "anthropic/claude-sonnet-4-6",
+  "google/gemini-3.5-flash",
+  "opencode-go/kimi-k3",
+  "openrouter/anthropic/claude-sonnet-4.6",
+]
 ```
 
 | Provider | Server environment | Model ID |
 | --- | --- | --- |
 | [Anthropic API](https://platform.claude.com/docs/en/manage-claude/authentication) | `ANTHROPIC_API_KEY` | Prefix a Claude API model ID with `anthropic/`. Use a Console API key. |
 | [Gemini API](https://aistudio.google.com/docs/api-key) | `GEMINI_API_KEY` | Prefix a chat model ID with `google/`. [Deep Research](https://aistudio.google.com/docs/deep-research) needs a different API. |
+| [OpenCode Go](https://opencode.ai/docs/console/harnesses/pi/) | `OPENCODE_API_KEY` | Use a personal Console key on a paid Go plan and prefix the model ID with `opencode-go/`. |
 | [OpenRouter](https://openrouter.ai/docs/quickstart) | `OPENROUTER_API_KEY` | Prefix the complete model slug with `openrouter/`, including its publisher. |
 
 Restart Pipal and open **Runtime** in the composer. Startup checks the IDs against the installed Pi catalog and requires each selected provider’s key. The provider verifies access when you send a request. A key alone never enables a model. Keep client subscription tokens out of these settings.
+
+Select [OpenCode Go](https://opencode.ai/docs/console/go/) in **Runtime** for a chat you start yourself. Use it only with your own account. Pause active routines before switching. Go chats use local titles and exclude scheduling, delegation and automated Telegram replies. If the server restarts during a reply, choose **Resume** to continue it. Turn off **Use balance** in OpenCode Console to prevent charges beyond your allowance.
 
 For Gemini, follow the [Gemini API terms](https://aistudio.google.com/docs/terms) for adult professional or business use in supported regions. Serving users in the EEA, Switzerland or the UK requires paid services. Keep sensitive, personal and confidential data out of unpaid requests.
 
@@ -119,7 +127,7 @@ For API-key access with OpenAI Platform billing, set `runtime.openai_model` to i
 
 To use DeepSeek, set `deepseek_model = "deepseek-flash"` under `[runtime]` and supply `DEEPSEEK_API_KEY` in the host process environment. After restarting, select DeepSeek in the composer. This configuration works alongside ChatGPT sign-in or an OpenAI API-key model. DeepSeek Flash supports hosted web search through Pi’s Chat Completions adapter. Pipal also accepts `deepseek-v4-pro` for chat, with hosted search disabled on that model. [DeepSeek web tools](https://api-docs.deepseek.com/guides/web_tools/)
 
-For new chats, Pipal prefers the connected ChatGPT model, then the configured OpenAI or DeepSeek model, then the first entry in `api_models`. Without any of these, it uses Local echo. Changing the default leaves existing chats and populated drafts on their selected models. Choose a replacement in Runtime if a model becomes unavailable. When an existing chat would move to another remote provider, review the destination and confirm the switch. Choosing Local echo keeps subsequent replies on the host.
+For new chats, Pipal prefers the connected ChatGPT model, then the configured OpenAI or DeepSeek model, then the first non-Go entry in `api_models`. Without any of these, it uses Local echo. Changing the default leaves existing chats and populated drafts on their selected models. Choose a replacement in Runtime if a model becomes unavailable. When an existing chat would move to another remote provider, review the destination and confirm the switch. Choosing Local echo keeps subsequent replies on the host.
 
 ### Parallel delegation
 
@@ -368,7 +376,7 @@ In the web sidebar, open **Telegram** to see your questions and full answers, ch
 | GET | `/conversations/:id/history?before=<cursor>` | Read older messages. Add `&around=<entryId>` to open a link or `&from=<entryId>` to read forward. |
 | GET | `/conversations/:id/artifacts/:artifactId/preview` | Artifact HTML under the preview policy, for a same-origin iframe request. Other signed-in requests get HTTP 403. An artifact outside the conversation's delegation tree gets HTTP 404 |
 | GET | `/conversations/:id/artifacts/:artifactId/download` | Published project file bytes with the saved filename, or original web artifact source as a `text/plain` attachment with an `.html` name from its title. Downloads use RFC 5987 `filename*` with an ASCII `filename` fallback. The same HTTP 404 rule applies |
-| POST | `/conversations/:id/messages` | Submit `{text,requestId,attachments?,timezone?,expectedModel?,workspaceRevision?,steerId?}`. Pass the displayed `provider/model` as `expectedModel`. A stale model or workspace revision rejects a fresh send with HTTP 409. A confirmed retry still returns the original receipt. The optional timezone is an IANA name. Text may be empty when files are present. Returns HTTP 202 and a durable receipt `{id, requestId, messageId?}`. For an ordinary send, `messageId` identifies the committed user message in the transcript. Steer receipts omit it. |
+| POST | `/conversations/:id/messages` | Submit `{text,requestId,attachments?,timezone?,expectedModel?,workspaceRevision?,steerId?}`. Pass the displayed `provider/model` as `expectedModel` (required for OpenCode Go). A stale model or workspace revision rejects a fresh send with HTTP 409. A confirmed retry still returns the original receipt. The optional timezone is an IANA name. Text may be empty when files are present. Returns HTTP 202 and a durable receipt `{id, requestId, messageId?}`. For an ordinary send, `messageId` identifies the committed user message in the transcript. Steer receipts omit it. |
 | DELETE | `/conversations/:id/steering/:submission` | Use the `id` of a `{id,text}` item in `steering.queued` to withdraw just that message. Returns `{ok:true}` on removal or HTTP 409 if the message is no longer queued in this chat. |
 | POST | `/conversations/:id/workspace-approvals/:task` | Approve or deny a waiting workspace action with `{allow,park}`. Use `approval.taskId` from `liveTools` as `:task`, in the conversation whose snapshot lists it, and `approval.park` as `park`. Returns `{ok:true}`. A missing or invalid `park` returns HTTP 400. The first request has `park: 1`. A malformed task ID returns 404, and a task that is not waiting for a decision in that conversation returns 409, “This workspace action is no longer awaiting approval.” A task that now waits on a different park returns 409, “This workspace request changed. Review the current request.” |
 | POST | `/conversations/:id/resume` | Send `{runId,expectedModel?}` using the same model check as a message and the snapshot’s `resumableRunId` after a turn or output limit, timeout, stop, or provider failure with saved reply text. Returns 202 with the new submission receipt. Retrying the same run ID returns that receipt. A stale request for a different interruption returns 409. |
