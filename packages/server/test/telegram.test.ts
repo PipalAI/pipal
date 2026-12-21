@@ -52,6 +52,7 @@ it('honors flood control and distinguishes known rejections from unconfirmed del
     .mockRejectedValueOnce(new TypeError('offline', { cause: { code: 'ECONNREFUSED' } }))
     .mockRejectedValueOnce(new TypeError('secret request detail', { cause: { code: 'ECONNRESET' } }))
     .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }))
+    .mockResolvedValueOnce(new Response('unreadable', { status: 429 }))
     .mockResolvedValueOnce(Response.json({ ok: false, description: 'secret request detail' }, { status: 403 }));
   vi.stubGlobal('fetch', fetch);
   const notify = sender();
@@ -60,7 +61,29 @@ it('honors flood control and distinguishes known rejections from unconfirmed del
   await expect(notify.send(run, signal)).resolves.toEqual({ retryAfterMs: 0 });
   await expect(notify.send(run, signal)).rejects.toMatchObject({ code: 'telegram_unconfirmed', message: 'Telegram message delivery failed.' });
   await expect(notify.send(run, signal)).rejects.toMatchObject({ code: 'telegram_unconfirmed' });
+  await expect(notify.send(run, signal)).rejects.toMatchObject({ code: 'telegram_unconfirmed' });
   await expect(notify.send(run, signal)).rejects.toMatchObject({ code: 'telegram_403', message: 'Telegram message delivery failed.' });
+});
+
+it('retries only when every connection attempt failed before sending', async () => {
+  const timeout = { code: 'ETIMEDOUT', syscall: 'connect' };
+  const refused = { code: 'ECONNREFUSED' };
+  const reset = { code: 'ECONNRESET' };
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  vi.stubGlobal('fetch', fetch);
+  const notify = sender();
+  for (const cause of [timeout, { code: 'UND_ERR_CONNECT_TIMEOUT' }, new AggregateError([timeout, refused])]) {
+    fetch.mockRejectedValueOnce(new TypeError('fetch failed', { cause }));
+    await expect(notify.send(run, signal)).resolves.toEqual({ retryAfterMs: 0 });
+  }
+  for (const cause of [
+    { code: 'ETIMEDOUT' }, { ...timeout, syscall: 'read' }, { code: 'UND_ERR_HEADERS_TIMEOUT' },
+    { code: 'ENETUNREACH', syscall: 'read' }, new AggregateError([refused, { code: 'EHOSTUNREACH', syscall: 'write' }]),
+    new AggregateError([]), Object.assign(new AggregateError([refused, reset]), refused)
+  ]) {
+    fetch.mockRejectedValueOnce(new TypeError('fetch failed', { cause }));
+    await expect(notify.send(run, signal)).rejects.toMatchObject({ code: 'telegram_unconfirmed' });
+  }
 });
 
 const owner = { message_id: 87, chat: { id: 321, type: 'private' }, from: { id: 321, is_bot: false }, text: 'What is due tomorrow?' };

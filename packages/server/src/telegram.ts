@@ -16,6 +16,16 @@ function notificationText(run: RoutineNotification) {
 }
 
 const connectionFailures = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+
+function failedBeforeSend(cause: unknown): boolean {
+  if (!cause || typeof cause !== 'object') return false;
+  // Node copies the first connection error's code onto the aggregate.
+  if ('errors' in cause) return Array.isArray(cause.errors) && cause.errors.length > 0 && cause.errors.every(failedBeforeSend);
+  const { code, syscall } = cause as NodeJS.ErrnoException;
+  if (syscall && syscall !== 'connect' && syscall !== 'getaddrinfo') return false;
+  return code === 'ETIMEDOUT' ? syscall === 'connect' : !!code && connectionFailures.has(code);
+}
+
 function deliveryError(code: string) {
   // Fetch errors and Telegram error descriptions can contain request details, including a bot token.
   return Object.assign(new Error('Telegram message delivery failed.'), { code });
@@ -43,13 +53,12 @@ function botApi() {
         ...(replyTo && { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } })
       }, signal, 15_000);
     } catch (error) {
-      const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
-      if (cause?.code && connectionFailures.has(cause.code)) return { retryAfterMs: 0 };
+      if (error instanceof Error && failedBeforeSend(error.cause)) return { retryAfterMs: 0 };
       throw deliveryError('telegram_unconfirmed');
     }
     const result = await response.json().catch(() => null);
     if (response.ok && result?.ok === true) return;
-    if (response.status === 429 || (response.status >= 500 && result?.ok === false)) {
+    if (result?.ok === false && (response.status === 429 || response.status >= 500)) {
       return { retryAfterMs: retryDelay(result) };
     }
     throw deliveryError(result?.ok === false ? 'telegram_' + response.status : 'telegram_unconfirmed');
