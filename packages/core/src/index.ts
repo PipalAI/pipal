@@ -16,7 +16,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { createTurnContext, followUpInput } from './turn-budget.ts';
+import { attachmentInstruction, createTurnContext, followUpInput } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
   AttachmentInput, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
@@ -1032,7 +1032,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       meta.interactive = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
       if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
-        meta.attachmentInput = id;
+        meta.attachmentInput = attachmentInstruction(id, draft.entry.data);
       } else delete meta.attachmentInput;
       // Reapply current grants, including revocations. Pi records no change for equal values.
       if (pin) meta.routineWorkspace = { ...pin };

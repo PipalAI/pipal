@@ -34,8 +34,8 @@ export function revealControls(agent: AgentState, tools: readonly ToolRegistrati
 export type Metadata = WorkspacePin & {
   /** Only interactive runs accept guidance from the web composer. */
   interactive?: boolean;
-  /** Skip the potentially large upload entry when recovering text after compaction. */
-  attachmentInput?: SubmissionId;
+  /** Recover the caption without reopening a large file-bearing entry after compaction. */
+  attachmentInput?: { id: SubmissionId; caption?: string; names?: string };
   /** An earlier workspace for a scheduled run, retained for recovery and resume. Never inherits YOLO. */
   routineWorkspace?: WorkspacePin;
   switchedSinceRun?: true;

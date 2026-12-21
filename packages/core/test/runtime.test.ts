@@ -304,7 +304,7 @@ it('keeps active corrections in order when a summary drops them, without replayi
   expect(requests[3].map(inputText).join('\n')).not.toContain('Earlier user messages');
 });
 
-it('keeps the active request when Pi compacts before an onYield continuation', async () => {
+it.each([false, true])('keeps the active request through compaction before onYield (files: %s)', async files => {
   let runtime = await open();
   const { id } = await runtime.create();
   await runtime.close();
@@ -322,10 +322,15 @@ it('keeps the active request when Pi compacts before an onYield continuation', a
     return fauxAssistantMessage('Done.');
   } });
   const instruction = 'Do not edit any files. Report as JSON.';
-  await runtime.submit(id, instruction, 'first');
+  const attachments = files ? [{ name: 'export.csv', text: 'private file contents' }] : [];
+  await runtime.submit(id, instruction, 'first', { attachments });
   await settled(runtime, id);
   expect(requests[1]).toEqual([expect.stringContaining('Draft saved.'), 'Finish the report.']);
   expect(requests[1][0]).toContain(instruction);
+  if (files) {
+    expect(requests[1][0]).toContain('"export.csv"');
+    expect(requests[1][0]).not.toContain('private file contents');
+  }
 
   await runtime.submit(id, 'New request.', 'next');
   await settled(runtime, id);

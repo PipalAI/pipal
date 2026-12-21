@@ -6,8 +6,9 @@ import {
   AgentDoc, CompactionEntry, CompactionTask, GenerationTask, LiveDoc, ToolTask, UserEntry, defineExtension, hook, section,
   type ConversationId, type Harness, type LiveRun, type SubmissionId, type Tx
 } from '@earendil-works/pi-durable';
-import { Chat } from './chat.ts';
-import { AttachmentMessage } from './view.ts';
+import { Chat, type Metadata } from './chat.ts';
+import { modelFilename } from './attachments.ts';
+import { AttachmentMessage, type AttachmentData } from './view.ts';
 import { messageLimit, workspaceName } from './contracts.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
@@ -77,19 +78,37 @@ function summaryToolResult(message: Message): Message {
   return { ...message, content: [{ type: 'text', text: excerpt }] };
 }
 
+const instructionHeader = 'Earlier user messages in this run, oldest first. Follow later corrections. Do not repeat completed actions.';
+const instructionBytes = 2048 - Buffer.byteLength(instructionHeader);
+
+export function attachmentInstruction(id: SubmissionId, { text, attachments }: AttachmentData) {
+  const caption = '\n\n' + new Date().toISOString() + '\n' + text;
+  const remaining = instructionBytes - Buffer.byteLength(caption);
+  if (remaining < 0) return { id };
+  const names = '\nAttached files: ' + attachments.map(file => modelFilename(file.name)).join(', ');
+  return { id, caption, ...(Buffer.byteLength(names) <= remaining && { names }) };
+}
+
 // Restore only complete, recent user instructions from the active run. Pi may
 // summarize them away while keeping the corresponding assistant/tool round.
-async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }: LiveRun, skip?: SubmissionId) {
+async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }: LiveRun, attachment?: Metadata['attachmentInput']) {
   const marker = await tx.latestHeadMarker(id);
   if (!CompactionEntry.is(marker) || (first && first >= marker.head)) return;
-  const header = 'Earlier user messages in this run, oldest first. Follow later corrections. Do not repeat completed actions.';
-  let remaining = 2048 - Buffer.byteLength(header);
+  let remaining = instructionBytes;
   let context = '';
   for (let i = inputs.length - 1; i >= Math.max(0, inputs.length - 4); i--) {
-    if (inputs[i] === skip) break;
     const input = await tx.submission(inputs[i]);
     if (!input?.entry) break;
     if (input.entry >= marker.head) continue;
+    if (inputs[i] === attachment?.id) {
+      // Only the initial input accepts files. Give the complete caption priority over filenames.
+      const { caption, names } = attachment;
+      if (caption && Buffer.byteLength(caption) <= remaining) {
+        const files = names && Buffer.byteLength(caption + names) <= remaining ? names : '';
+        context = caption + files + context;
+      }
+      break;
+    }
     const entry = await tx.entry(input.entry);
     const message = entry?.model?.[0];
     if (message?.role !== 'user') break;
@@ -100,7 +119,7 @@ async function earlierInstructions(tx: Tx, id: ConversationId, { inputs, first }
     if (remaining < 0) break;
     context = line + context;
   }
-  if (context) return header + context;
+  if (context) return instructionHeader + context;
 }
 
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {

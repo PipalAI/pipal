@@ -14,7 +14,7 @@ import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
 
-type AttachmentData = { text: string; attachments: MessageAttachment[] };
+export type AttachmentData = { text: string; attachments: MessageAttachment[] };
 export const AttachmentMessage = defineEntry<AttachmentData>('pipal.attachment-message');
 export const RoutineMessage = defineEntry<{ routineId: string; name: string; scheduledAt: number; workspaceName?: string }>('pipal.routine-message');
 export const WorkspaceChange = defineEntry<{ text: string }>('pipal.workspace-change');
