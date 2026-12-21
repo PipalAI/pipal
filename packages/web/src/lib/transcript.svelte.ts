@@ -10,8 +10,12 @@ type Row =
   | { kind: 'gap'; key: 'gap' };
 
 function outsideWindow(messages: ChatMessage[], window: ChatMessage[]) {
-  const ids = new Set(window.map(message => message.id));
-  return messages.filter(message => !ids.has(message.id));
+  // Both ranges are ordered and pages never split an entry. Only the suffix can overlap.
+  if (!messages.length || !window.length) return messages;
+  const first = parseInt(window[0].id, 10);
+  let end = messages.length;
+  while (end && parseInt(messages[end - 1].id, 10) >= first) end--;
+  return end === messages.length ? messages : messages.slice(0, end);
 }
 
 // An absent cursor means the beginning of the chat.
