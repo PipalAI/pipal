@@ -957,6 +957,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // Check external admissions without creating a chat for a private Pi conversation.
       if (source && !send) void exclusive(async () => {
         if (closed || !budget.inputs.size) return;
+        // Resume and Telegram can arm a new budget before this check runs. Retained inputs can carry an older timer.
+        if (!current && budget.timer && budget.timer.at > clock.now()) return;
         if ((await harness.snapshot(Chat, conversationId, context))?.deadline) await checkRunDeadline(conversationId);
       });
     } else if (current) {
