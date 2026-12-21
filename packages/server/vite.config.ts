@@ -11,7 +11,7 @@ export default defineConfig({
       // Native bindings, package-relative workers and optional heavy transports load from disk.
       external: [
         /^@earendil-works\/pi-codemode(?:\/|$)/, '@earendil-works/pi-mcp',
-        '@earendil-works/pi-durable/images/pi-images/node', '@simplewebauthn/server', 'image-size',
+        '@earendil-works/pi-durable/images/pi-images/node', '@simplewebauthn/server',
         '@napi-rs/canvas', /^pdfjs-dist(?:\/|$)/, 'smol-toml'
       ],
       // All entry points resolve ../src/ workers from the same depth as the source modules.

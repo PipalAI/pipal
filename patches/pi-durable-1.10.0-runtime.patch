@@ -270,3 +270,63 @@ diff --git a/dist/types.d.ts b/dist/types.d.ts
 +    waitForPriorCommits(): Promise<void>;
      scanConversations(query: ConversationQuery, limit: number, cursor?: Cursor): Promise<Page<ConversationRecord, Cursor>>;
      scanEntries(query: EntryQuery, limit: number, cursor?: Cursor): Promise<Page<EntryRecord, Cursor>>;
+diff --git a/dist/images/pi-images/node.js b/dist/images/pi-images/node.js
+--- a/dist/images/pi-images/node.js
++++ b/dist/images/pi-images/node.js
+@@ -1,2 +1,4 @@
++export { imageDimensions, detectSupportedImageMimeType } from "../../tools/image.js";
++export { exifOrientation } from "../exif.js";
+ import { threadedImages } from "../thread.js";
+ import { installedPiImages } from "./installed.js";
+diff --git a/dist/images/pi-images/node.d.ts b/dist/images/pi-images/node.d.ts
+--- a/dist/images/pi-images/node.d.ts
++++ b/dist/images/pi-images/node.d.ts
+@@ -1,2 +1,4 @@
++export { imageDimensions, detectSupportedImageMimeType } from "../../tools/image.js";
++export { exifOrientation } from "../exif.js";
+ import type { ImageProcessor } from "../../tools/image-processor.ts";
+ /**
+diff --git a/dist/tools/image.js b/dist/tools/image.js
+--- a/dist/tools/image.js
++++ b/dist/tools/image.js
+@@ -78,9 +78,9 @@
+     switch (mimeType) {
+         case "image/png":
+-            return bytes.length < 24 ? undefined : { width: readUint32BE(bytes, 16), height: readUint32BE(bytes, 20) };
++            return bytes.length < 24 || !isPng(bytes) ? undefined : { width: readUint32BE(bytes, 16), height: readUint32BE(bytes, 20) };
+         case "image/gif":
+             return bytes.length < 10 ? undefined : { width: readUint16LE(bytes, 6), height: readUint16LE(bytes, 8) };
+         case "image/webp":
+-            if (bytes.length < 30)
++            if (bytes.length < 30 && !(bytes.length >= 25 && startsWithAscii(bytes, 12, "VP8L")))
+                 return undefined;
+             if (startsWithAscii(bytes, 12, "VP8 "))
+diff --git a/dist/images/exif.js b/dist/images/exif.js
+--- a/dist/images/exif.js
++++ b/dist/images/exif.js
+@@ -28,4 +28,14 @@
+-/** Where the TIFF header of a JPEG's APP1 or a WebP's EXIF chunk starts; -1 when there is none. */
++/** Offset of the JPEG, WebP or PNG TIFF header, or -1 when absent. */
+ function tiffStart(bytes) {
++    if (bytes[0] === 0x89 && ascii(bytes, 1, "PNG")) {
++        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++        for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at)) {
++            if (ascii(bytes, at + 4, "IEND"))
++                break;
++            if (ascii(bytes, at + 4, "eXIf"))
++                return at + 8;
++        }
++        return -1;
++    }
+     if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+         for (let offset = 2; offset + 4 <= bytes.length;) {
+diff --git a/dist/tools/image-processor.js b/dist/tools/image-processor.js
+--- a/dist/tools/image-processor.js
++++ b/dist/tools/image-processor.js
+@@ -28,4 +28,6 @@
+  */
+ export function toBase64(bytes) {
++    if (typeof bytes.toBase64 === "function")
++        return bytes.toBase64();
+     const parts = [];
+     for (let i = 0; i < bytes.length; i += 8192) {
