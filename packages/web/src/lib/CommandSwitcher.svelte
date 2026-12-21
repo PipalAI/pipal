@@ -92,11 +92,11 @@
     <Icon name="search"/>
     <input type="text" role="combobox" aria-label="Search chats, actions and commands"
       aria-expanded="true" aria-autocomplete="list" aria-controls={id + '-list'}
-      aria-activedescendant={active ? optionId(active) : undefined} placeholder="Search chats and commands…"
+      aria-activedescendant={active ? optionId(active) : undefined} placeholder="Find a chat or action…"
       autocomplete="off" autocapitalize="off" spellcheck="false" value={query}
       oninput={event => { query = event.currentTarget.value; highlighted = ''; start = 0; end = batchSize; list.scrollTop = 0; }}
       oncompositionstart={() => composing = true} oncompositionend={() => composing = false} onkeydown={keys}/>
-    <button type="button" class="escape" aria-label="Close quick switcher" onclick={dismiss}>esc</button>
+    <button type="button" class="dialog-close" aria-label="Close quick switcher" title="Close (Esc)" onclick={dismiss}><Icon name="close" /></button>
   </div>
   <div bind:this={list} class="list" onscroll={loadOnApproach} id={id + '-list'} role="listbox" aria-label="Results">
     {#each groups as [group, rows] (group)}
@@ -125,28 +125,33 @@
     color:var(--pipal-foreground); background:var(--surface); border:2px solid var(--control-border); border-radius:var(--radius); }
   .switcher[open] { display:flex; flex-direction:column; }
   .switcher::backdrop { background:var(--overlay); }
-  .search { display:flex; align-items:center; gap:.7rem; flex:none; padding:.85rem 1rem; border-bottom:1px solid var(--line); }
+  .search { display:flex; align-items:center; gap:.7rem; flex:none; padding:.6rem .6rem .6rem 1rem; border-bottom:1px solid var(--line); }
+  .search:has(input:focus-visible) { border-color:var(--pipal-accent); }
   .search > :global(svg) { flex:none; width:1.15rem; height:1.15rem; }
   input { flex:1; min-width:0; border:0; padding:.2rem 0; background:transparent; outline:0; font-size:.94rem; }
   input::placeholder { color:var(--muted); }
-  .escape,kbd { font:600 .68rem/1.35 var(--pipal-font-mono); padding:.1rem .3rem; border:1px solid var(--control-border); border-radius:var(--radius-sm); color:var(--muted); background:var(--surface); }
+  kbd { font:600 .68rem/1.35 var(--pipal-font-mono); padding:.1rem .3rem; border:1px solid var(--control-border); border-radius:var(--radius-sm); color:var(--muted); background:var(--surface); }
   .list { min-height:0; padding:.25rem .45rem .45rem; overflow:auto; overscroll-behavior:contain; }
   .group-label { padding:.75rem .55rem .3rem; color:var(--muted); font-size:.66rem; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
   .result { display:flex; align-items:center; gap:.65rem; width:100%; min-height:2.15rem; padding:.34rem .55rem; text-align:left;
-    font-size:.83rem; border:1px solid transparent; background:transparent; }
-  .result[aria-selected="true"] { border-color:var(--control-border); background:var(--tint); }
+    font-size:.83rem; border:0; background:transparent; }
+  .result[aria-selected="true"] { box-shadow:inset 2px 0 var(--pipal-accent); background:var(--tint); }
   .result :global(svg) { flex:none; color:var(--muted); }
   .label,.detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .detail { flex:none; max-width:47%; margin-left:auto; color:var(--muted); font-size:.72rem; }
   .empty { padding:1.3rem 1rem 2rem; color:var(--muted); font-size:.84rem; }
   .hints { display:flex; align-items:center; flex:none; gap:1.2rem; padding:.6rem 1rem; border-top:1px solid var(--line); color:var(--muted); font-size:.71rem; }
   .hints span { display:flex; align-items:center; gap:.4rem; }
+  @media (pointer:coarse), (max-width:760px) {
+    .dialog-close { width:44px; height:44px; }
+    .result { min-height:44px; }
+    .hints { display:none; }
+  }
   @media (max-width:760px) {
     .switcher { width:calc(100% - 1rem); max-height:78dvh; margin:max(1rem,env(safe-area-inset-top)) auto auto; }
-    .search { gap:.55rem; padding:.65rem .7rem; }
+    .search { gap:.55rem; padding:.35rem .35rem .35rem .85rem; }
     input { font-size:1rem; }
-    .escape { min-height:32px; min-width:32px; }
-    .result { min-height:42px; gap:.45rem; }
+    .result { gap:.45rem; }
     .detail { max-width:38%; }
   }
 </style>

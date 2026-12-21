@@ -171,8 +171,8 @@
     max-height:min(40dvh, 23rem); overflow-y:auto; overscroll-behavior:contain; padding:.3rem;
     border:2px solid var(--control-border); border-radius:var(--radius); background:var(--surface); }
   .suggestions button { display:flex; align-items:baseline; gap:.8rem; width:100%; padding:.45rem .65rem; text-align:left;
-    font-size:.8rem; border:1px solid transparent; background:transparent; }
-  button[aria-selected="true"] { border-color:var(--control-border); background:var(--tint); }
+    font-size:.8rem; border:0; background:transparent; }
+  button[aria-selected="true"] { box-shadow:inset 2px 0 var(--pipal-accent); background:var(--tint); }
   .suggestions button:hover { background:var(--tint); }
   strong { flex:none; }
   .suggestions span { color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
