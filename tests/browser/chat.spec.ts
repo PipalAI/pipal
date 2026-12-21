@@ -852,7 +852,7 @@ test('keeps the instruction and image together when pasting over a selection', a
 async function pasteImage(message: Locator) {
   await message.evaluate(async textarea => {
     const canvas = document.createElement('canvas');
-    canvas.width = 960;
+    canvas.width = 2400;
     canvas.height = 540;
     canvas.getContext('2d')!.fillRect(0, 0, 480, 270);
     const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
@@ -895,7 +895,7 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   await openWorkspace(page, harness);
   await pasteImage(message);
   const chips = page.getByRole('list', {name:'Attached files'});
-  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 960);
+  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 2400);
   const note = {name:'note.txt', mimeType:'text/plain', buffer:Buffer.from('Pear target: 57')};
   const picker = page.getByLabel('Choose text files, images, or PDFs');
   await picker.setInputFiles([note, {name:'pear report.pdf', mimeType:'application/pdf', buffer:pdf}]);
@@ -916,13 +916,13 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   await send.click();
   await expect(page.getByRole('alert')).toHaveText('Please retry.');
   await page.reload();
-  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 960);
+  await expect(chips.locator('img')).toHaveJSProperty('naturalWidth', 2400);
   const restored = await chips.locator('img').evaluate(image => (image as HTMLImageElement).src);
   expect(restored).toContain('/api/v1/uploads/');
   await chips.getByRole('button', {name:'Preview clipboard.png'}).click();
   const dialog = page.getByRole('dialog', {name:'Preview clipboard.png'});
   await expect(dialog.getByRole('img')).toHaveJSProperty('src', restored);
-  await expect(dialog.getByRole('img')).toHaveJSProperty('naturalWidth', 960);
+  await expect(dialog.getByRole('img')).toHaveJSProperty('naturalWidth', 2400);
   await dialog.getByRole('button', {name:'Close preview'}).click();
   await expect(chips.locator('img')).toHaveJSProperty('src', restored);
   expect(downloads).toEqual([restored]);
@@ -939,7 +939,8 @@ test('sends pasted images and a PDF, retries by reference and reopens originals 
   const received = page.getByRole('list', {name:'Message attachments'});
   await expect(received.locator('a, summary')).toHaveText(['clipboard.png', 'note.txt', 'pear report.pdf']);
   await expect(received.getByRole('link', {name:'clipboard.png'})).toBeVisible();
-  await expect(received.locator('img')).toHaveJSProperty('naturalWidth', 960);
+  await expect(received.locator('img')).toHaveJSProperty('naturalWidth', 2400);
+  await expect(received.getByText('Resized from 2400×540 to 2000×450 px')).toBeVisible();
   const documentLink = received.getByRole('link', {name:'pear report.pdf'});
   await expect(documentLink).toBeVisible();
   const original = await page.request.get(new URL((await documentLink.getAttribute('href'))!, harness.url).href);

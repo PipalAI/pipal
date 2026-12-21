@@ -25,11 +25,11 @@
             </details>
           {:else}
             {const url = $derived(apiPath('uploads/' + encodeURIComponent(file.id)))}
-            <a href={url} target="_blank" rel="noopener noreferrer" title={'Open ' + file.name}>
+            <a href={url} target="_blank" rel="noopener noreferrer" title={'Open original ' + file.name}>
               {#if file.mimeType.startsWith('image/')}<img src={url} alt="" loading="lazy"/>{/if}
               <span>{file.name}</span>
             </a>
-            {#if file.mode && file.mimeType === 'application/pdf'}<small>{file.mode}</small>{/if}
+            {#if file.mode}<small>{file.mode}</small>{/if}
           {/if}
         </li>
       {/each}
