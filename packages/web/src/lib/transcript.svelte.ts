@@ -119,7 +119,7 @@ export class Transcript {
     } else if (this.partialKey) {
       // Only the immediate successor can inherit the partial. Moving a live
       // delegation or search across it would lose focus inside that activity.
-      if (previous && tail?.role === 'assistant' && tail.text === previous.partial
+      if (previous && tail?.role === 'assistant' && tail.text.startsWith(previous.partial)
         && next.messages.at(-2)?.id === lastId && (next.runId === undefined || next.runId === previous.runId)
         && !next.delegations?.length && !next.liveSearches?.length) {
         this.#messageRows.set(tail, { kind: 'message', key: this.partialKey, message: tail });

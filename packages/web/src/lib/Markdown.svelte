@@ -253,7 +253,7 @@
 </script>
 
 <script lang="ts">
-  let { text }: { text: string } = $props();
+  let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
   let root: HTMLDivElement;
   let renderedText: string | undefined;
   let settledLength = 0;
@@ -276,7 +276,8 @@
     // Definitions and raw HTML can change output outside the newly lexed blocks.
     if (tokens) requiresFullRender = needsFullRender(source, tokens);
 
-    const incremental = append && tokens !== undefined && !requiresFullRender;
+    // The first snapshot of a running reply may already contain several complete blocks.
+    const incremental = (append || (previous === undefined && streaming)) && tokens !== undefined && !requiresFullRender;
     // Re-lex the whole open block. A new delimiter can change its shape,
     // including whether every item in a list needs a paragraph wrapper.
     const token = incremental && tokens.length === 1 ? tokens[0] as MarkedToken : undefined;

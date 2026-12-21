@@ -1427,32 +1427,39 @@ test('keeps the transcript in place after a small upward scroll while a tool str
 
 test('preserves selection and code controls when the running reply is saved', async ({page,harness}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Promote reply']);
-  const text = '~~~js\nfirst()\n~~~\n\n~~~js\nsecond()\n~~~';
+  const text = `~~~js\nfirst('${'x'.repeat(200)}')\n~~~\n\n~~~js\nsecond()\n~~~`;
   snapshot.status = 'running';
+  snapshot.runId = '101';
   snapshot.messages = [{id:'1.0', role:'assistant', text}];
-  snapshot.partial = text;
+  snapshot.partial = text + '\n\nDone';
   await openSnapshot(page, harness, snapshot);
   const live = page.locator('.thread > article:not([data-message-id]) .markdown');
+  await expect(live.locator('p')).toHaveText('Done');
   const original = await live.evaluateHandle(root => {
-    const wrap = root.querySelector<HTMLButtonElement>('[aria-label="Wrap long lines"]')!;
+    const [, wrap] = root.querySelectorAll<HTMLButtonElement>('[aria-label="Wrap long lines"]');
     wrap.click();
     wrap.focus({preventScroll:true});
-    const code = root.querySelector('pre code')!.firstChild!;
+    const pre = root.querySelector('pre')!;
+    pre.scrollLeft = 80;
+    const code = pre.querySelector('code')!.firstChild!;
     getSelection()!.setBaseAndExtent(code, 0, code, 5);
     return {root, wrap, code};
   });
 
   snapshot.status = 'idle';
+  snapshot.runId = undefined;
+  snapshot.messages.push({id:'2.0', role:'assistant', text:snapshot.partial + '.'});
   snapshot.partial = '';
-  snapshot.messages.push({id:'2.0', role:'assistant', text});
   const saved = page.locator('[data-message-id="2.0"]');
+  await expect(saved.locator('p')).toHaveText('Done.');
   await expect(saved.getByRole('button', {name:'Copy Markdown'})).toHaveCount(1);
   expect(await saved.evaluate((article, {root, wrap, code}) => ({
     retained:article.querySelector('.markdown') === root,
     focused:document.activeElement === wrap,
     selected:getSelection()?.anchorNode === code && getSelection()?.toString() === 'first',
+    scrollLeft:article.querySelector('pre')!.scrollLeft,
     wrapping:Array.from(article.querySelectorAll('[aria-pressed]'), b => b.getAttribute('aria-pressed'))
-  }), original)).toEqual({retained:true, focused:true, selected:true, wrapping:['true','false']});
+  }), original)).toEqual({retained:true, focused:true, selected:true, scrollLeft:80, wrapping:['false','true']});
 });
 
 test('shows live search actions and restores the saved steps and sources on reload', async ({page,harness}) => {

@@ -53,7 +53,7 @@
       {/if}
       {#if msg.searches?.length}<SearchActivity searches={msg.searches}/>{/if}
       {#if msg.text && Markdown}
-        <Markdown text={msg.text}/>
+        <Markdown text={msg.text} streaming={msg.id === undefined}/>
       {:else if msg.text}
         <div class="plain">{msg.text}</div>
       {/if}
