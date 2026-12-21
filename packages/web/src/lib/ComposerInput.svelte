@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Draft } from './attachments';
+  import type { UploadProgress } from './message-delivery';
   import { getAbortSignal, tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import PromptGuard from './PromptGuard.svelte';
@@ -19,7 +20,7 @@
     busy: boolean;
     archived: boolean;
     steering: boolean;
-    uploading: boolean;
+    uploading?: UploadProgress;
     supportsImages: boolean;
     onfiles: (files: File[]) => void;
     loadingFiles: boolean;
@@ -147,7 +148,14 @@
       {/each}
     </ul>
   {/if}
-  {#if loadingFiles || uploading}<div class="file-status" role="status">{uploading ? 'Uploading files…' : 'Reading files…'}</div>{/if}
+  {#if uploading}
+    <div class="file-status">
+      <span role="status">{uploading.total > 1 ? `Uploading file ${uploading.current} of ${uploading.total}…` : 'Uploading file…'}</span>
+      {#key uploading.cancel}
+        <button type="button" onclick={uploading.cancel}>Cancel upload</button>
+      {/key}
+    </div>
+  {:else if loadingFiles}<div class="file-status" role="status">Reading files…</div>{/if}
   <textarea aria-label="Message" aria-autocomplete="list" aria-haspopup="listbox"
     aria-controls={first ? listId : undefined} aria-activedescendant={active ? optionId(active.command) : undefined}
     aria-invalid={invalid} aria-describedby={invalid ? 'message-limit' : undefined}
@@ -198,7 +206,8 @@
   dialog header { display:flex; align-items:center; justify-content:space-between; gap:.5rem; margin-bottom:.5rem; }
   .dialog-close { flex:none; width:var(--composer-control); height:var(--composer-control); }
   .attachments small { color:var(--muted); font-size:.7rem; }
-  .file-status { padding:.25rem .5rem; color:var(--muted); font-size:.76rem; }
+  .file-status { display:flex; align-items:center; gap:.65rem; padding:.25rem .5rem; color:var(--muted); font-size:.76rem; }
+  .file-status button { min-height:var(--composer-control); color:var(--pipal-foreground); }
   @media (pointer:coarse), (max-width:760px) {
     .suggestions button { min-height:var(--composer-control); align-items:center; }
     .remove-file, .preview { width:var(--composer-control); height:var(--composer-control); }

@@ -5,7 +5,7 @@ import { onMissingUpdate, validSummary, watchConversation } from './watch-conver
 import { api, ApiError } from './api';
 import { ChatRuntime } from './chat-runtime.svelte';
 import { Drafts } from './drafts';
-import { createConversation, postAnswer, postMessage } from './message-delivery';
+import { createConversation, postAnswer, postMessage, type UploadProgress } from './message-delivery';
 import { workspaceSettingsKey } from './workspace-choice';
 
 type JumpTarget = 'approval' | { messageId: string };
@@ -75,7 +75,7 @@ export class QuestionDraft {
 
 class PendingSend {
   constructor(readonly questionId?: string) {}
-  uploading = $state(false);
+  uploading = $state.raw<UploadProgress>();
   preview = $state.raw<Preview>();
 }
 
@@ -357,10 +357,9 @@ export class ChatWorkspace {
           owner = this.active;
         } else this.remember(created.snapshot);
       }
-      pending.uploading = draft.attachments.some(file => file.kind === 'upload' && !file.uploadId);
       receipt ??= await postMessage(this.drafts, id, draft, {
         expectedModel, workspaceRevision, steerId,
-        onUploaded() { pending.uploading = false; },
+        onUpload(progress) { pending.uploading = progress; },
         onEditedRetry() { pending.preview = input; }
       });
       const chat = this.active;

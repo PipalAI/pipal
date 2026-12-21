@@ -3,7 +3,7 @@ import { uploadLimit } from '@pipal/core/contracts';
 import { ApiError } from '../src/lib/api';
 import { readAttachment } from '../src/lib/attachments';
 import { Drafts } from '../src/lib/drafts';
-import { createConversation, postMessage } from '../src/lib/message-delivery';
+import { createConversation, postMessage, type UploadProgress } from '../src/lib/message-delivery';
 
 const drafts = new Drafts();
 const settings = { model: 'test/first', thinkingLevel: null, yolo: false };
@@ -25,9 +25,9 @@ function mockDelivery() {
   const request = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', request);
   // Without a status, stall before headers. Body reads can reject with AbortError instead of the timeout reason.
-  const stall = (status?: number): typeof fetch => async (_, init) => {
+  const stall = (status?: number): typeof fetch => async (url, init) => {
     const signal = init!.signal!;
-    expect(signal).toBe(deadline.signal);
+    if (!String(url).endsWith('/uploads')) expect(signal).toBe(deadline.signal);
     const wait = () => new Promise<never>((_, reject) => {
       signal.onabort = () => reject(status ? new DOMException('', 'AbortError') : signal.reason);
       deadline.abort(new DOMException('', 'TimeoutError'));
@@ -158,7 +158,7 @@ it('keeps the original creation key when updating the recovered chat fails', asy
 });
 
 function send(source: Drafts, workspaceRevision?: number, expectedModel = 'first/model') {
-  return postMessage(source, 'chat', source.get('chat')!, { expectedModel, workspaceRevision, onUploaded: vi.fn(), onEditedRetry: vi.fn() });
+  return postMessage(source, 'chat', source.get('chat')!, { expectedModel, workspaceRevision, onUpload: vi.fn(), onEditedRetry: vi.fn() });
 }
 
 function accepted(messageId?: string): typeof fetch {
@@ -290,6 +290,66 @@ it.each(['new', 'existing'])('retries a rejected scan on the confirmed model aft
   expect(restored.has('chat')).toBe(false);
 });
 
+it.each(['aborted', 'completed'])('stops a cancelled send and preserves acknowledged files (last upload %s)', async outcome => {
+  mockStorage();
+  const files = ['one.pdf', 'note.txt', 'two.pdf'].map(name => new File(['file'], name));
+  const original = { text: 'Read both', attachments: await Promise.all(files.map(readAttachment)) };
+  drafts.set('chat', original);
+  const onUpload = vi.fn<(progress?: UploadProgress) => void>();
+  const submit = () => postMessage(drafts, 'chat', drafts.get('chat')!, { expectedModel: settings.model, onUpload, onEditedRetry: vi.fn() });
+  const started = Promise.withResolvers<AbortSignal>();
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockImplementationOnce(async (_, init) => {
+    const signal = init!.signal!;
+    started.resolve(signal);
+    return new Promise<Response>((resolve, reject) => {
+      signal.onabort = () => outcome === 'completed' ? resolve(Response.json({ id: 'two' })) : reject(signal.reason);
+    });
+  });
+  const sending = submit();
+  const signal = await started.promise;
+  expect(onUpload.mock.calls).toMatchObject([[{ current: 1, total: 2 }], [{ current: 2, total: 2 }]]);
+  onUpload.mock.calls[1][0]!.cancel();
+  expect(signal.aborted).toBe(true);
+  await expect(sending).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(drafts.get('chat')).toBe(original);
+  expect(drafts.get('chat')?.attempt).toBeUndefined();
+  const restored = new Drafts();
+  restored.restore();
+  expect(restored.get('chat')?.attachments).toMatchObject([{ uploadId: 'one' }, { kind: 'missing' },
+    outcome === 'completed' ? { uploadId: 'two' } : { kind: 'missing' }]);
+
+  onUpload.mockClear();
+  if (outcome === 'aborted') request.mockResolvedValueOnce(Response.json({ id: 'two' }));
+  request.mockImplementationOnce(accepted('1.0'));
+  await expect(submit()).resolves.toMatchObject({ messageId: '1.0' });
+  if (outcome === 'aborted') {
+    expect(onUpload.mock.calls[0][0]).toMatchObject({ current: 1, total: 1 });
+    expect(request.mock.calls[2][1]?.body).toBe(files[2]);
+  }
+  expect(JSON.parse(String(request.mock.lastCall![1]?.body))).toMatchObject({
+    text: 'Read both', attachments: ['one', { name: 'note.txt', text: 'file' }, 'two']
+  });
+});
+
+it('disarms the upload cancel action before model admission', async () => {
+  const file = await readAttachment(new File(['pdf'], 'report.pdf'));
+  drafts.set('chat', { text: 'Read', attachments: [file] });
+  const onUpload = vi.fn<(progress?: UploadProgress) => void>();
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({ id: 'one' })).mockImplementationOnce(async (_, init) => {
+    expect(onUpload.mock.lastCall![0]).toBeUndefined();
+    onUpload.mock.calls[0][0]!.cancel();
+    expect(request.mock.calls[0][1]!.signal!.aborted).toBe(false);
+    expect(init!.signal!.aborted).toBe(false);
+    return Response.json({ error: 'Busy' }, { status: 429 });
+  });
+  await expect(postMessage(drafts, 'chat', drafts.get('chat')!, {
+    expectedModel: settings.model, onUpload, onEditedRetry: vi.fn()
+  })).rejects.toThrow('Busy');
+});
+
 it.each([400, 404, 413, 429])('remembers the target of a rejected send (%i) without reporting uncertain delivery', async status => {
   mockStorage();
   const pdf = { kind: 'upload' as const, name: 'scan.pdf', mimeType: 'application/pdf', size: 42, uploadId: crypto.randomUUID() };
@@ -334,7 +394,7 @@ it('releases a lost steering request only when the conflict is final', async () 
     .mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ code: 'submission_conflict' }, { status: 409 }));
   const steer = () => postMessage(drafts, 'chat', drafts.get('chat')!, {
-    expectedModel: 'first/model', steerId: '42', onUploaded: vi.fn(), onEditedRetry: vi.fn()
+    expectedModel: 'first/model', steerId: '42', onUpload: vi.fn(), onEditedRetry: vi.fn()
   });
   await expect(steer()).rejects.toThrow('Could not reach Pipal.');
   const attempt = drafts.get('chat')!.attempt;
@@ -361,7 +421,7 @@ it('stops uploading without changing files shared with a replacement draft', asy
   drafts.set('chat', original);
   const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'first' }));
   vi.stubGlobal('fetch', request);
-  const sending = postMessage(drafts, 'chat', original, { expectedModel: 'first/model', onUploaded: vi.fn(), onEditedRetry: vi.fn() });
+  const sending = postMessage(drafts, 'chat', original, { expectedModel: 'first/model', onUpload: vi.fn(), onEditedRetry: vi.fn() });
   drafts.set('chat', { ...original, text: 'Edited' });
   await sending;
   expect(request).toHaveBeenCalledOnce();

@@ -238,7 +238,7 @@
         void attachFiles(Array.from(event.dataTransfer.files));
       }}>
       <ComposerInput bind:element={composer} invalid={!!tooLong} draft={pending?.preview ? { text: '', attachments: [] } : draft}
-        update={next => runtime.updateDraft(next)} {loadingFiles} uploading={!!pending?.uploading} steering={!!steering}
+        update={next => runtime.updateDraft(next)} {loadingFiles} uploading={pending?.uploading} steering={!!steering}
         supportsImages={!!activeModel?.supportsImages} onfiles={attachFiles} {commands} {send} {busy} archived={chatArchived}>
         <RuntimePicker bind:this={runtimePicker} {agent} models={catalog} {activeModel} {model} {thinkingLevel} disabled={controlsDisabled}
           onopen={() => { if (provider.enabled) void runtime.refreshCatalog().catch(report); }}

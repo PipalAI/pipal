@@ -124,14 +124,20 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   return { snapshot, draft: moved };
 }
 
+export type UploadProgress = { current: number; total: number; cancel: () => void };
+
 export async function postMessage(drafts: Drafts, id: string, draft: Draft, options: {
-  expectedModel: string; workspaceRevision?: number; steerId?: string; onUploaded: () => void; onEditedRetry: () => void;
+  expectedModel: string; workspaceRevision?: number; steerId?: string;
+  onUpload: (progress?: UploadProgress) => void; onEditedRetry: () => void;
 }) {
   const { expectedModel, workspaceRevision, steerId } = options;
   let pending = draft;
+  let transfer: AbortController | undefined;
   try {
     const attachments: AttachmentInput[] = [];
-    let uploads = 0;
+    const total = draft.attachments.filter(file => file.kind === 'upload' && !file.uploadId).length;
+    const cancel = () => transfer?.abort();
+    let current = 0, uploads = 0;
     for (const item of draft.attachments) {
       if (item.kind === 'missing') throw new Error('Reattach ' + item.name + ' before sending.');
       if (item.kind === 'text') {
@@ -139,18 +145,24 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
         continue;
       }
       if (!item.uploadId) {
+        transfer ??= new AbortController();
+        const stop = transfer.signal;
+        options.onUpload({ current: ++current, total, cancel });
         // Allow a slow mobile uplink (40 KiB/s) without making small files wait minutes.
         const transferMs = Math.ceil(item.size / (40 * 1024)) * 1000;
         const uploadId = await sendRequest(sendTimeout + transferMs, `Uploading ${item.name} timed out. Try sending again.`,
-          signal => uploadAttachment(item, signal));
+          signal => uploadAttachment(item, AbortSignal.any([signal, stop])));
         if (drafts.get(id) !== draft) return;
         item.uploadId = uploadId;
         drafts.set(id, draft);
+        // A reply can win the abort race. Keep its ID but never continue the send.
+        if (stop.aborted) return;
       }
       attachments.push(item.uploadId);
       uploads++;
     }
-    options.onUploaded();
+    transfer = undefined;
+    options.onUpload();
     const message = { text: draft.text.trim(), ...(attachments.length && { attachments }) };
     const digest = await messageDigest(message);
     if (drafts.get(id) !== draft) return;
@@ -178,7 +190,7 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     drafts.delete(id);
     return receipt;
   } catch (error) {
-    if (drafts.get(id) !== pending) return;
+    if (transfer?.signal.aborted || drafts.get(id) !== pending) return;
     if (pending !== draft && pending.attempt && error instanceof ApiError && [400, 404, 409, 413, 429].includes(error.status)) {
       // A rejected edit says nothing about an earlier send. Restore its key without losing the edit.
       const replay = pending.attempt === draft.attempt;

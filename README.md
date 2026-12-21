@@ -75,7 +75,7 @@ The browser supports streaming Markdown, stop, token usage, and conversation ren
 
 To return to a message, select its timestamp and choose **Copy message link**. Opening the link highlights the message and loads nearby replies. In a long chat, choose **Load messages in between** to keep reading toward the latest reply. Anyone opening the link needs access to the same Pipal instance.
 
-Drafts survive a reload in the same tab, including text in **New chat**. Look for **Draft** beside **New chat** to return to an unfinished prompt. Reattach local files when prompted. Uploaded images and PDFs keep their references. If a send reply is lost, check the chat and press **Send** to retry. Signing out clears the tab’s drafts.
+Drafts survive a reload in the same tab, including text in **New chat**. Look for **Draft** beside **New chat** to return to an unfinished prompt. Reattach local files when prompted. Use **Cancel upload** to stop before the message is sent. Files the server has already confirmed stay attached for retry. If a send reply is lost, check the chat and press **Send** to retry. Signing out clears the tab’s drafts.
 
 Use **Attach files**, drop a file on the composer, or paste a screenshot. Select a thumbnail to check the image before sending. PNG, JPEG, GIF, and WebP images require an image-capable model. PDFs work with either kind of model, but a PDF with no selectable text requires an image-capable model. A text-only model receives selectable text labeled by page. An image-capable model also sees a rendering of each page, including scans, charts, and diagrams. Animated images contribute a still frame. Check the note under an image to see what changed for the model. Click the attachment to open the original.
 

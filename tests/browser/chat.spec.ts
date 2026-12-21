@@ -945,6 +945,44 @@ test('previews and removes a pasted image without uploading or sending', async (
   expect(posts).toEqual([]);
 });
 
+test('cancels a transfer before sending, then retries only the unfinished file', async ({page,harness,message,isMobile}) => {
+  await openWorkspace(page, harness);
+  await message.fill('Compare these');
+  await pasteImage(message);
+  await pasteImage(message);
+  const previews = page.getByRole('button', {name:'Preview clipboard.png'});
+  await expect(previews).toHaveCount(2);
+  let transfers = 0, submissions = 0;
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/v1/uploads', async route => {
+    if (++transfers !== 2) return route.continue();
+    await release.promise;
+    await route.abort();
+  });
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url().endsWith('/messages')) submissions++;
+  });
+  const send = page.getByRole('button', {name:'Send', exact:true});
+  try {
+    await send.click();
+    await expect.poll(() => transfers).toBe(2);
+    await expect(page.getByText('Uploading file 2 of 2…')).toBeVisible();
+    const cancel = page.getByRole('button', {name:'Cancel upload'});
+    if (isMobile) await cancel.tap();
+    else await cancel.press('Enter');
+    await expect(message).toBeEditable();
+    await expect(message).toHaveValue('Compare these');
+    await expect(previews).toHaveCount(2);
+    await expect(cancel).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(submissions).toBe(0);
+  } finally { release.resolve(); }
+  await send.click();
+  await expect(page.getByRole('list', {name:'Message attachments'})).toBeVisible();
+  expect(transfers).toBe(3);
+  expect(submissions).toBe(1);
+});
+
 test('sends pasted images and a PDF, retries by reference and reopens originals after reload', async ({page,harness,message}) => {
   const documentPage = await page.context().newPage();
   await documentPage.setContent('<h1>A report about pears</h1>');
