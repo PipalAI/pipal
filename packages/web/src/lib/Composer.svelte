@@ -163,7 +163,7 @@
       <button type="button" disabled={controlsDisabled} onclick={resume}>Resume response</button>
     {/if}
   </div>
-  {#if !busy && draft.attempt && (!error || !selected)}
+  {#if !busy && draft.attempt && !draft.attempt.rejected && (!error || !selected)}
     <p role="status">Delivery is unconfirmed. Check {selected ? 'this chat' : 'recent chats'} before retrying.</p>
   {/if}
   {#if runtime.unsaved}<p role="status">This browser could not save your draft for reload.</p>{/if}

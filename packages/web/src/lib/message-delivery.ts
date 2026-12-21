@@ -23,6 +23,11 @@ async function sendRequest<T>(ms: number, timeoutMessage: string, request: (sign
   }
 }
 
+// A retry can collide with a temporary change while the original is still in flight.
+function needsNewRequest(error: ApiError, retry: boolean) {
+  return error.status === 409 && (!retry || error.code === 'workspace_revision_conflict' || error.code === 'submission_conflict');
+}
+
 // A lost create reply must be retried with the original payload. A different
 // workspace needs a new request because its binding must be set at creation.
 export async function createConversation(drafts: Drafts, draft: Draft, settings: DraftSettings & { yolo: boolean },
@@ -81,9 +86,15 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
     if (drafts.get('') !== pending) return;
     // A failed PATCH still needs the original creation key to recover the same chat.
     if (!snapshot && error instanceof ApiError) {
-      if (error.status === 400 || error.status === 409) reset();
-      else if (first && error.status === 429) drafts.set('', { ...pending, attempt: undefined });
-      if (error.status === 409) throw new ApiError(409, error.message + ' Check recent chats or send again to start a new chat.');
+      if (needsNewRequest(error, !!draft.attempt)) {
+        reset();
+        throw new ApiError(409, error.message + ' Check recent chats or send again to start a new chat.', error.code);
+      }
+      if (!draft.attempt) {
+        if (error.status === 400) reset();
+        else if (error.status === 413 || error.status === 404) drafts.set('', draft);
+        else if (first && error.status === 429) drafts.set('', { ...pending, attempt: undefined });
+      }
     }
     throw error;
   }
@@ -134,9 +145,10 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     const digest = await messageDigest(message);
     if (drafts.get(id) !== draft) return;
     // Keep the original target and timezone across retries, even after a reload.
-    const attempt = draft.attempt?.digest === digest ? draft.attempt
+    let attempt = draft.attempt?.digest === digest ? draft.attempt
       : { digest, requestId: crypto.randomUUID(), workspaceRevision, timezone: browserTimezone(), steerId };
-    if (draft.attempt && draft.attempt !== attempt && !steerId) options.onEditedRetry();
+    if (attempt.rejected) attempt = { ...attempt, rejected: undefined, timezone: browserTimezone() };
+    if (draft.attempt && draft.attempt !== attempt && !attempt.steerId) options.onEditedRetry();
     pending = { ...draft, attempt };
     drafts.set(id, pending);
     // Without a known revision, admit a fresh managed send only before the first switch.
@@ -151,7 +163,16 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     return receipt;
   } catch (error) {
     if (drafts.get(id) !== pending) return;
-    if (error instanceof ApiError && error.status === 409 && pending.attempt) drafts.set(id, { ...pending, attempt: undefined });
+    if (pending !== draft && pending.attempt && error instanceof ApiError && [400, 404, 409, 413, 429].includes(error.status)) {
+      // A rejected edit says nothing about an earlier send. Restore its key without losing the edit.
+      const replay = pending.attempt === draft.attempt;
+      if (!replay && draft.attempt && !draft.attempt.rejected) drafts.set(id, draft);
+      else if (needsNewRequest(error, replay)) drafts.set(id, { ...pending, attempt: undefined });
+      else if (!replay) {
+        // Keep the target so an unchanged retry cannot silently move to another workspace or run.
+        drafts.set(id, { ...pending, attempt: { ...pending.attempt, rejected: true } });
+      }
+    }
     throw error;
   }
 }

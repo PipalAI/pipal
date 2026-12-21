@@ -90,6 +90,24 @@ it('retries a rejected first send with the original creation key and keeps the d
   expect(drafts.get('')?.text).toBe('Read this');
 });
 
+it.each([400, 413, 429])('distinguishes a first rejection (%i) from a rejected retry of a lost first send', async status => {
+  drafts.set('', { text: 'Original', attachments: [] });
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({}, { status }))
+    .mockRejectedValueOnce(new Error('Lost reply'))
+    .mockResolvedValueOnce(Response.json({}, { status }));
+  const send = () => createConversation(drafts, drafts.get('')!, settings);
+  await expect(send()).rejects.toMatchObject({ status });
+  expect(drafts.get('')?.attempt).toBeUndefined();
+  await expect(send()).rejects.toThrow('Could not reach Pipal.');
+  const attempt = drafts.get('')!.attempt;
+  await expect(send()).rejects.toMatchObject({ status });
+  expect(drafts.get('')!.attempt).toEqual(attempt);
+  drafts.set('', { ...drafts.get('')!, text: 'Changed' });
+  await expect(send()).rejects.toThrow('Check recent chats');
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 it('starts over only on request after a first-send conflict', async () => {
   drafts.set('', { text: 'Original', attachments: [] });
   const { request } = mockDelivery();
@@ -156,7 +174,7 @@ it.each([0, undefined])('requires review after a switch when retrying revision %
   drafts.set('chat', { text: 'Run the tests', attachments: [] });
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({}, { status: 503 }))
-    .mockResolvedValueOnce(Response.json({ error: 'The workspace changed.' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: 'The workspace changed.', code: 'workspace_revision_conflict' }, { status: 409 }))
     .mockImplementationOnce(accepted('1.0'));
   vi.stubGlobal('fetch', request);
   const body = (index: number) => JSON.parse(String(request.mock.calls[index][1]?.body));
@@ -173,12 +191,16 @@ it.each([0, undefined])('requires review after a switch when retrying revision %
   expect(drafts.has('chat')).toBe(false);
 });
 
-it('recovers an accepted receipt with the original workspace even after reloading a draft', async () => {
+function mockStorage() {
   vi.stubGlobal('sessionStorage', {
     setItem(key: string, value: string) { sessionStorage[key] = value; },
     getItem(key: string) { return sessionStorage[key]; },
     removeItem(key: string) { delete sessionStorage[key]; }
   });
+}
+
+it('recovers an accepted receipt with the original workspace even after reloading a draft', async () => {
+  mockStorage();
   drafts.set('chat', { text: 'Run the tests', attachments: [] });
   const request = vi.fn<typeof fetch>()
     .mockRejectedValueOnce(new Error('Lost reply'))
@@ -224,6 +246,60 @@ it('reuses acknowledged uploads and the original admission after their replies s
   await expect(send(drafts, 4)).resolves.toMatchObject({ messageId: '1.0' });
   expect(request.mock.lastCall![1]?.body).toBe(body);
   expect(drafts.has('chat')).toBe(false);
+});
+
+it.each([400, 404, 413, 429])('remembers the target of a rejected send (%i) without reporting uncertain delivery', async status => {
+  mockStorage();
+  const pdf = { kind: 'upload' as const, name: 'scan.pdf', mimeType: 'application/pdf', size: 42, uploadId: crypto.randomUUID() };
+  drafts.set('chat', { text: 'Read this', attachments: [pdf] });
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({}, { status }))
+    .mockRejectedValueOnce(new Error('Lost reply'))
+    .mockResolvedValueOnce(Response.json({}, { status }));
+  await expect(send(drafts, 3)).rejects.toMatchObject({ status });
+  const restored = new Drafts();
+  restored.restore();
+  expect(restored.get('chat')).toMatchObject({ text: 'Read this', attachments: [pdf], attempt: { rejected: true, workspaceRevision: 3 } });
+  await expect(send(restored, 4)).rejects.toThrow('Could not reach Pipal.');
+  const attempt = restored.get('chat')!.attempt!;
+  expect(attempt.rejected).toBeUndefined();
+  expect(JSON.parse(String(request.mock.lastCall![1]?.body)).workspaceRevision).toBe(3);
+  await expect(send(restored, 4)).rejects.toMatchObject({ status });
+  expect(restored.get('chat')!.attempt).toBe(attempt);
+});
+
+it('can replay the original message after a rejected edit and a temporary conflict', async () => {
+  drafts.set('chat', { text: 'Original', attachments: [] });
+  const { request } = mockDelivery();
+  request.mockRejectedValueOnce(new Error('Lost reply'))
+    .mockResolvedValueOnce(Response.json({}, { status: 413 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockImplementationOnce(accepted('1.0'));
+  await expect(send(drafts)).rejects.toThrow('Could not reach Pipal.');
+  drafts.set('chat', { ...drafts.get('chat')!, text: 'Edited' });
+  await expect(send(drafts)).rejects.toMatchObject({ status: 413 });
+  expect(drafts.get('chat')?.text).toBe('Edited');
+  drafts.set('chat', { ...drafts.get('chat')!, text: 'Original' });
+  await expect(send(drafts)).rejects.toMatchObject({ status: 409 });
+  await send(drafts);
+  expect(request.mock.lastCall![1]?.body).toBe(request.mock.calls[0][1]?.body);
+});
+
+it('releases a lost steering request only when the conflict is final', async () => {
+  drafts.set('chat', { text: 'Add detail', attachments: [] });
+  const { request } = mockDelivery();
+  request.mockRejectedValueOnce(new Error('Lost reply'))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ code: 'submission_conflict' }, { status: 409 }));
+  const steer = () => postMessage(drafts, 'chat', drafts.get('chat')!, {
+    steerId: '42', onUploaded: vi.fn(), onEditedRetry: vi.fn()
+  });
+  await expect(steer()).rejects.toThrow('Could not reach Pipal.');
+  const attempt = drafts.get('chat')!.attempt;
+  await expect(steer()).rejects.toMatchObject({ status: 409 });
+  expect(drafts.get('chat')?.attempt).toBe(attempt);
+  await expect(steer()).rejects.toMatchObject({ status: 409 });
+  expect(drafts.get('chat')?.attempt).toBeUndefined();
 });
 
 it.each([401, 409])('preserves HTTP %i when the error body stalls', async status => {
