@@ -150,7 +150,8 @@ test('follows transcript resizes until the reader scrolls up', async ({page,harn
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(await scrollTop(transcript)).toBe(0);
   await expect(latest).toBeVisible();
-  await page.route('**/conversations/' + snapshot.id + '/messages', route => route.fulfill({status:202, json:{}}));
+  await page.route('**/conversations/' + snapshot.id + '/messages', route =>
+    route.fulfill({status:202, json:{id:'36', requestId:route.request().postDataJSON().requestId, messageId:'36.0'}}));
   await sendMessage(page, 'Continue from here.');
   await expect(message).toHaveValue('');
   await expect.poll(distanceFromEnd).toBeLessThan(2);

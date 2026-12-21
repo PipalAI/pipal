@@ -94,7 +94,7 @@ it('starts over only on request after a first-send conflict', async () => {
   drafts.set('', { text: 'Original', attachments: [] });
   const { request } = mockDelivery();
   request.mockResolvedValueOnce(Response.json({ error: 'The chat changed.' }, { status: 409 }))
-    .mockImplementationOnce(async (_, init) => Response.json({ snapshot: { id: 'new' },
+    .mockImplementationOnce(async (_, init) => Response.json({ id: '3', snapshot: { id: 'new' },
       requestId: JSON.parse(String(init?.body)).requestId, messageId: '3.0' }));
   const send = () => createConversation(drafts, drafts.get('')!, settings);
   await expect(send()).rejects.toThrow('send again to start a new chat');
@@ -131,12 +131,33 @@ function send(source: Drafts, workspaceRevision?: number) {
   return postMessage(source, 'chat', source.get('chat')!, { workspaceRevision, onUploaded: vi.fn(), onEditedRetry: vi.fn() });
 }
 
+function accepted(messageId?: string): typeof fetch {
+  return async (_, init) => Response.json({ id: '1', requestId: JSON.parse(String(init?.body)).requestId, messageId }, { status: 202 });
+}
+
+it('retains the draft and request key until the server acknowledges this message', async () => {
+  drafts.set('chat', { text: 'Follow up', attachments: [] });
+  const { request } = mockDelivery();
+  request.mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ id: '1', requestId: 'another-send' }))
+    .mockImplementationOnce(accepted('invalid'))
+    .mockImplementationOnce(accepted());
+  for (let i = 0; i < 3; i++) {
+    await expect(send(drafts)).rejects.toThrow('Check this chat before retrying');
+    expect(drafts.get('chat')?.text).toBe('Follow up');
+  }
+  // A queued submission may have no transcript entry yet.
+  await expect(send(drafts)).resolves.toMatchObject({ id: '1' });
+  expect(new Set(request.mock.calls.map(([, init]) => init?.body)).size).toBe(1);
+  expect(drafts.has('chat')).toBe(false);
+});
+
 it.each([0, undefined])('requires review after a switch when retrying revision %s', async revision => {
   drafts.set('chat', { text: 'Run the tests', attachments: [] });
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({}, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ error: 'The workspace changed.' }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ messageId: '1.0' }, { status: 202 }));
+    .mockImplementationOnce(accepted('1.0'));
   vi.stubGlobal('fetch', request);
   const body = (index: number) => JSON.parse(String(request.mock.calls[index][1]?.body));
   await expect(send(drafts, revision)).rejects.toMatchObject({ status: 503 });
@@ -146,7 +167,7 @@ it.each([0, undefined])('requires review after a switch when retrying revision %
   expect(body(1)).toEqual({ ...body(0), workspaceRevision: 0 });
   expect(drafts.get('chat')).toEqual({ text: 'Run the tests', attachments: [] });
 
-  await expect(send(drafts, 1)).resolves.toEqual({ messageId: '1.0' });
+  await expect(send(drafts, 1)).resolves.toMatchObject({ messageId: '1.0' });
   expect(body(2).workspaceRevision).toBe(1);
   expect(body(2).requestId).not.toBe(body(0).requestId);
   expect(drafts.has('chat')).toBe(false);
@@ -161,14 +182,14 @@ it('recovers an accepted receipt with the original workspace even after reloadin
   drafts.set('chat', { text: 'Run the tests', attachments: [] });
   const request = vi.fn<typeof fetch>()
     .mockRejectedValueOnce(new Error('Lost reply'))
-    .mockResolvedValueOnce(Response.json({ messageId: '2.0' }, { status: 202 }));
+    .mockImplementationOnce(accepted('2.0'));
   vi.stubGlobal('fetch', request);
   await expect(send(drafts, 3)).rejects.toThrow('Could not reach Pipal.');
   const restored = new Drafts();
   restored.restore();
   expect(request).toHaveBeenCalledOnce();
   expect(restored.get('chat')?.attempt?.workspaceRevision).toBe(3);
-  await expect(send(restored, 4)).resolves.toEqual({ messageId: '2.0' });
+  await expect(send(restored, 4)).resolves.toMatchObject({ messageId: '2.0' });
   expect(request).toHaveBeenCalledTimes(2);
   const [url, init] = request.mock.calls[0];
   expect(request.mock.calls[1]).toEqual([url, { ...init, signal: expect.any(AbortSignal) }]);
@@ -199,8 +220,8 @@ it('reuses acknowledged uploads and the original admission after their replies s
   const body = request.mock.lastCall![1]?.body;
   expect(JSON.parse(String(body))).toMatchObject({ attachments: ids, workspaceRevision: 3 });
 
-  request.mockResolvedValueOnce(Response.json({ messageId: '1.0' }));
-  await expect(send(drafts, 4)).resolves.toEqual({ messageId: '1.0' });
+  request.mockImplementationOnce(accepted('1.0'));
+  await expect(send(drafts, 4)).resolves.toMatchObject({ messageId: '1.0' });
   expect(request.mock.lastCall![1]?.body).toBe(body);
   expect(drafts.has('chat')).toBe(false);
 });

@@ -6,6 +6,13 @@ import { messageDigest, type Drafts } from './drafts';
 const sendTimeout = 30_000;
 const setupTimeoutMessage = 'Chat setup timed out. Try sending again.';
 
+type Receipt = { id: string; requestId: string; messageId?: string };
+
+function confirmed(receipt: Receipt, requestId: string) {
+  return receipt?.requestId === requestId && typeof receipt.id === 'string' && receipt.id.length > 0
+    && (receipt.messageId === undefined || typeof receipt.messageId === 'string' && /^[1-9]\d*\.\d+$/.test(receipt.messageId));
+}
+
 async function sendRequest<T>(ms: number, timeoutMessage: string, request: (signal: AbortSignal) => Promise<T>) {
   const signal = AbortSignal.timeout(ms);
   try { return await request(signal); }
@@ -51,10 +58,10 @@ export async function createConversation(drafts: Drafts, draft: Draft, settings:
   try {
     if (first) {
       const receipt = await sendRequest(sendTimeout, 'Send timed out. Check your chats before retrying.', signal =>
-        api<{ snapshot: ConversationSnapshot; requestId: string; messageId?: string }>('conversations', 'POST',
+        api<Receipt & { snapshot: ConversationSnapshot }>('conversations', 'POST',
           { ...creation, firstMessage: { text, timezone: first.timezone } }, signal));
       if (drafts.get('') !== pending) return;
-      if (!receipt.snapshot?.id || receipt.requestId !== creation.requestId) throw new Error('Missing first message receipt.');
+      if (!confirmed(receipt, creation.requestId) || !receipt.snapshot?.id) throw new Error('Missing first message receipt.');
       drafts.delete('');
       return { snapshot: receipt.snapshot, receipt };
     }
@@ -137,8 +144,9 @@ export async function postMessage(drafts: Drafts, id: string, draft: Draft, opti
     const body = { ...message, workspaceRevision: revision, requestId: attempt.requestId, timezone: attempt.timezone, steerId: attempt.steerId };
     // Admission can process four PDFs sequentially, up to 20 seconds each.
     const receipt = await sendRequest(sendTimeout + uploads * 20_000, 'Send timed out. Check this chat before retrying.',
-      signal => api<{ messageId?: string }>('conversations/' + id + '/messages', 'POST', body, signal));
+      signal => api<Receipt>('conversations/' + id + '/messages', 'POST', body, signal));
     if (drafts.get(id) !== pending) return;
+    if (!confirmed(receipt, attempt.requestId)) throw new Error('Message not confirmed. Check this chat before retrying.');
     drafts.delete(id);
     return receipt;
   } catch (error) {
