@@ -7,31 +7,35 @@ import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durab
 import { expect, it, vi } from 'vitest';
 import { measureContext } from '../src/context-window.ts';
 
-it('measures pending and complete tool rounds from visible entries and leaves duplicate results to Pi', async () => {
+it.each(['toolUse', 'length'] as const)('measures %s rounds across artifacts and failed attempts until a duplicate result', async stopReason => {
   const harness = await Harness.open(new MemoryStorage(), { models: createModels(), registry: createRegistry() }, context);
   try {
     const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
     const calls = ['a', 'b'].map(id => fauxToolCall('read', {}, { id }));
-    const assistant = fauxAssistantMessage(calls, { stopReason: 'toolUse' });
+    const assistant = fauxAssistantMessage(calls, { stopReason });
     assistant.usage = { ...assistant.usage, totalTokens: 120 };
+    const partial = fauxAssistantMessage('incomplete');
+    partial.usage = { ...partial.usage, totalTokens: 999 };
     const result = (toolCallId: string, text: string): ToolResultMessage => ({
       role: 'toolResult', toolCallId, toolName: 'read', content: [{ type: 'text', text }], isError: false, timestamp: 1
     });
     const entries = await conv.commit(async tx => [
       await tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [assistant] }),
+      await tx.appendEntry(conv.id, { kind: 'pipal.file-artifact', data: { title: 'example.txt', base64: 'YWJj' } }),
       await tx.appendEntry(conv.id, { kind: 'pi.tool-result', model: [result('b', 'second')] }),
+      await tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [{ ...partial, stopReason: 'aborted' }] }),
+      await tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [{ ...partial, stopReason: 'error' }] }),
       await tx.appendEntry(conv.id, { kind: 'pi.tool-result', model: [result('a', 'first')] }),
       await tx.appendEntry(conv.id, { kind: 'pi.user', model: [{ role: 'user', content: 'continue', timestamp: 2 }] }),
       await tx.appendEntry(conv.id, { kind: 'pi.tool-result', model: [result('a', 'duplicate')] })
     ], context);
     const read = vi.spyOn(conv, 'context');
-    for (const [length, expectedReads] of [[1, 0], [2, 0], [3, 0], [4, 0], [5, 1]]) {
-      const at = entries[length - 1].id;
+    for (const [index, { id: at }] of entries.entries()) {
       const active = await conv.context(context, { at });
       const { tokens } = estimateContextTokens(active.messages);
       read.mockClear();
-      expect(await measureContext(conv, entries.slice(0, length), at)).toEqual({ used: tokens, reportedModel: null });
-      expect(read).toHaveBeenCalledTimes(expectedReads);
+      expect(await measureContext(conv, entries.slice(0, index + 1), at)).toEqual({ used: tokens, reportedModel: null });
+      expect(read).toHaveBeenCalledTimes(index === entries.length - 1 ? 1 : 0);
     }
   } finally { await harness.close(context); }
 });

@@ -7,7 +7,7 @@ import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-dura
 // partial rounds with Pi's derived context so an upstream change is visible.
 const missingResultTokens = estimateTextTokens('Tool result unavailable: history ends before this call completed.');
 
-function responseTokens(message: AssistantMessage, results?: Set<string>) {
+function measureResponse(message: AssistantMessage, trailing: number, isTail: boolean, results?: Set<string>) {
   if (message.stopReason !== 'stop' && message.stopReason !== 'length' && message.stopReason !== 'toolUse') return;
   const measured = calculateContextTokens(message.usage);
   if (!(measured > 0)) return;
@@ -15,14 +15,18 @@ function responseTokens(message: AssistantMessage, results?: Set<string>) {
   for (const block of message.content) {
     if (block.type !== 'toolCall') continue;
     calls ??= new Set();
-    if (calls.has(block.id)) return;
+    if (typeof block.id !== 'string' || !block.id || calls.has(block.id)) return;
     calls.add(block.id);
   }
   if (results) {
     for (const id of results) if (!calls?.delete(id)) return;
   }
-  if (calls?.size && message.stopReason !== 'toolUse') return;
-  return measured + (calls?.size ?? 0) * missingResultTokens;
+  const missing = calls?.size ?? 0;
+  if (missing && message.stopReason === 'stop') return;
+  return {
+    used: measured + missing * missingResultTokens + trailing,
+    reportedModel: isTail && message.stopReason !== 'toolUse' && !missing ? `${message.provider}/${message.model}` : null
+  };
 }
 
 export async function measureContext(conv: Conversation, entries: readonly EntryRecord[], at: EntryId) {
@@ -32,7 +36,9 @@ export async function measureContext(conv: Conversation, entries: readonly Entry
   let results: Set<string> | undefined;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
-    if (entry.head !== undefined || entry.edits?.length || entry.model?.length !== 1) break;
+    if (entry.head !== undefined || entry.edits?.length) break;
+    if (!entry.model?.length) continue;
+    if (entry.model.length !== 1) break;
     const message = entry.model[0];
     if (message.role === 'toolResult') {
       results ??= new Set();
@@ -44,11 +50,10 @@ export async function measureContext(conv: Conversation, entries: readonly Entry
       continue;
     }
     if (message.role === 'assistant') {
-      const measured = responseTokens(message, results);
-      if (measured !== undefined) return {
-        used: measured + trailing,
-        reportedModel: i === entries.length - 1 && message.stopReason !== 'toolUse' ? `${message.provider}/${message.model}` : null
-      };
+      // Durable removes these attempts before pairing calls with later results.
+      if (message.stopReason === 'aborted' || message.stopReason === 'error') continue;
+      const measured = measureResponse(message, trailing, i === entries.length - 1, results);
+      if (measured) return measured;
     }
     break;
   }
