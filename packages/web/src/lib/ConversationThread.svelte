@@ -3,6 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import type { Delegation } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
+  import { onMissingUpdate, setConversationResync } from './watch-conversation';
   import { createScrollFollower } from './scroll-follow';
   import type { ChatWorkspace } from './chat-workspace.svelte';
   import DelegateTranscript from './DelegateTranscript.svelte';
@@ -18,6 +19,7 @@
   // Keyed by selection, so late callbacks always refer to the old chat.
   const owner = untrack(() => workspace.active);
   const { transcript: chat, id: selected } = owner;
+  setConversationResync(() => owner.watch?.resync());
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
   const followsTranscript = createScrollFollower(72);
@@ -165,6 +167,9 @@
     cancellingDelegates.add(assignmentId);
     try {
       await api(`conversations/${id}/delegations/${conversationId}/cancel`, 'POST', { assignmentId });
+      onMissingUpdate(owner.watch?.resync, () => !!owner.delegations?.some(task =>
+        task.conversationId === conversationId && task.assignmentId === assignmentId &&
+        (task.status === 'running' || task.status === 'waiting')));
     } catch (cause) { if (!lifetime.signal.aborted) report(cause); }
     finally { cancellingDelegates.delete(assignmentId); }
   }

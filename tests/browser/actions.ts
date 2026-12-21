@@ -16,6 +16,20 @@ export async function send(page: Page, text: string) {
   await page.getByRole('button', { name: 'Send', exact: true }).click();
 }
 
+// Leave the first conversation stream open after its baseline but suppress its updates.
+export function silenceFirstStream(page: Page) {
+  return page.addInitScript(() => {
+    let first = true;
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (first) this.addEventListener('delta', event => event.stopImmediatePropagation());
+        first = false;
+      }
+    };
+  });
+}
+
 export function streamSnapshot(page: Page, snapshot: ConversationSnapshot) {
   return page.route('**/conversations/' + snapshot.id + '/events?delta=1', route => route.fulfill({
     contentType: 'text/event-stream',

@@ -3,7 +3,8 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { formatMessageText, messageLimit } from '@pipal/core/contracts';
   import type { ChatWorkspace } from './chat-workspace.svelte';
-  import { api } from './api';
+  import { api, ApiError } from './api';
+  import { onMissingUpdate } from './watch-conversation';
   import { addAttachment, readAttachment } from './attachments';
   import { slashCommands, type Action } from './commands';
   import { describeRunError, describeStoppedResponse } from './status-text';
@@ -100,12 +101,16 @@
     await restoreFocus(await workspace.send(), trigger);
   }
 
-  async function runControl(request: () => Promise<unknown>) {
+  async function runControl(request: () => Promise<unknown>, outstanding: () => boolean) {
     const owner = active, trigger = document.activeElement;
     workspace.error = '';
-    try { await request(); }
-    catch (e) { if (owner === active) report(e); }
-    finally { await restoreFocus(owner, trigger); }
+    try {
+      await request();
+      if (owner === active) onMissingUpdate(owner.watch?.resync, outstanding);
+    } catch (e) {
+      // A lost HTTP reply can arrive after the stream has already confirmed the change.
+      if (owner === active && (e instanceof ApiError || outstanding())) report(e);
+    } finally { await restoreFocus(owner, trigger); }
   }
   // Touch browsers can retarget a click to the next run's button after the pressed one is removed.
   let pressed: HTMLButtonElement | null = null;
@@ -122,7 +127,8 @@
   export function stop() {
     if (!running) return;
     const run = current?.runId;
-    return runControl(() => api('conversations/' + selected + '/stop' + (run ? '?runId=' + encodeURIComponent(run) : ''), 'POST', {}));
+    return runControl(() => api('conversations/' + selected + '/stop' + (run ? '?runId=' + encodeURIComponent(run) : ''), 'POST', {}),
+      () => running && current?.runId === run);
   }
   async function resume() {
     const runId = current?.resumableRunId;
@@ -134,11 +140,12 @@
       finally { owner.busy = false; }
       await tick();
       if (owner === active) scrollToLatest();
-    });
+    }, () => current?.resumableRunId === runId);
   }
   async function removeSteer(submission: string) {
     removingSteers.add(submission);
-    await runControl(() => api(`conversations/${selected}/steering/${submission}`, 'DELETE'));
+    await runControl(() => api(`conversations/${selected}/steering/${submission}`, 'DELETE'),
+      () => !!steering?.queued.some(item => item.id === submission));
     removingSteers.delete(submission);
   }
 </script>

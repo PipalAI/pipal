@@ -2,7 +2,7 @@
   import { getAbortSignal, onDestroy } from 'svelte';
   import type { ConversationSnapshot } from '@pipal/core/contracts';
   import { Transcript } from './transcript.svelte';
-  import { watchConversation } from './watch-conversation';
+  import { setConversationResync, watchConversation } from './watch-conversation';
   import { getUnauthorizedHandler, request } from './api';
   import TranscriptView from './TranscriptView.svelte';
 
@@ -11,6 +11,8 @@
   } = $props();
   const handleUnauthorized = getUnauthorizedHandler();
   const transcript = new Transcript();
+  let watch: ReturnType<typeof watchConversation> | undefined;
+  setConversationResync(() => watch?.resync());
   let error = $state('');
   let paging = $state(false);
   let retry = $state(0);
@@ -26,12 +28,13 @@
     error = '';
     reconnecting = false;
     if (!live) return;
-    return watchConversation(id, next => {
+    watch = watchConversation(id, next => {
       reconnecting = false;
       error = '';
       transcript.apply(next);
     }, () => { reconnecting = true; error = 'Reconnecting to the transcript…'; },
     () => { reconnecting = false; error = 'Reload to use this server version.'; });
+    return watch;
   });
 
   // The stream starts with a full snapshot. On a sustained failure, a GET also

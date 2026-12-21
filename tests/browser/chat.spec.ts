@@ -1,4 +1,4 @@
-import { captureClipboard, openWorkspace, send as sendMessage, signIn, streamSnapshot } from './actions.ts';
+import { captureClipboard, openWorkspace, send as sendMessage, signIn, silenceFirstStream, streamSnapshot } from './actions.ts';
 import { expect, type APIRequestContext, type Locator, type Page, type Route } from '@playwright/test';
 import { formatMessageText, messageLimit, type ConversationSnapshot } from '@pipal/core/contracts';
 import pipal from '../../package.json' with { type: 'json' };
@@ -405,17 +405,7 @@ test('shows a pending first send immediately and restores the draft on rejection
 
 test('recovers a missing send update without reposting or duplicating repeated messages', async ({page,harness}) => {
   const [chat] = await seedChats(page.request, harness, ['Silent stream']);
-  // Drop deltas on the first connection without closing it or firing an error.
-  await page.addInitScript(() => {
-    let first = true;
-    window.EventSource = class extends EventSource {
-      constructor(url: string | URL, options?: EventSourceInit) {
-        super(url, options);
-        if (first) this.addEventListener('delta', event => event.stopImmediatePropagation());
-        first = false;
-      }
-    };
-  });
+  await silenceFirstStream(page);
   let streams = 0;
   page.on('request', req => { if (req.url().endsWith('/events?delta=1')) streams++; });
   const posts = conversationPosts(page);

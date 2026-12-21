@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { ConversationSummary } from '@pipal/core/contracts';
+  import { onMissingUpdate } from './lib/watch-conversation';
   import { ChatWorkspace } from './lib/chat-workspace.svelte';
   import { switcherItems, type Action } from './lib/commands';
   import { createExtensions } from './lib/workspace-extensions.svelte';
@@ -69,10 +70,7 @@
 
   $effect(() => {
     if (!active.accepted || visibility !== 'visible') return;
-    // A half-open stream can leave an acknowledged message invisible until the heartbeat timeout.
-    const owner = active;
-    const timer = window.setTimeout(() => owner.watch?.resync(), 1000);
-    return () => window.clearTimeout(timer);
+    return onMissingUpdate(active.watch?.resync);
   });
 
   let builtInActions: Action[] = $derived([

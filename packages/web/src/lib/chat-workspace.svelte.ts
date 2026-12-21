@@ -1,7 +1,7 @@
 import type { ConversationPatch, ConversationSnapshot, ConversationSummary, Delegation, WorkspaceChoice } from '@pipal/core/contracts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { Transcript } from './transcript.svelte';
-import { watchConversation } from './watch-conversation';
+import { onMissingUpdate, watchConversation } from './watch-conversation';
 import { api, ApiError } from './api';
 import { ChatRuntime } from './chat-runtime.svelte';
 import { Drafts } from './drafts';
@@ -279,7 +279,7 @@ export class ChatWorkspace {
     this.#outbox.set(id, pending);
     this.error = '';
     try {
-      let receipt: { messageId?: string } | undefined;
+      let receipt: Awaited<ReturnType<typeof postMessage>>;
       if (!id) {
         const created = await createConversation(this.drafts, draft, this.runtime.creationSettings, workspaceRevision);
         if (!created || this.#outbox.get(id) !== pending) return;
@@ -306,8 +306,16 @@ export class ChatWorkspace {
         onUploaded() { pending.uploading = false; },
         onEditedRetry() { pending.preview = input; }
       });
-      if (receipt?.messageId && id === this.active.id && this.#outbox.get(id) === pending) {
-        if (!this.active.reached(receipt.messageId)) this.active.accepted = { ...input, messageId: receipt.messageId };
+      const chat = this.active;
+      if (receipt && id === chat.id && this.#outbox.get(id) === pending) {
+        const { messageId, id: submission } = receipt;
+        if (messageId) {
+          if (!chat.reached(messageId)) chat.accepted = { ...input, messageId };
+        } else if (steerId) {
+          // A steer can reach the transcript before we see it in the queue.
+          onMissingUpdate(chat.watch?.resync, () => chat.latestUser === input.previousUser
+            && chat.current?.steering?.inputId === steerId && !chat.current.steering.queued.some(item => item.id === submission));
+        }
       }
     } catch (cause) {
       if (id === this.active.id && this.#outbox.get(id) === pending) {

@@ -1,4 +1,4 @@
-import { captureClipboard, openWorkspace, send } from './actions.ts';
+import { captureClipboard, openWorkspace, send, silenceFirstStream } from './actions.ts';
 import { expect, test } from '@playwright/test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
@@ -53,6 +53,8 @@ test('keeps steers across reload and removes one without interrupting the respon
       const extra = page.getByText(/Queued.*Use bullets\./);
       await expect(extra).toBeVisible();
       await expect(message).toHaveValue('');
+      // The removal succeeds over HTTP even when updates stall after reload.
+      await silenceFirstStream(page);
       await page.reload();
       await expect(extra).toBeVisible();
       await message.fill('Next draft');

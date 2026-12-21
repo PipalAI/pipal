@@ -1,6 +1,7 @@
 <script lang="ts">
   import { visibleArguments, type WorkspaceApprovalRequest } from '@pipal/core/contracts';
   import { api, getUnauthorizedHandler } from './api';
+  import { getConversationResync, onMissingUpdate } from './watch-conversation';
   import { multilineArguments, requestedEdit } from './approval-text';
   import EditReview from './EditReview.svelte';
   import { localShellHint } from './workspace-choice';
@@ -12,6 +13,8 @@
   // Each request of a task has its own park. Approving a stale request asks again under the current workspace,
   // with the same task ID and the next park.
   let request = $derived(approval.taskId + '#' + approval.park + (approval.stale ? ':stale' : ''));
+  const resync = getConversationResync();
+  let confirmed = $state('');
   let decided = $state('');
   let error = $state('');
   let pending = $derived(decided === request && !error);
@@ -33,6 +36,10 @@
     return () => observer.disconnect();
   });
 
+  $effect(() => {
+    if (confirmed === request) return onMissingUpdate(resync);
+  });
+
   async function decide(allow: boolean) {
     // The decision names the request this card shows. Core refuses it when the task waits on another request.
     const { taskId, park } = approval;
@@ -41,6 +48,7 @@
     error = '';
     try {
       await api(`conversations/${id}/workspace-approvals/${taskId}`, 'POST', { allow, park });
+      if (key === request) confirmed = key;
     } catch (cause) {
       if (!handleUnauthorized(cause) && key === request) error = (cause instanceof Error && cause.message) || 'Could not send the decision.';
     }

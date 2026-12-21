@@ -1,5 +1,16 @@
 import { conversationHeartbeatMs, modelFailureReasons, thinkingLevels, workspaceLocations, type ConversationSnapshot } from '@pipal/core/contracts';
+import { createContext } from 'svelte';
 import { apiPath } from './api.ts';
+
+// An approval can appear in the parent chat or in an expanded delegate's own stream.
+export const [getConversationResync, setConversationResync] = createContext<() => void>();
+
+// Give the stream time to deliver an accepted action before requesting a fresh baseline.
+export function onMissingUpdate(refresh?: () => void, pending?: () => boolean) {
+  if (!refresh || (pending && !pending())) return;
+  const timer = window.setTimeout(() => { if (!pending || pending()) refresh(); }, 1000);
+  return () => window.clearTimeout(timer);
+}
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -269,7 +280,7 @@ export function watchConversation(id: string, apply: (snapshot: ConversationSnap
     refreshPending: () => document.hidden || recovery?.notice !== undefined,
     resync() {
       // Even a tab's freshly opened connection can hang before its baseline.
-      // Allow one replacement for an accepted send, without bypassing a pending retry.
+      // Allow one replacement for an accepted action, without bypassing a pending retry.
       if (stream && !document.hidden && !recovery?.requested) reconnect(0, true);
     }
   });

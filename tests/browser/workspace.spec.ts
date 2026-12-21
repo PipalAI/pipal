@@ -1,4 +1,4 @@
-import { openWorkspace, send, streamSnapshot } from './actions.ts';
+import { openWorkspace, send, silenceFirstStream, streamSnapshot } from './actions.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { lastMessage } from '../faux.ts';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
@@ -281,6 +281,8 @@ test('shows a delegated task approval in the sidebar and parent chat without ope
     await expect(page.getByRole('status').filter({ hasText: /^Check the directory. needs approval for bash\.$/ })).toBeAttached();
     // The request arrives with the parent chat's own stream.
     expect(streams.size).toBe(1);
+    // The approval in the parent must recover even if only the child stream stays healthy.
+    await silenceFirstStream(page);
     await page.goto(new URL('chats/new', host.url).href);
     if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
     const waiting = page.getByRole('link', { name: /Ask Developer to check the directory.*Needs approval/ });
