@@ -273,9 +273,9 @@ export class ChatWorkspace {
       const result = await api<ConversationSummary>('conversations/' + id + '?summary=1', 'PATCH', patch);
       if (session !== this.#session) return false;
       if (result?.id !== id || !validSummary(result)) throw new Error('Invalid conversation update.');
-      // Streaming text leaves the row intact. Never replace a newer edit after navigation.
+      // Once the stream has seen this workspace revision, it may already reflect newer approvals.
       const row = this.byId.get(id);
-      if (row === before || patch.location !== undefined) this.remember(result);
+      if (row === before || (result.workspaceRevision ?? 0) > (row?.workspaceRevision ?? 0)) this.remember(result);
       else if (patch.pinned !== undefined && owner === this.active && row && row.pinnedAt === before?.pinnedAt) {
         this.remember({ ...row, pinnedAt: result.pinnedAt });
       }

@@ -1071,7 +1071,8 @@ test('switches workspaces in one conversation, keeps the draft and history and r
     await expect(chip).toBeEnabled();
     await expect(page.locator('[data-pipal-region="header"] .workspace-chip')).toBeVisible();
     await expect(page.locator('[data-pipal-region="composer"] .workspace-chip')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /^Runtime settings/ })).toHaveAccessibleName(/YOLO/);
+    const runtime = page.getByRole('button', { name: /^Runtime settings/ });
+    await expect(runtime).toHaveAccessibleName(/YOLO/);
     await message.fill('My unsent draft');
     await chip.click();
     await dialog.getByRole('radio', { name: 'This machine' }).check();
@@ -1084,13 +1085,25 @@ test('switches workspaces in one conversation, keeps the draft and history and r
     await project.fill('../invalid');
     await expect(switchButton).toBeDisabled();
     await project.fill('My project');
+    // Another tab enables YOLO after the switch clears approvals but before the PATCH reply arrives.
+    const endpoint = url.replace('/chats/', '/api/v1/conversations/');
+    await page.route(endpoint + '?summary=1', async route => {
+      const response = await route.fetch();
+      await expect(chip).toHaveAccessibleName('Workspace, This machine · My project');
+      await expect(runtime).not.toHaveAccessibleName(/YOLO/);
+      const headers = { Origin: new URL(host.url).origin };
+      await expect(await page.request.patch(endpoint, { headers, data: { yolo: true, workspaceRevision: 1 } })).toBeOK();
+      await expect(runtime).toHaveAccessibleName(/YOLO/);
+      await route.fulfill({ response });
+    }, { times: 1 });
     await switchButton.click();
+    await expect(message).toBeEditable();
     await expect(chip).toHaveAccessibleName('Workspace, This machine · My project');
     await expect(chip).toBeInViewport({ ratio: 1 });
     expect(await chip.locator('span').first().evaluate(label => label.scrollWidth <= label.clientWidth)).toBe(true);
     await expect(page).toHaveURL(url);
     await expect(message).toHaveValue('My unsent draft');
-    await expect(page.getByRole('button', { name: /^Runtime settings/ })).not.toHaveAccessibleName(/YOLO/);
+    await expect(runtime).toHaveAccessibleName(/YOLO/);
     const change = page.getByText('Workspace changed from Docker to This machine · My project.', { exact: true });
     await expect(change).toBeVisible();
     await page.reload();
