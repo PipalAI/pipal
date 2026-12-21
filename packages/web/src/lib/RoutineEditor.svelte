@@ -62,7 +62,11 @@
   let unchanged = $derived(!!original && !scheduleChanged);
   // A paused routine keeps its pause when saved, so its preview shows what resuming now would schedule.
   const paused = original?.state === 'paused';
-  let preview = $state<{ at: number; zone: string } | null>(null);
+  const dateOptions = {
+    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+  } as const;
+  let preview = $state.raw<{ times: number[]; zone: string } | null>(null);
+  let expanded = $state(false);
   let issue = $state('');
   let serviceIssue = $derived(condition && !serviceNamePattern.test(condition.name));
   let canSave = $derived(!!name.trim() && !!prompt.trim() && !!(preview || unchanged) && !serviceIssue);
@@ -74,8 +78,8 @@
     const candidate = schedule;
     issue = '';
     preview = null;
-    if (unchanged) {
-      if (original?.nextRunAt) preview = { at: original.nextRunAt, zone: candidate.timezone };
+    if (unchanged && !paused) {
+      if (original?.nextRunAt) preview = { times: [original.nextRunAt], zone: candidate.timezone };
       return;
     }
     const missing = !candidate.timezone ? 'Choose a timezone.'
@@ -86,8 +90,8 @@
     const signal = getAbortSignal();
     const timer = setTimeout(async () => {
       try {
-        const result = await api<{ nextRunAt: number }>('routines/preview', 'POST', candidate, signal);
-        if (!signal.aborted) preview = { at: result.nextRunAt, zone: candidate.timezone };
+        const { nextRunAt, following = [] } = await api<{ nextRunAt: number; following?: number[] }>('routines/preview', 'POST', candidate, signal);
+        if (!signal.aborted) preview = { times: [nextRunAt, ...following], zone: candidate.timezone };
       } catch (error) {
         if (!signal.aborted && !handleUnauthorized(error)) issue = (error instanceof Error && error.message) || 'Could not preview this schedule.';
       }
@@ -136,11 +140,27 @@
     {/if}
     </div>
     {#if issue}<p class="error" role="alert">{issue}</p>
-    {:else if preview !== null}<div class="preview" role="status"><Icon name="calendar"/><span>{paused ? 'If resumed now' : condition ? 'Next check' : 'Next run'}</span>
-      <time datetime={new Date(preview.at).toISOString()}>{new Intl.DateTimeFormat(undefined, {
-        timeZone:preview.zone, weekday:'short', month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
-      }).format(preview.at)}</time></div>
-    {:else if !unchanged}<p class="preview" role="status">Checking schedule…</p>{/if}
+    {:else if preview !== null}
+      {const scheduled = $derived(new Intl.DateTimeFormat(undefined, { ...dateOptions, timeZone: preview.zone }))}
+      {const local = $derived(new Intl.DateTimeFormat(undefined, dateOptions))}
+      <div class="preview">
+        <div role="status">
+          <span><Icon name="calendar"/>{paused ? 'If resumed now' : condition ? 'Next check' : 'Next run'}</span>
+          <div>
+            {#each expanded ? preview.times : preview.times.slice(0, 1) as at}
+              {const when = $derived(scheduled.format(at))}
+              {const here = $derived(local.format(at))}
+              <time datetime={new Date(at).toISOString()}>{when}{#if here !== when}<span>Your time · {here}</span>{/if}</time>
+            {/each}
+          </div>
+        </div>
+        {#if preview.times.length > 1}
+          <button type="button" aria-expanded={expanded} onclick={() => expanded = !expanded}>
+            {expanded ? 'Show less' : condition ? 'More checks' : 'More runs'}
+          </button>
+        {/if}
+      </div>
+    {:else if !unchanged || paused}<p class="preview" role="status">Checking schedule…</p>{/if}
     <div class="buttons"><button type="button" onclick={cancel}>Cancel</button>
       <button class="primary" disabled={!canSave}>{original ? 'Save changes' : frequency === 'once' ? 'Schedule message' : 'Create routine'}</button>
     </div>
@@ -162,10 +182,16 @@
   .fields { display:flex; flex-wrap:wrap; gap:.65rem; }
   .fields label { flex:1 1 7.5rem; }
   .fields label:has(select,input[type=time],input[type=datetime-local]) { flex-basis:max-content; }
-  .preview { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:.5rem; row-gap:.15rem; font-size:.78rem; }
-  .preview :global(svg) { align-self:center; color:var(--pipal-accent); width:.95rem; }
+  .preview { display:flex; align-items:start; gap:.5rem; font-size:.78rem; }
+  .preview [role=status] { display:flex; flex:1; align-items:start; flex-wrap:wrap; column-gap:.5rem; row-gap:.25rem; }
+  .preview [role=status] > span { display:flex; align-items:center; gap:.5rem; }
+  .preview :global(svg) { color:var(--pipal-accent); width:.95rem; }
   .preview span,p.preview { color:var(--muted); }
-  .preview time { font-weight:550; }
+  .preview time { display:block; font-weight:550; }
+  .preview time span { display:block; font-weight:400; }
+  .preview time + time { margin-top:.4rem; }
+  .preview button { color:var(--pipal-accent); background:transparent; border:0; padding:.35rem; margin:-.35rem; }
+  @media(pointer:coarse) { .preview button { min-height:44px; margin-block:-.75rem; } }
   .error { margin:0; }
   .buttons { display:flex; justify-content:flex-end; gap:.5rem; padding-top:.9rem; border-top:1px solid var(--line); }
   .buttons button { min-height:2.3rem; padding:.4rem .85rem; font-size:.85rem; }

@@ -2843,12 +2843,24 @@ test('configures a recurring local service check in a chat', async ({ page, harn
   await dialog.getByLabel('Service name').fill('caddy');
   await dialog.getByLabel('Service scope').selectOption('user');
   await expect(dialog.getByRole('status')).toContainText('Next check');
+  await expect(dialog.locator('time:visible')).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'More checks' }).press('Enter');
+  await expect(dialog.locator('time:visible')).toHaveCount(3);
+  await expect(dialog.getByText(/Your time/)).toHaveCount(0);
+  const otherZone = await page.evaluate(() => new Date().getTimezoneOffset() === -330 ? 'UTC' : 'Asia/Kolkata');
+  await dialog.getByLabel('Timezone').fill(otherZone);
+  await expect(dialog.getByText(/^Your time ·/)).toHaveCount(3);
+  await dialog.getByRole('button', { name: 'Show less' }).click();
+  await expect(dialog.locator('time')).toHaveCount(1);
   await create.click();
   await expect(dialog.getByText('Watching caddy · User service')).toBeVisible();
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(dialog.getByLabel('Run prompt')).toHaveValue('service');
   await expect(dialog.getByLabel('Service name')).toHaveValue('caddy');
   await expect(dialog.getByLabel('Service scope')).toHaveValue('user');
+  // The unchanged schedule keeps its stored next check.
+  await expect(dialog.locator('time')).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: 'More checks' })).toHaveCount(0);
   await dialog.getByLabel('Run prompt').selectOption('schedule');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(dialog.getByText('Next run', { exact: false })).toBeVisible();
@@ -2885,6 +2897,8 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await form.getByLabel('Local time').fill('09:00');
   await form.getByLabel('Timezone').fill('Asia/Kolkata ');
   await expect(form.getByRole('status')).toContainText('Next run');
+  await form.getByRole('button', { name: 'More runs' }).click();
+  await expect(form.locator('time:visible')).toHaveCount(3);
   await form.getByRole('button', { name: 'Create routine' }).click();
   await expect(dialog.getByText('Weekdays at 09:00 · Asia/Kolkata')).toBeVisible();
   const edit = dialog.getByRole('button', { name: 'Edit', exact: true });
@@ -2894,6 +2908,7 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(dialog.getByText('Paused', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Resume' })).toBeFocused();
   await edit.click();
+  await expect(form.getByRole('status')).toContainText('If resumed now');
   await name.fill('My unsaved edit');
   const reload = form.getByRole('button', { name: 'Reload routine' });
   const save = form.getByRole('button', { name: 'Save changes' });
@@ -2938,6 +2953,7 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(time).toHaveValue('09:00');
   // Saving keeps the pause, so the preview shows what resuming now would schedule.
   await expect(form.getByRole('status')).toContainText('If resumed now');
+  await expect(form.getByRole('button', { name: 'More runs' })).toBeVisible();
   await save.click();
   await expect(dialog.getByRole('heading', { name: 'Weekly report' })).toBeVisible();
   await expect(dialog.getByText('Friday at 09:00 · Asia/Kolkata')).toBeVisible();
@@ -2977,6 +2993,7 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await form.getByLabel('Timezone').fill('UTC');
   const then = new Date(Date.now() + 6000).toISOString().slice(0, -1);
   await form.getByLabel('Local date and time').fill(then);
+  await expect(form.locator('time')).toHaveCount(1);
   await form.getByRole('button', { name: 'Schedule message' }).click();
   await expect(dialog.getByRole('heading', { name: 'One-off report' })).toBeVisible();
   const lastRun = async () => (await (await page.request.get(api + '/routines')).json())[0]?.lastRun;

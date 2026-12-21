@@ -737,6 +737,21 @@ it.each(['', '/ai'])('manages routines in their owning chat with authenticated, 
   expect(await (await request('GET', routes)).json()).toEqual([]);
 });
 
+it.each([
+  // The shifted 02:00 runs at 03:00. Dispatch then skips the missing 02:30.
+  ['0,30 2 * * *', 'America/New_York', '2024-03-10T05:00Z', ['2024-03-10T07:00Z', '2024-03-11T06:00Z', '2024-03-11T06:30Z']],
+  ['30 1 * * *', 'America/New_York', '2024-11-02T04:00Z', ['2024-11-02T05:30Z', '2024-11-03T05:30Z', '2024-11-04T06:30Z']],
+  ['30 * * * *', 'America/New_York', '2024-11-03T04:40Z', ['2024-11-03T05:30Z', '2024-11-03T06:30Z', '2024-11-03T07:30Z']],
+  // The parser cannot advance past the half-hour change. Keep the valid prefix.
+  ['0 * * * *', 'Australia/Lord_Howe', '2024-04-06T12:59Z', ['2024-04-06T13:00Z', '2024-04-06T14:00Z']]
+] as const)('previews %s in %s from %s across a clock change', async (expression, timezone, from, expected) => {
+  using clock = vi.spyOn(Date, 'now');
+  clock.mockReturnValue(Date.parse(from));
+  const response = await request('POST', '/routines/preview', { kind: 'cron', expression, timezone });
+  const [nextRunAt, ...following] = expected.map(Date.parse);
+  expect(await response.json()).toEqual({ nextRunAt, following });
+});
+
 it('rejects malformed, unknown and conflicting routine requests with their documented statuses', async () => {
   const { id } = await runtime.create();
   const routes = '/conversations/' + id + '/routines';
@@ -775,7 +790,9 @@ it('rejects malformed, unknown and conflicting routine requests with their docum
     expect([method, path, (await request(method, path, payload, headers)).status]).toEqual([method, path, status]);
   }
   expect(await (await request('POST', '/routines/preview', { ...schedule, timezone: ' Asia/Kolkata ' })).json())
-    .toEqual({ nextRunAt: expect.any(Number) });
+    .toEqual({ nextRunAt: expect.any(Number), following: [expect.any(Number), expect.any(Number)] });
+  expect(await (await request('POST', '/routines/preview', { kind: 'once', localTime: '2099-01-01T09:00', timezone: 'UTC' })).json())
+    .toEqual({ nextRunAt: Date.parse('2099-01-01T09:00Z') });
   expect(await (await request('GET', routes)).json()).toMatchObject([{ id: created.id, name: 'Report', state: 'active' }]);
 });
 
