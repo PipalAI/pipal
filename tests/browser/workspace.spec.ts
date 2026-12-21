@@ -163,7 +163,7 @@ test('approves an isolated command and saves the per-chat YOLO setting', async (
     const headers = { Origin: new URL(host.url).origin };
     await expect(await page.request.patch(endpoint, { headers, data: { yolo: false } })).toBeOK();
     await expect(badge).toHaveCount(0);
-    await page.route(endpoint, async route => {
+    await page.route(endpoint + '?summary=1', async route => {
       const response = await route.fetch();
       await expect(await page.request.patch(endpoint, { headers, data: { yolo: true } })).toBeOK();
       await expect(badge).toBeVisible();
