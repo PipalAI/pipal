@@ -1,7 +1,7 @@
 import type { ConversationPatch, ConversationSnapshot, ConversationSummary, Delegation, WorkspaceChoice } from '@pipal/core/contracts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { Transcript } from './transcript.svelte';
-import { onMissingUpdate, watchConversation } from './watch-conversation';
+import { onMissingUpdate, validSummary, watchConversation } from './watch-conversation';
 import { api, ApiError } from './api';
 import { ChatRuntime } from './chat-runtime.svelte';
 import { Drafts } from './drafts';
@@ -244,13 +244,19 @@ export class ChatWorkspace {
   saveConversation = async (id: string, patch: ConversationPatch) => {
     const owner = this.active;
     const session = this.#session;
-    const before = owner.current;
+    const before = this.byId.get(id);
     owner.busy = true;
     this.error = '';
     try {
       const result = await api<ConversationSummary>('conversations/' + id + '?summary=1', 'PATCH', patch);
       if (session !== this.#session) return false;
-      if (id !== this.active.id || this.active.current === before || patch.location !== undefined) this.remember(result);
+      if (result?.id !== id || !validSummary(result)) throw new Error('Invalid conversation update.');
+      // Streaming text leaves the row intact. Never replace a newer edit after navigation.
+      const row = this.byId.get(id);
+      if (row === before || patch.location !== undefined) this.remember(result);
+      else if (patch.pinned !== undefined && owner === this.active && row && row.pinnedAt === before?.pinnedAt) {
+        this.remember({ ...row, pinnedAt: result.pinnedAt });
+      }
       if (patch.model) {
         const draft = this.drafts.get(id);
         if (draft) this.drafts.set(id, { ...draft, settings: { model: result.model, thinkingLevel: result.thinkingLevel } });
@@ -259,7 +265,7 @@ export class ChatWorkspace {
       if (owner === this.active && id === owner.id && patch.archived !== undefined) {
         this.archived = result.archived;
         this.#write(id, true);
-      } else if (id !== this.active.id && this.search.trim()) this.searchRevision++;
+      } else if (id !== this.active.id && patch.pinned === undefined && this.search.trim()) this.searchRevision++;
       return true;
     } catch (e) {
       if (owner === this.active) this.report(e);

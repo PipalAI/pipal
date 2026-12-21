@@ -3,7 +3,7 @@
   import { MediaQuery } from 'svelte/reactivity';
   import { innerHeight } from 'svelte/reactivity/window';
   import { conversationHeartbeatMs, searchQueryLimit } from '@pipal/core/contracts';
-  import type { ConversationSearchResult, ConversationSummary } from '@pipal/core/contracts';
+  import type { ConversationPatch, ConversationSearchResult, ConversationSummary } from '@pipal/core/contracts';
   import { getUnauthorizedHandler, request } from './api';
   import { chatPath, type ChatWorkspace } from './chat-workspace.svelte';
   import { chatClock, chatDate, gregorian } from './dates';
@@ -52,9 +52,17 @@
   let previousSearch = '';
   let lastSearchableEntry = $derived(current?.messages.at(-1)?.id);
   let currentTitle = $derived(current?.title);
-  let visible: (ConversationSummary & Partial<ConversationSearchResult>)[] = $derived(
-    chatQuery ? searchResults : rows.filter(row => row.archived === archived)
-  );
+  let visible: (ConversationSummary & Partial<ConversationSearchResult>)[] = $derived.by(() => {
+    if (chatQuery) return searchResults;
+    const pins: ConversationSummary[] = [];
+    const recent: ConversationSummary[] = [];
+    for (const row of rows) {
+      if (row.archived !== archived) continue;
+      if (!archived && row.pinnedAt !== undefined) pins.push(row);
+      else recent.push(row);
+    }
+    return pins.length ? pins.sort((a, b) => b.pinnedAt! - a.pinnedAt!).concat(recent) : recent;
+  });
   // Keep the full list for search and duplicate titles. Mount rows in batches, starting
   // when the sidebar first appears, and keep them when a phone drawer closes.
   const batchSize = 100;
@@ -71,12 +79,12 @@
     if (limit < visible.length && nav.scrollHeight - nav.scrollTop - nav.clientHeight < 200) limit += batchSize;
   }
 
-  let historyGroups = $derived.by(() => {
-    const rows = visible.slice(0, limit);
-    if (chatQuery || archived) return [{ label: chatQuery ? 'Search results' : 'Archived', rows }];
-    return Array.from(Map.groupBy(rows, row => row.createdAt >= today ? 'Today' : 'Earlier'),
-      ([label, rows]) => ({ label, rows }));
-  });
+  function group(row: ConversationSummary) {
+    if (chatQuery) return 'Search results';
+    if (archived) return 'Archived';
+    if (row.pinnedAt !== undefined) return 'Pinned';
+    return row.createdAt >= today ? 'Today' : 'Earlier';
+  }
   let duplicateFormat = $derived.by(() => {
     const titles = Map.groupBy(visible, row => row.title);
     if (titles.size === visible.length) return () => undefined;
@@ -161,6 +169,16 @@
     return () => clearTimeout(timer);
   });
 
+  async function save(id: string, patch: ConversationPatch) {
+    const saved = await workspace.saveConversation(id, patch);
+    // Pinning leaves the ranking and snippets intact, so reuse the open search.
+    if (saved && chatQuery && patch.pinned !== undefined) {
+      const pinnedAt = workspace.byId.get(id)?.pinnedAt;
+      searchResults = searchResults.map(hit => hit.id === id ? { ...hit, pinnedAt } : hit);
+    }
+    return saved;
+  }
+
   function openChatLink(event: MouseEvent, row: ConversationSummary, hash: string) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -209,32 +227,32 @@
   </div>
   <nav id="sidebar-conversations" aria-label="Conversations" aria-busy={chatQuery && searchStatus === 'loading' ? true : undefined}
     onscroll={loadOnApproach} onfocusin={loadOnApproach}>
-    {#each historyGroups as group (group.label)}
-      <h2 class="list-heading">{group.label}</h2>
-      {#each group.rows as row (row.id)}
-        {const format = $derived(duplicateFormat(row))}
-        {const created = $derived(format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) })}
-        {const hash = $derived(row.snippet && row.messageId ? '#message-' + row.messageId : '')}
-        <div class="chat-row">
-          <a href={chatPath(row.id) + hash} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
-            aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row, hash)}>
-            <span class="nav-heading">
-              <span class="nav-title">{row.title}</span>
-              {#if created}
-                <time class="nav-time" datetime={new Date(row.createdAt).toISOString()} title={created.full}
-                  aria-label={created.full}>{created.label}</time>
-              {/if}
-            </span>
-            {#if row.id === selected && selectedApproval !== undefined ? selectedApproval : waiting.has(row.id)}
-              <span class="nav-approval">Needs approval</span>
+    {#each visible.slice(0, limit) as row, i (row.id)}
+      {const heading = $derived(group(row))}
+      {#if !i || heading !== group(visible[i - 1])}<h2 class="list-heading">{heading}</h2>{/if}
+      {const format = $derived(duplicateFormat(row))}
+      {const created = $derived(format && { label: format.format(row.createdAt), full: chatTimestamp.format(row.createdAt) })}
+      {const hash = $derived(row.snippet && row.messageId ? '#message-' + row.messageId : '')}
+      <div class="chat-row">
+        <a href={chatPath(row.id) + hash} title={created ? row.title + '\n' + created.full : row.title} aria-current={row.id === selected ? 'page' : undefined}
+          aria-disabled={busy || undefined} tabindex={busy ? -1 : undefined} onclick={event => openChatLink(event, row, hash)}>
+          <span class="nav-heading">
+            <span class="nav-title">{row.title}</span>
+            {#if created}
+              <time class="nav-time" datetime={new Date(row.createdAt).toISOString()} title={created.full}
+                aria-label={created.full}>{created.label}</time>
             {/if}
-            {#if row.snippet}<span class="nav-snippet">{row.snippet}</span>{/if}
-          </a>
-          <SidebarChatActions {row} {busy} created={created?.full} running={row.id === selected && running}
-            routines={() => openChatRoutines(row)}
-            save={patch => workspace.saveConversation(row.id, patch)} />
-        </div>
-      {/each}
+          </span>
+          {#if row.id === selected && selectedApproval !== undefined ? selectedApproval : waiting.has(row.id)}
+            <span class="nav-approval">Needs approval</span>
+          {/if}
+          {#if row.snippet}<span class="nav-snippet">{row.snippet}</span>{/if}
+        </a>
+        <SidebarChatActions row={chatQuery && row.id === selected && current ? workspace.byId.get(row.id) ?? row : row}
+          {busy} created={created?.full} running={row.id === selected && running}
+          routines={() => openChatRoutines(row)}
+          save={patch => save(row.id, patch)} />
+      </div>
     {/each}
     {#if limit && visible.length > limit}
       <button onclick={() => limit += batchSize}>Show more chats</button>

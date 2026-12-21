@@ -15,6 +15,7 @@
     chevron: 'm9 6 6 6-6 6',
     check: 'm5 12 4 4L19 6',
     action: 'M13 2 4 14h7l-1 8 10-13h-8z',
+    pin: 'm14 3 7 7-2 2-1-1-5 5v4l-9-9h4l5-5-1-1zM8.5 15.5 3 21',
     archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
     calendar: 'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M7 14h3m4 0h3',
     plus: 'M12 5v14M5 12h14',

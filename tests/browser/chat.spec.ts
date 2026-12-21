@@ -2217,13 +2217,55 @@ test('Tab leaves Chat options without covering the next chat or taking its focus
   const actions = history.getByRole('group', {name:'Chat options'});
   await trigger.press('Enter');
   await expect(actions.getByRole('button', {name:'Rename'})).toBeVisible();
-  for (const name of ['Rename', 'Routines', 'Archive']) {
+  for (const name of ['Rename', 'Pin', 'Routines', 'Archive']) {
     await page.keyboard.press('Tab');
     await expect(actions.getByRole('button', {name})).toBeFocused();
   }
   await page.keyboard.press('Tab');
   await expect(history.getByRole('link').nth(1)).toBeFocused();
   await expect(actions).toBeHidden();
+});
+
+test('keeps pinned chats above recents without disturbing search, focus or the open draft', async ({ page, harness, isMobile, message }) => {
+  const [first, second, active] = await seedChats(page.request, harness, ['Old notes', 'More notes', 'Latest notes']);
+  await page.goto(harness.url + '/chats/' + active.id);
+  await message.fill('Keep my draft');
+  const nav = page.getByRole('navigation', { name: 'Conversations' });
+  const links = nav.getByRole('link');
+  const pins = nav.getByRole('heading', { name: 'Pinned' });
+  const toggle = async (title: string, action: 'Pin' | 'Unpin') => {
+    const options = nav.getByRole('button', { name: 'Options for ' + title });
+    await options.press('Enter');
+    await nav.getByRole('button', { name: action, exact: true }).press('Enter');
+    await expect(options).toBeFocused();
+  };
+  if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
+  await expect(pins).toHaveCount(0);
+  await toggle(first.title, 'Pin');
+  await expect(pins).toBeVisible();
+  await expect(links).toHaveText([first.title, active.title, second.title]);
+  await toggle(second.title, 'Pin');
+  await page.reload();
+  if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
+  await expect(links).toHaveText([second.title, first.title, active.title]);
+  // An inactive chat changed in another tab. Use its fresh search result.
+  await expect(await page.request.patch(harness.url + '/api/v1/conversations/' + first.id, {
+    headers: { Origin: harness.origin }, data: { pinned: false },
+  })).toBeOK();
+  const search = page.getByRole('searchbox', { name: 'Search chats' });
+  await search.fill('notes');
+  await expect(pins).toHaveCount(0);
+  await expect(links).toHaveText([active.title, second.title, first.title]);
+  await toggle(first.title, 'Pin');
+  await toggle(first.title, 'Unpin');
+  await search.clear();
+  await expect(links).toHaveText([second.title, active.title, first.title]);
+  await toggle(second.title, 'Unpin');
+  await expect(pins).toHaveCount(0);
+  await expect(links).toHaveText([active.title, second.title, first.title]);
+  if (isMobile) await page.getByRole('button', { name: 'Close navigation' }).click();
+  await expect(page).toHaveURL(harness.url + '/chats/' + active.id);
+  await expect(message).toHaveValue('Keep my draft');
 });
 
 test('sidebar actions manage another chat without leaving the open conversation', async ({page,harness,isMobile,message}) => {

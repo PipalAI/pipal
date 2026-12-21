@@ -96,13 +96,17 @@ const liveTools = list(shape({
   name: string, callId: optional(string), status: string, output: string, approval: optional(approval)
 }));
 const liveSearches = optional(list(search));
-const snapshotHeader = shape({
+const summaryFields = {
   title: string, archived: boolean, pinnedAt: optional(index), model: string, createdAt: Number.isFinite,
-  thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
+  thinkingLevel: nullable(oneOf(...thinkingLevels)),
+  project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
+  workspaceRevision: optional(index), workspaceUnavailable: optional(flag), yolo: optional(flag)
+};
+export const validSummary = shape(summaryFields);
+const snapshotHeader = shape({
+  ...summaryFields, before: optional(index), error: optional(string),
   runId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
   steering: optional(shape({ inputId: string, queued: list(shape({ id: string, text: string })) })),
-  project: optional(string), location: optional(oneOf(...workspaceLocations, 'none')),
-  workspaceRevision: optional(index), workspaceUnavailable: optional(flag), yolo: optional(flag),
   contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),
   partial: string, status: oneOf('idle', 'running', 'failed', 'stopped')
 });

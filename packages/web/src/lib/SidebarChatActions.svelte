@@ -72,11 +72,13 @@
     if (!await save(patch)) return;
     await tick();
     if (panel?.matches(':popover-open')) dismiss();
+    else if (patch.pinned !== undefined && trigger?.isConnected && document.activeElement === document.body) trigger.focus();
     else if (!trigger?.isConnected && document.activeElement === document.body) {
       const next = nav?.querySelector<HTMLElement>('a[aria-current="page"]') ?? nav?.querySelector<HTMLElement>('a[href]')
         ?? nav?.parentElement?.querySelector<HTMLInputElement>('input[type="search"]');
-      next?.focus({ preventScroll:true });
+      next?.focus({ preventScroll:patch.pinned === undefined });
     }
+    if (patch.pinned !== undefined && trigger === document.activeElement) trigger.scrollIntoView({ block: 'nearest' });
   }
 </script>
 
@@ -102,6 +104,9 @@
   {:else if open}
     {#if created}<small>{created}</small>{/if}
     <button class="action" type="button" onclick={rename} disabled={busy}><Icon name="pencil" />Rename</button>
+    <button class="action" type="button" disabled={busy} onclick={() => apply({ pinned: row.pinnedAt === undefined })}>
+      <Icon name="pin" />{row.pinnedAt === undefined ? 'Pin' : 'Unpin'}
+    </button>
     <button class="action" type="button" aria-haspopup="dialog" onclick={() => { dismiss(); routines(); }} disabled={busy}><Icon name="calendar" />Routines</button>
     <button class="action" type="button" onclick={() => apply({archived:!row.archived})} disabled={busy || running}>
       <Icon name="archive" />{row.archived ? 'Restore' : 'Archive'}
