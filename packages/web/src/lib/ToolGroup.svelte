@@ -40,7 +40,7 @@
 {/if}
 
 <style>
-  .tool-group > summary { gap:.45rem; min-height:2.25rem; }
+  summary { gap:.45rem; }
   summary:hover { background:var(--tint); }
   strong { flex:none; font-weight:550; color:var(--pipal-foreground); }
   .names { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

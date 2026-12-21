@@ -1233,7 +1233,7 @@ test('keeps successful commands on one line with their output and arguments avai
   await expect(summary.locator('.success')).toBeVisible();
 });
 
-test('groups consecutive tool rounds and starts a new row after assistant prose', async ({page,harness}) => {
+test('groups consecutive tool rounds and starts a new row after assistant prose', async ({page,harness,isMobile}) => {
   const [snapshot] = await seedChats(page.request, harness, ['System health']);
   const calls = ['system_overview', 'top_processes', 'top_processes'].map((name, index) => ({
     id:'call-' + index, name, arguments:'{}'
@@ -1262,6 +1262,11 @@ test('groups consecutive tool rounds and starts a new row after assistant prose'
   await toggle.click();
   const rows = group.locator('.tool-activity');
   await expect(rows.locator('summary .tool')).toHaveText(['system_overview · completed', 'top_processes · failed']);
+  if (isMobile) {
+    for (const heading of await group.locator('.activity-heading').all()) {
+      expect((await heading.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+  }
   await rows.nth(1).locator(':scope > summary').click();
   await expect(rows.nth(1).locator(':scope > pre')).toHaveText('Process lookup timed out');
   await expect(rows.nth(1).locator(':scope > pre')).toBeVisible();
@@ -1549,7 +1554,7 @@ test('preserves selection and code controls when the running reply is saved', as
   }), original)).toEqual({retained:true, focused:true, selected:true, scrollLeft:80, wrapping:['false','true']});
 });
 
-test('shows live search actions and restores the saved steps and sources on reload', async ({page,harness}) => {
+test('shows live search actions and restores the saved steps and sources on reload', async ({page,harness,isMobile}) => {
   const [snapshot] = await seedChats(page.request, harness, ['Search activity']);
   snapshot.status = 'running';
   snapshot.messages = [{id:'1', role:'user', text:'Find the Pi docs.'}];
@@ -1565,6 +1570,7 @@ test('shows live search actions and restores the saved steps and sources on relo
   const activity = page.locator('.search-activity');
   await expect(activity.locator('.preview').filter({hasText:'pi-durable documentation'})).toBeVisible();
   await expect(activity.getByText('running', {exact:true})).toBeVisible();
+  if (isMobile) expect((await activity.locator('.call-heading').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(page.getByText('read_file · running', {exact:true})).toBeVisible();
   searches[0].queries = ['pi-durable documentation', 'pi-durable examples'];
   searches[0].status = 'completed';

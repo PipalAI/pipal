@@ -74,7 +74,7 @@
 
 <style>
   .tool-activity { line-height:1.5; overflow-wrap:anywhere; }
-  .tool-activity > summary { gap:.5rem; min-height:2.25rem; }
+  .activity-heading { gap:.5rem; }
   summary:hover { background:var(--tint); }
   .arguments summary:focus-visible, pre:focus-visible { outline-offset:-2px; }
   .caret { flex:none; color:var(--muted); }

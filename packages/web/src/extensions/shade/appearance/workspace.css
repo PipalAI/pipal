@@ -71,7 +71,7 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 
 /* Conversation type and rhythm, including delegated and streaming responses. */
 :root[data-shade-size] .work { --thread-width:48rem; }
-:root[data-shade-size] .transcript-flow { --entry-gap:1.1rem; --activity-gap:.5rem; }
+:root[data-shade-size] .transcript-flow { --entry-gap:1.1rem; --activity-gap:.5rem; --activity-height:max(36px,var(--shade-control)); }
 :root[data-shade-size] .transcript-flow > article.user:not(:first-child) { margin-block-start:1.5rem; }
 :root[data-shade-size] [data-pipal-region="transcript"] article { font-size:var(--shade-text); line-height:var(--shade-leading); letter-spacing:0; }
 :root[data-shade-size] [data-pipal-region="transcript"] .bubble {
@@ -102,7 +102,7 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] [data-pipal-region="transcript"] pre { font-size:var(--shade-code); line-height:1.65; padding:.875rem 1rem; }
 :root[data-shade-size] [data-pipal-region="transcript"] pre code { font-size:inherit; }
 :root[data-shade-size] .thread :is(.tool-activity,.tool-group,.search-activity,.delegation) { font-size:var(--shade-ui); line-height:1.5; }
-:root[data-shade-size] .thread .activity-heading { min-height:max(36px,var(--shade-control)); font-size:var(--shade-ui); }
+:root[data-shade-size] .thread .activity-heading { font-size:var(--shade-ui); }
 :root[data-shade-size] .thread .activity-heading:not(.call-heading) { padding:.4rem .7rem; }
 :root[data-shade-size] .thread .activity-heading.compact { font-size:var(--shade-meta); }
 :root[data-shade-size] .activity-heading > :is(.statuses,.group-status) { font-size:var(--shade-meta); }
