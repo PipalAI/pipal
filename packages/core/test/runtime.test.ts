@@ -982,9 +982,10 @@ it('reads saved search activity and marks unfinished searches interrupted', asyn
 });
 
 it('keeps a Pi-only conversation private while it runs and across restart', async () => {
+  const { options } = switchingFixture();
   using harnessOpen = vi.spyOn(Harness, 'open');
   const started = Promise.withResolvers<void>();
-  let runtime = await open({ mockResponse: async (_, options) => {
+  let runtime = await open({ ...options, mockResponse: async (_, options) => {
     started.resolve();
     await waitForAbort(options?.signal);
     return fauxAssistantMessage('Stopped.');
@@ -995,10 +996,14 @@ it('keeps a Pi-only conversation private while it runs and across restart', asyn
   }, BACKGROUND_CONTEXT);
   const job = await internal.submit({ type: 'input', content: 'Internal task' }, BACKGROUND_CONTEXT);
   await started.promise;
+  const locations = options.workspaceApproval.locations;
+  const preferences = { revision: 1, enabled: ['local' as const], defaultLocation: 'local' as const };
+  vi.spyOn(locations, 'save').mockResolvedValue({ ...locations.settings(), ...preferences });
+  await runtime.setWorkspaceSettings(preferences);
   await expect(runtime.get(String(internal.id))).rejects.toMatchObject({ status: 404 });
   await runtime.close();
 
-  runtime = await open({ dataDir: roots[0] });
+  runtime = await open({ ...options, dataDir: roots[0] });
   const reopened: Harness = await harnessOpen.mock.results[1].value;
   const pending = await reopened.submission(job.id, BACKGROUND_CONTEXT);
   expect((await pending!.wait(BACKGROUND_CONTEXT)).status).toBe('done');

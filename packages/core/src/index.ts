@@ -11,7 +11,7 @@ import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
   type InboxItem, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
-  type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type ToolSlot, type Tx,
+  type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type TaskInspection, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
@@ -1216,11 +1216,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       .finally(unsubscribeLocations).finally(() => index?.close()).finally(() => providers.close()).finally(release);
     return closed;
   }
-  async function interruptLocations(disabled: readonly WorkspaceLocation[]) {
+  async function interruptLocations(disabled: readonly WorkspaceLocation[], tasks?: readonly TaskInspection[]) {
     if (!disabled.length) return;
-    const { tasks } = await harness.inspect(context);
-    // Include independent delegated tasks even when their parent is idle.
+    // Include independent delegates, but never create a Pipal chat for an extension's private conversation.
+    tasks ??= (await harness.inspect(context)).tasks;
     const chats = new Set(tasks.map(task => task.record.conversationId));
+    for (const id of chats) if (!await harness.snapshot(Chat, id, context)) chats.delete(id);
+    if (!chats.size) return;
     const runs = await harness.commit(async tx => {
       const result: [ConversationId, TaskId][] = [];
       for (const id of chats) {
@@ -1256,20 +1258,20 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return write;
   }
   try {
-    if (locations) {
-      unsubscribeLocations = locations.subscribe?.(notifyLocations);
-      const preferences = locations.settings();
-      // A restart may have interrupted a save after persistence but before cancelling parked calls.
-      await interruptLocations(workspaceLocations.filter(id => !preferences.enabled.includes(id)));
-    }
+    unsubscribeLocations = locations?.subscribe?.(notifyLocations);
     await exclusive(async () => {
       const { tasks, submissions } = await harness.inspect(context);
-      await routines.recover(harness, tasks, restartLimit);
       const queued = new Set<ConversationId>();
       for (const input of submissions) {
         track(input);
         if (input.type === 'input' && input.status === 'queued') queued.add(input.conversationId);
       }
+      if (locations) {
+        // A restart may have interrupted a save after persistence but before cancelling parked calls.
+        const preferences = locations.settings();
+        await interruptLocations(workspaceLocations.filter(id => !preferences.enabled.includes(id)), tasks);
+      }
+      await routines.recover(harness, tasks, restartLimit);
       // A Pi extension can own conversations outside Pipal. Open only existing chat documents.
       // Abort overdue tasks before resuming the scheduler.
       for (const id of budgets.keys()) {
