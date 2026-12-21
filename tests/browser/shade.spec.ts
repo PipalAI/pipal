@@ -333,6 +333,28 @@ test('restores Quote on return to a selection and discards the previous quote im
   await expect(message).toHaveValue('> Paragraph 31\n\n');
 });
 
+test('saves one note on retry after a lost response and scrolling the selection out of view', async ({ page, harness }) => {
+  await openWorkspace(page, harness);
+  await send(page, 'Example\n\n```text\nwide ' + 'x'.repeat(450) + '\n```');
+  const endpoint = harness.url + '/api/v1/extensions/shade/notes';
+  await page.route(endpoint, async route => {
+    await route.fetch();
+    await route.abort();
+  }, { times: 1 });
+  const code = page.locator('.transcript .markdown pre');
+  await code.scrollIntoViewIfNeeded();
+  await code.locator('code').evaluate(n => getSelection()!.setBaseAndExtent(n.firstChild!, 0, n.firstChild!, 4));
+  const save = page.getByRole('button', { name: 'Save note', exact: true });
+  await save.click();
+  await expect(page.locator('.save-clip [role=alert]')).toBeVisible();
+  await code.evaluate(n => n.scrollLeft = n.scrollWidth);
+  await expect(save).toBeHidden();
+  await code.evaluate(n => n.scrollLeft = 0);
+  await save.click();
+  await expect(page.getByRole('textbox', { name: 'Note', exact: true })).toHaveValue('```text\nwide\n```');
+  expect((await (await page.request.get(endpoint)).json()).total).toBe(1);
+});
+
 test('saving a selection preserves tables, code and the link to the source message', async ({ page, harness }) => {
   await openWorkspace(page, harness);
   const text = 'Remember this\n\n| Step | Command |\n| --- | --- |\n| Test | `pnpm test` |\n\n```bash\npnpm build  # Build the UI\n```';

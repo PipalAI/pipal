@@ -17,8 +17,11 @@
   let returnFocus = null;
 
   const dates = new Intl.DateTimeFormat(undefined, { month:'short', day:'numeric' });
+  const transcript = () => document.querySelector('[data-pipal-region="transcript"]');
   const portal = element => {
-    document.body.append(element);
+    // Put Quote before the composer in tab order. Focusing the composer clears the selection.
+    if (element.localName === 'dialog') document.body.append(element);
+    else transcript()?.after(element);
     return () => element.remove();
   };
 
@@ -270,11 +273,10 @@
 
   let tracking = false;
   function selectionChanged() {
-    if (clipBusy) return;
     clip = null;
     const selection = document.getSelection();
     tracking = selection && !selection.isCollapsed
-      && document.querySelector('[data-pipal-region="transcript"]')?.contains(selection.anchorNode);
+      && transcript()?.contains(selection.anchorNode);
     if (tracking) reposition();
     else clearTimeout(clipTimer);
   }
@@ -296,18 +298,22 @@
   }
 
   async function clipSelection() {
-    if (!clip || clipBusy || busy) return;
+    if (!clip || clipBusy || busy || clip.conversationId !== context.conversationId) return;
     clipBusy = true;
     const captured = clip;
     captured.id ??= crypto.randomUUID();
     try {
       const saved = await request('', { method:'POST', payload:{ id:captured.id, body:captured.body, source:captured.source } });
+      if (disposed || clip !== captured || captured.conversationId !== context.conversationId) return;
       document.getSelection()?.removeAllRanges();
       clip = null;
       await enter('note', { record:saved });
     } catch (cause) {
-      clip = { ...captured, error:cause.message };
-    } finally { clipBusy = false; }
+      if (clip === captured) clip = { ...captured, error:cause.message };
+    } finally {
+      clipBusy = false;
+      if (!disposed) reposition();
+    }
   }
 
   async function revisit() {
@@ -483,7 +489,7 @@
     onpointerdown={gripStart} onpointermove={gripMove} onpointerup={() => remember('width', String(width))}></div>
 {/snippet}
 
-{#if clip && clip.conversationId === context.conversationId}
+{#if clip && !clip.hidden && clip.conversationId === context.conversationId}
   <div {@attach portal} class="save-clip" style:--x={clip.left + 'px'} style:top={clip.top + 'px'}>
     {#if context.canEditDraft}
       <button type="button" disabled={clipBusy} title="Quote in reply" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote</button>

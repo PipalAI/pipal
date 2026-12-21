@@ -26,14 +26,18 @@ function linkTarget(node, attribute) {
 // composer shouldn't leave controls floating over unrelated content.
 function placement(range, transcript) {
   const bounds = transcript.getBoundingClientRect();
-  const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
-  const visible = rect => rect.width && rect.height && rect.bottom > top && rect.top < bottom;
+  const common = range.commonAncestorContainer;
+  const element = common.nodeType === 1 ? common : common.parentElement;
+  const box = element?.closest('pre,.table-scroll')?.getBoundingClientRect() ?? bounds;
+  const top = Math.max(0, bounds.top, box.top), bottom = Math.min(innerHeight, bounds.bottom, box.bottom);
+  const left = Math.max(0, bounds.left, box.left), right = Math.min(innerWidth, bounds.right, box.right);
+  const visible = r => r.width && r.height && r.bottom > top && r.top < bottom && r.right > left && r.left < right;
   const rects = range.getClientRects();
   const last = Array.prototype.findLast.call(rects, visible);
   if (!last) return null;
   const first = Array.prototype.find.call(rects, visible);
   return {
-    left: last.right,
+    left: Math.min(right, last.right),
     top: Math.max(8, Math.min(innerHeight - 52, first.top > 56 ? first.top - 52 : last.bottom + 4))
   };
 }
@@ -49,7 +53,8 @@ export function captureSelection(conversationId, previous) {
   // A scroll or resize keeps the markup of the current selection.
   if (previous && previous.conversationId === conversationId) {
     const point = placement(range, transcript);
-    return point && { ...previous, ...point };
+    // Retain the retry ID when a selection scrolls out of sight.
+    return { ...previous, ...point, hidden: !point };
   }
   const flow = transcript.querySelector(':scope > .transcript-flow');
   if (!flow) return null;
