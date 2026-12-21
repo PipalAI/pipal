@@ -42,6 +42,22 @@ function placement(range, transcript) {
   };
 }
 
+// Only ancestors of an endpoint can be partially selected. Record their
+// child boundaries once, so clipping a word skips the rest of a long reply.
+function selectedChildren(range, transcript) {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const first = new Map([[startContainer, startContainer.childNodes[startOffset]]]);
+  const after = new Map([[endContainer, endContainer.childNodes[endOffset]]]);
+  for (let n = startContainer; n !== transcript; n = n.parentNode) first.set(n.parentNode, n);
+  for (let n = endContainer; n !== transcript; n = n.parentNode) after.set(n.parentNode, n.nextSibling);
+
+  return function* (parent) {
+    let child = first.has(parent) ? first.get(parent) : parent.firstChild;
+    const stop = after.get(parent);
+    for (; child && child !== stop; child = child.nextSibling) yield child;
+  };
+}
+
 // Keep the original ancestors so a partial selection in a code block, table
 // or nested list retains its Markdown structure and fence language.
 export function captureSelection(conversationId, previous) {
@@ -57,15 +73,11 @@ export function captureSelection(conversationId, previous) {
     return { ...previous, ...point, hidden: !point };
   }
   const flow = transcript.querySelector(':scope > .transcript-flow');
-  if (!flow) return null;
-  // Walk just the selected siblings, even when the range spans several messages.
-  let row = range.startContainer;
-  if (!flow.contains(row)) row = flow.firstChild;
-  else if (row === flow) row = flow.childNodes[range.startOffset];
-  while (row && row.parentNode !== flow) row = row.parentNode;
+  if (!flow || !range.intersectsNode(flow)) return null;
+  const children = selectedChildren(range, transcript);
   const parts = [];
   let gap = 0, point;
-  for (; row && range.intersectsNode(row); row = row.nextSibling) {
+  for (const row of children(flow)) {
     if (row.nodeType !== 1) continue;
     if (row.classList.contains('history-gap')) gap = parts.length;
     if (!row.matches(rows)) continue;
@@ -75,17 +87,19 @@ export function captureSelection(conversationId, previous) {
     // as an empty table cell) even when none of its content was selected.
     let hasContent = false;
     const text = toMarkdown(row, {
+      children,
       skip: node => {
-        if ((node !== row && !range.intersectsNode(node)) || node.matches(skip) || closedDetailsBody(node)) return true;
+        if (node.matches(skip) || closedDetailsBody(node)) return true;
         const { display, visibility } = getComputedStyle(node);
         if (display === 'none' || visibility !== 'visible') return true;
         if (node.matches('img,hr')) hasContent = true;
         return false;
       },
-      text: (node, end = node.length) => {
-        if (!range.intersectsNode(node) || closedDetailsBody(node)) return '';
+      text: (node, end) => {
+        // Only the checkbox probe reads a node outside the selected children.
+        if (closedDetailsBody(node) || (end !== undefined && !range.intersectsNode(node))) return '';
         const selected = node.nodeValue.slice(node === range.startContainer ? range.startOffset : 0,
-          node === range.endContainer ? Math.min(end, range.endOffset) : end);
+          node === range.endContainer ? Math.min(end ?? node.length, range.endOffset) : end);
         if (selected.trim()) hasContent = true;
         return selected;
       }
@@ -147,18 +161,21 @@ const tidy = (text) => text.split("\n").map((line) => line.replace(/[ \t]+/g, " 
  * @template T
  * @param {T} root
  * @param {{
+ *   children?: (element: T) => Iterable<Node>,
  *   skip?: (element: T) => boolean,
  *   text?: (node: { nodeValue: string }, end?: number) => string,
  * }} [options]
  */
-export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nodeValue ?? "").slice(0, end) } = {}) {
+export function toMarkdown(root, {
+  children = n => n.childNodes, skip = () => false, text = (n, end) => (n.nodeValue ?? "").slice(0, end)
+} = {}) {
   const tag = (n) => n.nodeName?.toUpperCase();
   const gone = (n) => n.nodeType === 1 && (DROP.has(tag(n)) || n.getAttribute("hidden") !== null || skip(n));
   const isBlock = (n) => n.nodeType === 1 && BLOCK.has(tag(n));
 
   function contents(n, literal = false) {
     let out = "";
-    for (const child of n.childNodes) out += inline(child, literal);
+    for (const child of children(n)) out += inline(child, literal);
     return out;
   }
 
@@ -201,7 +218,7 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
       if (p) out.push(p);
       para = "";
     };
-    for (const c of n.childNodes) {
+    for (const c of children(n)) {
       if (isBlock(c)) {
         if (gone(c)) continue;
         flush();
@@ -239,7 +256,7 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
   function codeBlock(pre) {
     const body = contents(pre, true).replace(/^\n+/, "").trimEnd();
     if (!body) return [];
-    const code = Array.from(pre.childNodes).find((c) => c.nodeType === 1 && tag(c) === "CODE");
+    const code = Array.from(pre.childNodes).find(c => tag(c) === "CODE");
     const classes = `${(code ?? pre).getAttribute("class") ?? ""} ${pre.getAttribute("class") ?? ""}`;
     const toolbar = pre.previousElementSibling;
     const pipalLanguage = toolbar?.classList.contains("code-bar") ? toolbar.firstElementChild?.textContent : "";
@@ -280,15 +297,21 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
 
   function list(n) {
     const ordered = tag(n) === "OL";
-    let number = Number.parseInt(n.getAttribute("start") ?? "1", 10);
-    if (!Number.isFinite(number)) number = 1;
+    let number;
     const items = [];
-    for (const c of n.childNodes) {
+    for (const c of children(n)) {
       if (c.nodeType !== 1) continue;
       const name = tag(c);
-      // Items keep their numbers when the selection starts partway down.
+      // A partial selection starts after earlier items, including hidden ones.
+      if (ordered && number === undefined) {
+        number = Number.parseInt(n.getAttribute("start"), 10);
+        if (!Number.isFinite(number)) number = 1;
+        for (let p = c.previousElementSibling; p; p = p.previousElementSibling) {
+          if (tag(p) === "LI") number++;
+        }
+      }
       const marker = ordered ? `${number}. ` : "- ";
-      if (name === "LI") number += 1;
+      if (ordered && name === "LI") number++;
       if (gone(c)) continue;
       if (name === "LI") {
         const item = listItem(c, marker);
@@ -308,13 +331,17 @@ export function toMarkdown(root, { skip = () => false, text = (n, end) => (n.nod
     const separator = [];
     let firstColumn = Infinity;
     const collect = (parent) => {
-      for (const c of parent.childNodes) {
+      for (const c of children(parent)) {
         if (c.nodeType !== 1 || gone(c)) continue;
         const name = tag(c);
         if (name === "TR") {
-          const cells = Array.from(c.childNodes).filter((d) => tag(d) === "TD" || tag(d) === "TH");
           const row = [];
-          for (const [i, cell] of cells.entries()) {
+          // A selection can start partway through the first row.
+          let column;
+          for (const cell of children(c)) {
+            if (tag(cell) !== "TD" && tag(cell) !== "TH") continue;
+            column ??= cell.cellIndex ?? 0;
+            const i = column++;
             if (gone(cell)) continue;
             row[i] = oneLine(contents(cell)).replace(/\|/g, "\\|");
             separator[i] ??= delimiters.get(cell.getAttribute("align")?.toLowerCase()) ?? "---";

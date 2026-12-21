@@ -128,3 +128,29 @@ test('captures attachment names without embedding private upload URLs or PDF con
     </article>`, '');
   expect((await clip(page, 'intro', 0, 'end', 6)).body).toBe('Compare\n\n- map.png\n- report.pdf\n\nPlease');
 });
+
+test('clips a long reply without checking every sibling and keeps list and column offsets', async ({ page }) => {
+  await fixture(page, `
+    <article data-message-id="1"><ol start="7">
+      <li hidden>Hidden</li><li>Earlier</li><li>☐ <strong id="task">Keep this</strong></li>
+    </ol><table>
+      <tr><td>First</td><td id="second">Second</td><td>Third</td></tr>
+      <tr><td id="last">Last</td><td>Skip</td><td>Skip</td></tr>
+    </table>${'<p>Unselected</p>'.repeat(200)}</article>`, '');
+  const result = await page.evaluate(async () => {
+    const { captureSelection } = await import(new URL('/notes/capture.js', location.href).href);
+    const select = (a: string, b: string) => {
+      getSelection()!.setBaseAndExtent(document.getElementById(a)!.firstChild!, 0, document.getElementById(b)!.firstChild!, 4);
+      return captureSelection().body;
+    };
+    const original = Range.prototype.intersectsNode;
+    let checks = 0;
+    Range.prototype.intersectsNode = function (node) { checks++; return original.call(this, node); };
+    try {
+      return { task: select('task', 'task'), table: select('second', 'last'), checks };
+    } finally { Range.prototype.intersectsNode = original; }
+  });
+  expect(result.task).toBe('9. [ ] **Keep**');
+  expect(result.table).toBe('|  | Second | Third |\n| --- | --- | --- |\n| Last |  |  |');
+  expect(result.checks).toBeLessThan(40);
+});
