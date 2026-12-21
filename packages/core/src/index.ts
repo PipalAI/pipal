@@ -5,11 +5,10 @@ import { addAbortListener } from 'node:events';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT as context, createContextKey, withAbortSignal, withContextValue, type Context } from '@earendil-works/chord/context';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
-import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { attachmentMessage, sameAttachments, type PreparedAttachment } from './attachments.ts';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDoc, defineDocFamily,
+  AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, configure, createRegistry, defineDoc, defineDocFamily,
   type InboxItem, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type TaskInspection, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -29,7 +28,7 @@ import { apiProviders } from './api-models.ts';
 import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, selectedModel, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
   AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, isAttachmentInput, messages, resumableTask, snapshot, summary,
-  topLevelPages, type SpecialistRequests
+  topLevelPages, transcriptPageSize, type SpecialistRequests
 } from './view.ts';
 import { acquireStoreLock } from './store-lock.ts';
 import { createSessionInfoReader } from './session-info.ts';
@@ -41,7 +40,7 @@ import { taskFaultEvent } from './fault-log.ts';
 import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type RoutineServiceCheck } from './routines.ts';
 import { routineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
-import { readAssistant } from './message-delivery.ts';
+import { createAutoTitles } from './auto-titles.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -63,8 +62,6 @@ interface SubmitOptions {
   prepare?(ids: readonly string[], supportsImages: boolean): Promise<readonly PreparedAttachment[]>;
 }
 
-// Pi loads model content, including image bytes, for every entry in a transcript window.
-const transcriptPageSize = 24;
 // One indexed receipt per keyed creation, written in the same commit as the chat.
 const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string; location?: WorkspaceChoice; defaultYolo?: true }, null>({
   kind: 'pipal.chat-creation', scope: 'session', family: true, version: 1,
@@ -803,7 +800,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // Capture this edit before a concurrent request can reverse it.
       return { switched: modelChanged, row: await chatSummary(tx, conv.id, meta) };
     }, context);
-    if (switched || patch.title !== undefined || patch.archived) titleRequests.get(conv.id)?.abort();
+    if (switched || patch.title !== undefined || patch.archived) titles.cancel(conv.id);
     // A routine created while the chat was being archived is paused too.
     if (patch.archived && !scheduled && await hasRoutines(harness, conv.id)) await conv.commit(pause, context);
     return row;
@@ -849,11 +846,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     line = result.catch(() => {});
     return result;
   }
+  const titles = createAutoTitles(providers.generateTitle, () => !!closed);
   // All inputs in one chat share its deadline. A queued steer can outlive the
   // original submission, so keep the timer until the last receipt settles.
-  type Send = { requestId: string; entry?: EntryId; title?: { conv: Conversation; model: ReturnType<typeof getModel> } };
+  type Send = { requestId: string; entry?: EntryId; onAnswer?: ReturnType<typeof titles.forInput> };
   const sending = createContextKey<Send>('pipal.send');
-  type Budget = { inputs: Map<SubmissionId, Send['title']>; timer?: { at: number; cancel(): void } };
+  type Budget = { inputs: Map<SubmissionId, Send['onAnswer']>; timer?: { at: number; cancel(): void } };
   const budgets = new Map<ConversationId, Budget>();
   // Admission also counts Pi-only conversations and queued writes, which have no Pipal deadline.
   const pending = new Map<SubmissionId, ConversationId>();
@@ -972,43 +970,6 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }).catch(() => { /* Store errors end the harness. */ }), Math.max(1, at - clock.now()));
     budget.timer = { at, cancel };
   }
-  const titleRequests = new Map<ConversationId, AbortController>();
-  async function updateTitle(conv: Conversation, answerId: EntryId, entry: EntryId, model: ReturnType<typeof getModel>) {
-    const modelId = `${model.provider}/${model.id}`;
-    const job = await conv.commit(async tx => {
-      const meta = await tx.doc(Chat, conv.id);
-      if (meta.autoTitleTurns === undefined || meta.autoTitleTurns >= 5) return;
-      const { assistant, cutoff } = await readAssistant(tx, answerId);
-      if (!assistant || cutoff) return;
-      const turn = ++meta.autoTitleTurns;
-      if (meta.archived || (turn !== 1 && turn !== 5)) return;
-      if (selectedModel(await tx.doc(AgentDoc, conv.id)) !== modelId) return;
-      const answer = contentText(assistant.content).trim();
-      if (!answer) return;
-      // End at this prompt so even a long tool run can't push it out of the window.
-      const { items } = await tx.scanEntries({ conversationId: conv.id, maxEntryId: entry }, turn === 1 ? 1 : transcriptPageSize);
-      const prompts = messages(items.filter(e => UserEntry.is(e) || AttachmentMessage.is(e)).slice(0, 5).reverse())
-        .map(m => m.text.slice(0, 600));
-      return { turn, title: meta.title, prompts, answer: answer.slice(0, 800) };
-    }, context);
-    if (!job || closed) return;
-    // Provider setup can still be pending when the chat becomes idle and the user switches models.
-    const request = new AbortController();
-    titleRequests.get(conv.id)?.abort();
-    titleRequests.set(conv.id, request);
-    const candidate = await providers.generateTitle(model, job.title, job.prompts, job.answer, request.signal).finally(() => {
-      if (titleRequests.get(conv.id) === request) titleRequests.delete(conv.id);
-    });
-    if (!candidate || closed || request.signal.aborted) return;
-    await conv.commit(async tx => {
-      const meta = await tx.doc(Chat, conv.id);
-      // A rename removes the counter, even if the user saved identical text.
-      if (!meta.archived && meta.autoTitleTurns === job.turn && selectedModel(await tx.doc(AgentDoc, conv.id)) === modelId) {
-        meta.title = candidate;
-      }
-    }, context);
-  }
-
   function track(input: SubmissionRecord, source?: Context) {
     const { conversationId, id } = input;
     const unsettled = input.status === 'queued' || input.status === 'placed';
@@ -1027,7 +988,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         // A Pi write can place a retained input after its timer has fired.
         if (input.status !== 'placed' || budget.timer) return;
       } else {
-        budget.inputs.set(id, own?.title);
+        budget.inputs.set(id, own?.onAnswer);
         budgets.set(conversationId, budget);
       }
       // Check external admissions without creating a chat for a private Pi conversation.
@@ -1038,16 +999,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if ((await harness.snapshot(Chat, conversationId, context))?.deadline) await checkRunDeadline(conversationId);
       });
     } else if (current) {
-      const title = current.inputs.get(id);
+      const onAnswer = current.inputs.get(id);
       if (!current.inputs.delete(id)) return;
       if (!current.inputs.size) {
         current.timer?.cancel();
         budgets.delete(conversationId);
       }
       if (input.status === 'unanswered' && input.entry) void exclusive(() => discardStrandedInputs(conversationId));
-      if (title && input.type === 'input' && input.status === 'done') {
-        void Promise.resolve().then(() => updateTitle(title.conv, input.answer, input.entry, title.model))
-          .catch(() => { /* Keep the current title. */ });
+      if (onAnswer && input.type === 'input' && input.status === 'done') {
+        void Promise.resolve().then(() => onAnswer(input))
+          .catch(() => { /* Best-effort work after settlement. */ });
       }
     }
   }
@@ -1254,9 +1215,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
         const id = await place({ content, entry, requestId });
-        if (meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux' && !requiresInteractiveSession(model.provider)) {
-          send.title = { conv, model };
-        }
+        send.onAnswer = titles.forInput(conv, model, meta, text);
         return { id, fresh: true, deadline: meta.deadline };
       }, withContextValue(sending, send, context));
       if (!result.fresh) return result;

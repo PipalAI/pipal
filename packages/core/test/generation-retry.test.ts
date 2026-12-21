@@ -148,7 +148,7 @@ it('titles only the first and fifth successful exchanges, without tools or dupli
   runtime = await createRuntime({ dataDir, openaiModel: 'gpt-5-mini', hostedSearchEnabled: true });
   const { id } = await runtime.create({ title: 'Hello', autoTitle: true });
   for (let turn = 1; turn <= 6; turn++) {
-    const prompt = turn === 1 ? 'Hello' : 'Planting question ' + turn;
+    const prompt = 'Planting question ' + turn;
     await runtime.submit(id, prompt, String(turn));
     if (turn === 1) await runtime.submit(id, prompt, String(turn));
     await vi.waitFor(async () => {
@@ -161,7 +161,8 @@ it('titles only the first and fifth successful exchanges, without tools or dupli
     expect(JSON.stringify(body)).toContain('KEEP');
     expect(JSON.stringify(body.input)).toContain('April planting advice');
   }
-  expect(JSON.stringify(requests[6].body.input)).toContain('Planting question 5');
+  expect(JSON.stringify(requests[6].body.input).match(/Planting question \d/g))
+    .toEqual(['Planting question 1', 'Planting question 2', 'Planting question 3', 'Planting question 4', 'Planting question 5']);
   expect((await runtime.get(id)).messages).toHaveLength(12);
 });
 
