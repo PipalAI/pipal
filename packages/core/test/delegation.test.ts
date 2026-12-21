@@ -59,6 +59,7 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
     return results.length ? done(input + ' answer') : tool('hold', { key: input });
   } });
   const parent = await runtime.create({ thinkingLevel: 'off' });
+  expect(await runtime.search('answer')).toEqual([]);
   await runtime.submit(parent.id, 'parallel', 'parallel');
   await vi.waitFor(() => expect([...hold.active].sort()).toEqual(['A', 'B']));
   const state = await finished(runtime, parent.id);
@@ -82,6 +83,8 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   hold.release('B');
   await vi.waitFor(async () => expect((await runtime.get(parent.id)).delegations?.[1].status).toBe('completed'));
   expect(hold.completed.has('B')).toBe(true);
+  // The live search index must keep the child's answer out of top-level history.
+  expect(await runtime.search('answer')).toEqual([]);
   expect((await runtime.sessionInfo(parent.id)).specialists?.count).toBe(2);
 });
 

@@ -5,13 +5,13 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { CompactionEntry, ResetEntry, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness } from '@earendil-works/pi-durable';
 import { formatMessageText } from './contracts.ts';
 import { Chat } from './chat.ts';
-import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, readPages, topLevelPages } from './view.ts';
+import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, chatPageSize, readPages, topLevelPages } from './view.ts';
 
 const resultLimit = 50;
 const rankBatch = 1024;
 const hitMarker = '\u0001';
 type Titles = Map<ConversationId, string>;
-type Generation = { chats?: Titles; detach(): void };
+type Generation = { chats?: Titles; dirty: Set<ConversationId>; detach(): void };
 
 function excerpt(fragment: string) {
   const text = fragment.replaceAll(hitMarker, '');
@@ -140,46 +140,66 @@ function createScope(harness: Harness, archived: boolean) {
     if (last !== undefined) coverage.set(chat, last);
   }
 
-  // A write during a scan invalidates its destination too. Watch only while a
-  // scan can be reused, and never retain whole chat documents in the index.
+  // Keep up to one page of changed IDs. Invalidate the whole generation if
+  // writes overtake a refresh or the backlog exceeds one page.
   let current: Generation | undefined;
   function generation(): Generation {
     if (current) return current;
+    const dirty = new Set<ConversationId>();
     const observation = harness.observeCommits({
       advance({ changes }) {
-        if (changes.some(change => change.type === 'entry' || change.type === 'conversation' ||
-            ('record' in change && change.record.kind === Chat.definition.kind))) {
+        for (const change of changes) {
+          const id = change.type === 'entry' ? change.value.conversationId
+            : change.type === 'conversation' ? change.value.id
+            : 'record' in change && change.record.kind === Chat.definition.kind ? change.conversationId : undefined;
+          if (id === undefined) continue;
+          dirty.add(id);
+          if (current?.chats && dirty.size <= chatPageSize) continue;
           current = undefined;
           observation.detach();
+          return;
         }
       },
       end() { current = undefined; }
     });
-    return current = { detach: () => observation.detach() };
+    return current = { dirty, detach: () => observation.detach() };
   }
 
-  async function search(query: string, signal?: AbortSignal) {
+  async function search(query: string, signal?: AbortSignal): Promise<Map<ConversationId, ReturnType<typeof hit> | null>> {
     // Cold scans already yield between pages. Give queued cancellations a turn on warm searches too.
     if (current?.chats) await setImmediate();
     signal?.throwIfAborted();
     const cache = generation();
     let chats = cache.chats;
-    if (!chats) {
-      chats = new Map();
-      for await (const page of topLevelPages(harness, signal)) {
+    if (!chats || cache.dirty.size) {
+      const dirty = chats && cache.dirty;
+      const pages = dirty ? [Array.from(dirty, id => ({ id }))] : topLevelPages(harness, signal);
+      cache.chats = undefined;
+      chats ??= new Map();
+      let added = false;
+      for await (const page of pages) {
         const ids: ConversationId[] = [];
         for (const { id } of page) {
           const meta = await harness.snapshot(Chat, id, context);
-          if (meta?.archived !== archived) continue;
-          chats.set(id, meta.title.toLowerCase());
-          ids.push(id);
+          if (meta?.archived === archived) {
+            if (dirty && !chats.has(id)) {
+              // Top-level scans already exclude delegated children.
+              if (await harness.commit(async tx => (await tx.conversation(id))?.owner, context)) continue;
+              added = true;
+            }
+            chats.set(id, meta.title.toLowerCase());
+            ids.push(id);
+          } else chats.delete(id);
         }
         if (ids.length) await update(ids, signal);
       }
       signal?.throwIfAborted();
+      // A concurrent commit can touch both refreshed and skipped chats. Retry once with a full scan.
+      if (dirty && current !== cache) return search(query, signal);
       // A chat that left this scope must also leave its BM25 corpus.
       const moved = new Set<ConversationId>();
-      for (const id of coverage.keys()) if (!chats.has(id)) moved.add(id);
+      for (const id of dirty ?? coverage.keys()) if (!chats.has(id) && coverage.has(id)) moved.add(id);
+      cache.dirty.clear();
       if (moved.size && moved.size === coverage.size) {
         // Reset a fully vacated index without retokenizing every deleted message or retaining its pages.
         db.exec('DROP TABLE transcript; VACUUM; ' + schema);
@@ -192,6 +212,8 @@ function createScope(harness: Harness, archived: boolean) {
         for (const rowid of rows) owners.delete(rowid);
         for (const id of moved) coverage.delete(id);
       }
+      // A new or restored chat can belong anywhere among title matches.
+      if (added) chats = new Map([...chats].sort(([a], [b]) => b - a));
       cache.chats = chats;
     }
     const needle = query.toLowerCase();

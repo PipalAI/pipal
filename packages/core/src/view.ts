@@ -121,10 +121,12 @@ export async function* readPages<T>(read: (cursor?: Cursor) => Promise<Page<T, C
   signal?.throwIfAborted();
 }
 
+export const chatPageSize = 100;
+
 /** Top-level conversations, newest first. Delegated children have an owner. */
 export async function* topLevelPages(harness: Harness, signal?: AbortSignal) {
   const pages = readPages(cursor =>
-    harness.commit(tx => tx.scanConversations({ order: 'descending' }, 100, cursor), BACKGROUND_CONTEXT), signal);
+    harness.commit(tx => tx.scanConversations({ order: 'descending' }, chatPageSize, cursor), BACKGROUND_CONTEXT), signal);
   for await (const items of pages) yield items.filter(row => !row.owner);
 }
 
