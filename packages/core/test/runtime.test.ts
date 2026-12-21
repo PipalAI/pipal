@@ -1546,6 +1546,29 @@ it('retrieves remembered questions from transcripts saved before the first searc
   expect(await runtime.search('")):*')).toEqual([]);
 });
 
+it('reuses the context estimate across reopened watches until a new entry arrives', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const runtime = await open();
+  const { id } = await runtime.create();
+  const other = await runtime.create();
+  const harness: Harness = await harnessOpen.mock.results[0].value;
+  const chat = await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT);
+  using read = vi.spyOn(Object.getPrototypeOf(chat) as Conversation, 'context');
+  // A reply with no usage needs Pi's active context, even on a fresh SQLite watch.
+  const append = (id: string, text: string) => harness.commit(tx => tx.appendEntry(Number(id) as ConversationId, {
+    kind: 'pi.assistant', model: [fauxAssistantMessage(text)]
+  }), BACKGROUND_CONTEXT);
+  await append(id, 'First');
+  await append(other.id, 'A longer reply in another chat.');
+  const first = (await settled(runtime, id)).contextWindow;
+  expect((await settled(runtime, other.id)).contextWindow.used).toBeGreaterThan(first.used);
+  expect((await settled(runtime, id)).contextWindow).toEqual(first);
+  expect(read).toHaveBeenCalledTimes(2);
+  await append(id, 'Another reply');
+  expect((await settled(runtime, id)).contextWindow.used).toBeGreaterThan(first.used);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 it('retains idle Pi contexts for one minute', async () => {
   using harnessOpen = vi.spyOn(Harness, 'open');
   await open();

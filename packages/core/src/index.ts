@@ -464,14 +464,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return requests;
   }
-  // Streaming revisions share immutable entries. Reuse their measurement while only live output changes.
-  const measurements = new WeakMap<EntryRecord, Awaited<ReturnType<typeof measureContext>>>();
+  // Reopening a watch reads fresh objects for the same immutable entries. Keep
+  // just the counters for recent entry IDs, never the entries or their attachments.
+  const measurements = new Map<EntryId, Awaited<ReturnType<typeof measureContext>>>();
   async function readSnapshot(conv: Conversation, meta: Metadata, view: ConversationView, requests?: SpecialistRequests, transcript?: ChatMessage[]) {
     const tail = view.entries.at(-1);
-    let measured = tail && measurements.get(tail);
+    let measured = tail && measurements.get(tail.id);
     if (tail && !measured) {
       measured = await measureContext(conv, view.entries, tail.id);
-      measurements.set(tail, measured);
+      measurements.set(tail.id, measured);
+      if (measurements.size > 64) measurements.delete(measurements.keys().next().value!);
     }
     const ref = (view.docs['pi.agent'] as AgentState).model;
     const limit = ref && providers.recordedModel(ref.provider, ref.modelId)?.contextWindow;
