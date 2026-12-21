@@ -159,13 +159,18 @@ async function convert(path: string, vision: boolean): Promise<PdfPart[]> {
   try {
     const document = await loading.promise;
     if (document.numPages > maxPages) throw new PdfInputError('PDFs can have up to 12 pages. Try fewer pages.');
+    const labels = await document.getPageLabels();
     let characters = 0, imageBytes = 0;
     const parts: PdfPart[] = [];
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number);
       const text = await pageText(page, maxText - characters);
       characters += text.length;
-      parts.push({ type: 'text', text: `Page ${number}\n${text || '[No selectable text on this page.]'}` });
+      // PDF viewers can show a different page identifier, such as iv or A-7.
+      const label = labels?.[number - 1];
+      const note = label && label.length <= 64 && label !== String(number) && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(label)
+        ? ` (label ${JSON.stringify(label)})` : '';
+      parts.push({ type: 'text', text: `Page ${number}${note}\n${text || '[No selectable text on this page.]'}` });
       if (vision) {
         const image = await renderPage(page);
         if (imageOmitted) {

@@ -14,9 +14,11 @@ async function convertPdf(data: Buffer, vision: boolean) {
 }
 
 // Build a small real PDF with a standard font, page contents, and a cross-reference table.
-function pdf(...pages: string[]) {
+const pdf = (...pages: string[]) => pdfWithCatalog('', ...pages);
+
+function pdfWithCatalog(catalog: string, ...pages: string[]) {
   const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Catalog /Pages 2 0 R ' + catalog + ' >>',
     `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ')}] >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
   ];
@@ -46,6 +48,15 @@ it('extracts selectable text and preserves page order for text-only models', asy
   expect(parts).toEqual([
     { type: 'text', text: 'Page 1\nHello Pipal' },
     { type: 'text', text: 'Page 2\n[No selectable text on this page.]' }
+  ]);
+});
+
+it('keeps viewer page labels alongside physical numbers and omits redundant or unsafe labels', async () => {
+  const labels = '/PageLabels << /Nums [0 << /S /r >> 1 << /P (A-) /S /D /St 7 >> 2 << /S /D /St 3 >> ' +
+    '3 << /P (Split\\nline) >> 4 << /P (' + 'a'.repeat(65) + ') >>] >>';
+  const parts = await convertPdf(pdfWithCatalog(labels, textPage, textPage, graphic, graphic, graphic), false);
+  expect(parts.map(part => part.type === 'text' && part.text.split('\n')[0])).toEqual([
+    'Page 1 (label "i")', 'Page 2 (label "A-7")', 'Page 3', 'Page 4', 'Page 5'
   ]);
 });
 
