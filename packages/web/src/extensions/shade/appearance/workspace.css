@@ -71,7 +71,7 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 
 /* Conversation type and rhythm, including delegated and streaming responses. */
 :root[data-shade-size] .work { --thread-width:48rem; }
-:root[data-shade-size] .transcript-flow { --entry-gap:1.1rem; --activity-gap:.5rem; --activity-height:max(36px,var(--shade-control)); }
+:root[data-shade-size] .transcript-flow { --entry-gap:1.1rem; --activity-height:max(36px,var(--shade-control)); }
 :root[data-shade-size] .transcript-flow > article.user:not(:first-child) { margin-block-start:1.5rem; }
 :root[data-shade-size] [data-pipal-region="transcript"] article { font-size:var(--shade-text); line-height:var(--shade-leading); letter-spacing:0; }
 :root[data-shade-size] [data-pipal-region="transcript"] .bubble {
@@ -88,14 +88,13 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
   p { margin:.8em 0; }
   :is(ul,ol) { margin:.6em 0 .9em; padding-inline-start:1.6rem; }
   li { margin:.35em 0; }
-  :is(h1,h2,h3,h4,h5,h6) { margin:1.4em 0 .55em; line-height:1.35; letter-spacing:0; }
+  :is(h1,h2,h3,h4,h5,h6) { margin:1.4em 0 .55em; letter-spacing:0; }
   h1 { font-size:calc(var(--shade-text) + .375rem); }
   h2 { font-size:calc(var(--shade-text) + .1875rem); }
   h3 { font-size:calc(var(--shade-text) + .0625rem); }
-  :is(h4,h5,h6) { font-size:1em; }
   > :first-child { margin-top:0; }
   > :last-child { margin-bottom:0; }
-  blockquote { margin-inline:0; padding-inline-start:.9em; color:var(--muted); }
+  blockquote { padding-inline-start:.9em; color:var(--muted); }
   table { font-size:var(--shade-code); }
   .code-bar { min-height:var(--shade-control); font-size:var(--shade-meta); }
 }
@@ -120,7 +119,7 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] [data-pipal-region="composer"] { --composer-control:var(--shade-control); }
 :root[data-shade-size] .composer-body { padding:.6rem .75rem; }
 :root[data-shade-size] .new-conversation .composer-body { padding:.9rem 1rem .7rem; }
-:root[data-shade-size] [data-pipal-region="composer"] textarea { font-size:var(--shade-text); line-height:1.6; }
+:root[data-shade-size] [data-pipal-region="composer"] textarea { font-size:var(--shade-text); }
 :root[data-shade-size] :is(.runtime-chip,.workspace-chip) { font-size:var(--shade-meta); }
 :root[data-shade-size] [data-pipal-region="composer"] :is(.attach-files,.send) > svg { width:15px; height:15px; }
 :root[data-shade-size] :is(.runtime-panel,.workspace-chip + .workspace-dialog) { font-size:var(--shade-ui); }
@@ -129,9 +128,8 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 :root[data-shade-size] .runtime-panel :is(select,input) { font-size:var(--shade-ui); min-height:var(--shade-control); }
 
 @media (hover:hover) and (pointer:fine) {
-  :root[data-shade-size] [data-pipal-region="transcript"] article:not(:last-of-type) > .actions { opacity:0; }
-  :root[data-shade-size] [data-pipal-region="transcript"] article:is(:hover,:focus-within):not(:last-of-type) > .actions,
-  :root[data-shade-size] [data-pipal-region="transcript"] article:not(:last-of-type) > .actions:has(.copied,[role="status"]:not(.visually-hidden),:popover-open) { opacity:1; }
+  :root[data-shade-size] [data-pipal-region="transcript"] article:not(:last-of-type,:hover,:focus-within)
+    > .actions:not(:has(.copied,[role="status"]:not(.visually-hidden),:popover-open)) { opacity:0; }
 }
 @media (prefers-reduced-motion:no-preference) {
   :root[data-shade-size] :is(.chat-row,.runtime-chip,.workspace-chip,.sidebar-new,[data-pipal-region="transcript"] .actions) {
@@ -140,10 +138,10 @@ html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta)
 }
 @media (pointer:coarse), (max-width:760px) {
   :root[data-shade-ui-font] { --shade-control:44px; }
-  :root[data-shade-size] :is(.sidebar-new,.sidebar-routines,.chat-search input,.sidebar-foot button,#workspace-navigation > nav a) { min-height:44px; }
-  :root[data-shade-size] [data-pipal-region="transcript"] :is(.actions button,.code-bar button) { min-height:44px; min-width:44px; }
-  :root[data-shade-size] .workspace-chip + .workspace-dialog :is(button,.project-field input,.project-field select) { min-height:44px; }
-  :root[data-shade-size] :is(.workspace-chip + .workspace-dialog .close,.runtime-panel .panel-heading button) { min-width:44px; min-height:44px; }
+  :root[data-shade-size] .workspace-chip + .workspace-dialog {
+    button { min-height:44px; }
+    .close { min-width:44px; }
+  }
 }
 .work.new-conversation:has(.shade-home) [data-pipal-region="transcript"] { scrollbar-gutter:stable both-edges; }
 @media (max-height:36rem) {

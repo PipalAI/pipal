@@ -51,7 +51,7 @@
   .activity-heading :is(.tool,.names) { font-family:var(--pipal-font-mono); font-size:var(--shade-meta); }
   time { font-variant-numeric:tabular-nums; }
 
-  .markdown, #shade-notes .preview {
+  .markdown, :where(#shade-notes) .preview {
     :is(h1,h2,h3) { font-weight:600; letter-spacing:-.02em; }
     strong { font-weight:650; }
     :not(pre) > code { font-size:max(.85em,var(--shade-code)); }

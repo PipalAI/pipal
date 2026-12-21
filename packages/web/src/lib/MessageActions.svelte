@@ -104,5 +104,5 @@
     .full-time { inset:auto; bottom:calc(anchor(top) + .2rem); right:anchor(right); margin:0; position-try-fallbacks:flip-block; }
     .assistant .full-time { right:auto; left:anchor(left); }
   }
-  @media (pointer:coarse) { .actions button { min-width:44px; min-height:44px; } }
+  @media (pointer:coarse), (max-width:760px) { .actions button { min-width:44px; min-height:44px; } }
 </style>
