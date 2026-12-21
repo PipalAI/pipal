@@ -165,11 +165,15 @@ h1,h2,p { margin:0; }
 .markdown :first-child { margin-top:0; }
 .markdown :last-child { margin-bottom:0; }
 .markdown p+p { margin-top:1em; }
+/* Rebalance lines once the reply is saved so earlier words stay still while streaming. */
+.assistant-name ~ .markdown p { text-wrap:pretty; }
+.assistant-name ~ .markdown :is(h1,h2,h3,h4,h5,h6) { text-wrap:balance; }
 .markdown hr { border:0; border-block-start:1px solid var(--line); margin:1.6em 0; }
 .markdown :is(h1,h2,h3,h4,h5,h6) { margin:1.2em 0 .5em; line-height:1.35; }
 .markdown h1 { color:var(--syntax-blue); font-size:1.25em; }
 .markdown h2 { color:var(--syntax-green); font-size:1.15em; }
 .markdown :is(h3,h4,h5,h6) { color:var(--syntax-gold); font-size:1em; }
+.markdown ul { padding-inline-start:1.35em; }
 .markdown li::marker { color:var(--syntax-green); }
 .markdown a { color:var(--pipal-accent); }
 .markdown :not(pre) > code {
@@ -177,7 +181,7 @@ h1,h2,p { margin:0; }
   color:var(--syntax-green); background:color-mix(in srgb, currentColor 6%, var(--pipal-background)); box-decoration-break:clone;
 }
 .markdown a code { color:inherit; }
-.markdown blockquote { border-left:2px solid var(--pipal-accent); padding-left:.8rem; margin-left:0; }
+.markdown blockquote { border-inline-start:2px solid var(--pipal-accent); padding-inline-start:.8rem; margin-inline:0; }
 .markdown .table-scroll { overflow-x:auto; }
 .markdown .table-scroll:not(:first-child) { margin-top:.9rem; }
 .markdown .table-scroll:not(:last-child) { margin-bottom:.9rem; }
