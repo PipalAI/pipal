@@ -32,7 +32,6 @@ export function createWorkers(options: {
   authorize(tx: Tx, parent: ConversationId): Promise<void>;
   prepare(tx: Tx, parentId: ConversationId, parent: Metadata, child: ConversationId, title: string): Promise<void>;
   conversation(id: ConversationId): Promise<Conversation | undefined>;
-  arm(child: Conversation, input: SubmissionId): Promise<void>;
   beginBudget(tx: Tx, child: ConversationId, parent: Metadata): Promise<void>;
   finishWait(parent: ConversationId): Promise<void>;
 }) {
@@ -63,7 +62,6 @@ export function createWorkers(options: {
       start: async (task, runtime, ctx) => {
         const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);
         const child = await options.conversation(stored.child);
-        let input: SubmissionId | undefined;
         await runtime.commit(async tx => {
           const parent = await tx.doc(Chat, task.conversationId);
           const w = record(parent, task.id);
@@ -72,16 +70,14 @@ export function createWorkers(options: {
             await options.authorize(tx, task.conversationId);
             if (!child || !w.prompt) throw new Error('Delegated task assignment is unavailable.');
             await options.beginBudget(tx, w.child, parent);
-            input = await child.admit(tx, { type: 'input', content: w.prompt, requestId: 'delegate:' + key(w),
+            w.submission = await child.admit(tx, { type: 'input', content: w.prompt, requestId: 'delegate:' + key(w),
               whenBusy: 'reject', notify: { taskId: task.id, key: key(w) } });
           } catch (error) {
             return finish(tx, w, 'failed', error instanceof Error ? error.message : 'Delegated task admission failed.');
           }
-          w.submission = input;
           delete w.prompt;
           return { status: 'sleeping', signals: [SubmissionSettled.key(key(w)), Changed.key('cancel-' + key(w))], checkpoint: { phase: 'collect' } };
         }, ctx);
-        if (input && child) await options.arm(child, input);
       },
       collect: async (task, runtime, ctx) => {
         const stored = record(await runtime.snapshot(Chat, task.conversationId, ctx), task.id);

@@ -192,7 +192,6 @@ export function createRoutines(options: {
   writable: (id: string) => Promise<Conversation>;
   exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
   prepare: (conv: Conversation) => Promise<Admit | null>;
-  armDeadline: (conv: Conversation, id: SubmissionId) => Promise<void>;
 }) {
   const Notify = routineNotificationTask(options.notifier);
   // One background alarm per chat. Editing or pausing wakes the superseded alarm, even if the
@@ -221,9 +220,7 @@ export function createRoutines(options: {
           // Only a top-level chat has routines, and it keeps its ownership.
           const conv = (await options.conversation(task.conversationId))!;
           const admit = await options.prepare(conv);
-          let submissionId: SubmissionId | undefined;
           const attempt = (failure?: unknown) => runtime.commit(async tx => {
-            submissionId = undefined;
             const state = await tx.doc(Routines, conv.id);
             if (state.alarm?.id !== task.id) return done;
             const now = runtime.now();
@@ -249,7 +246,7 @@ export function createRoutines(options: {
                 }
                 if (shouldRun) {
                   try {
-                    submissionId = await admit(tx, { id: item.id, name: item.name, prompt, workspace: item.workspace }, scheduledAt);
+                    const submissionId = await admit(tx, { id: item.id, name: item.name, prompt, workspace: item.workspace }, scheduledAt);
                     lastRun = { scheduledAt, submissionId };
                   } catch (error) {
                     // Keep an observed change while waiting for admission, without advancing its baseline.
@@ -277,6 +274,7 @@ export function createRoutines(options: {
               if (lastRun) item.lastRun = lastRun;
               if (options.notifier && lastRun) {
                 // A fresh admission sets live.run here. Reusing a settled receipt after a clock change starts no run.
+                const { submissionId } = lastRun;
                 const run = submissionId && (await tx.doc(LiveDoc, conv.id)).run;
                 const occurrence = run && submissionId && run.inputs.includes(submissionId) ? { run: run.taskId, submission: submissionId }
                   : lastRun.error ? { error: lastRun.error } : undefined;
@@ -301,7 +299,6 @@ export function createRoutines(options: {
             runtime.report(error);
             await attempt(error);
           }
-          if (submissionId) await options.armDeadline(conv, submissionId);
         });
       }
     },

@@ -28,7 +28,7 @@ async function open() {
   const routines = createRoutines({
     conversation: id => harness.conversation(id, context),
     writable: async id => (await harness.conversation(Number(id) as ConversationId, context))!,
-    exclusive: fn => fn(), prepare: async () => null, armDeadline: async () => {}
+    exclusive: fn => fn(), prepare: async () => null
   });
   const registry = createRegistry();
   registry.install({ name: 'test.routine-invocations', tasks: [Invocation] });

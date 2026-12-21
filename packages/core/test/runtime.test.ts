@@ -870,6 +870,31 @@ it('reads saved search activity and marks unfinished searches interrupted', asyn
   expect((await reopened.sessionInfo(id)).messages.toolCalls).toBe(2);
 });
 
+it('keeps a Pi-only conversation private while it runs and across restart', async () => {
+  using harnessOpen = vi.spyOn(Harness, 'open');
+  const started = Promise.withResolvers<void>();
+  let runtime = await open({ mockResponse: async (_, options) => {
+    started.resolve();
+    await waitForAbort(options?.signal);
+    return fauxAssistantMessage('Stopped.');
+  } });
+  const harness: Harness = await harnessOpen.mock.results[0].value;
+  const internal = await harness.createConversation({
+    ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } }
+  }, BACKGROUND_CONTEXT);
+  const job = await internal.submit({ type: 'input', content: 'Internal task' }, BACKGROUND_CONTEXT);
+  await started.promise;
+  await expect(runtime.get(String(internal.id))).rejects.toMatchObject({ status: 404 });
+  await runtime.close();
+
+  runtime = await open({ dataDir: roots[0] });
+  const reopened: Harness = await harnessOpen.mock.results[1].value;
+  const pending = await reopened.submission(job.id, BACKGROUND_CONTEXT);
+  expect((await pending!.wait(BACKGROUND_CONTEXT)).status).toBe('done');
+  expect(await runtime.list()).toEqual([]);
+  await expect(runtime.get(String(internal.id))).rejects.toMatchObject({ status: 404 });
+});
+
 it.each(['plain text', 'attachments'])('replays %s queued behind a retained Pi follow-up', async kind => {
   using harnessOpen = vi.spyOn(Harness, 'open');
   let runtime = await open({ mockResponse: async (_, options) => {
@@ -910,7 +935,9 @@ it('delivers queued steers once, in order, after the current tool round and acro
   const mockResponse: RuntimeOptions['mockResponse'] = ctx => ctx.messages.some(m => m.role === 'toolResult')
     ? fauxAssistantMessage(ctx.messages.filter(m => m.role === 'user').map(inputText).join('/'))
     : fauxAssistantMessage(fauxToolCall('bash', { command: 'check' }), { stopReason: 'toolUse' });
-  const config = { extensions: [extension], agent, workspaceApproval, mockResponse };
+  const clock = manualClock();
+  const timers = vi.spyOn(clock, 'setTimer');
+  const config = { clock, extensions: [extension], agent, workspaceApproval, mockResponse };
   let runtime = await open(config);
   const { id } = await runtime.create();
   const first = await runtime.submit(id, 'check', 'first');
@@ -921,8 +948,11 @@ it('delivers queued steers once, in order, after the current tool round and acro
   expect(receipt).not.toHaveProperty('messageId');
   const duplicate = await steer('short', 'duplicate');
   const french = await steer('French', 'b');
+  expect(timers).toHaveBeenCalledOnce(); // One deadline for the run and all queued inputs.
+  timers.mockClear();
   await runtime.close();
   runtime = await open({ ...config, dataDir: roots[0] });
+  expect(timers).toHaveBeenCalledOnce();
   await expect(runtime.removeSteer((await runtime.create()).id, duplicate.id)).rejects.toMatchObject({ status: 409 });
   await runtime.removeSteer(id, duplicate.id);
   await expect(steer('short', 'duplicate')).rejects.toMatchObject({ status: 409 });

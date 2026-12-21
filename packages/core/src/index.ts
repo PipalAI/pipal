@@ -11,7 +11,7 @@ import { measureContext } from './context-window.ts';
 import {
   AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
   type HarnessInspection, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationView, type ConversationId,
-  type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type TaskId, type ToolSlot, type Tx,
+  type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
@@ -245,7 +245,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     maxWorkers: maxConcurrentRuns, now: clock.now,
     authorize: authorizeDelegate, prepare: prepareChild,
     conversation: id => harness.conversation(id, context),
-    arm, async beginBudget(tx, id, parent) {
+    async beginBudget(tx, id, parent) {
       const meta = await tx.doc(Chat, id);
       meta.timezone = parent.timezone;
       await configure(tx, id, workerSettings(meta));
@@ -256,7 +256,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   registry.install(workers.extension);
   const routines = createRoutines({
     enabled: routinesEnabled, notifier: options.routineNotifier, checkService: options.routineServiceCheck,
-    conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission, armDeadline: arm
+    conversation: id => harness.conversation(id, context), writable, exclusive, prepare: prepareRoutineAdmission
   });
   registry.install(routines.extension);
   const workerControls = (workers.extension.tools ?? []).filter(tool => tool.name !== 'delegate');
@@ -799,29 +799,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   // All inputs in one chat share its deadline. A queued steer can outlive the
   // original submission, so keep the timer until the last receipt settles.
-  type Budget = { conv: Conversation; inputs: Set<SubmissionId>; cancel?: () => void };
+  type Send = { requestId: string; entry?: EntryId; title?: { conv: Conversation; model: ReturnType<typeof getModel> } };
+  const sending = createContextKey<Send>('pipal.send');
+  type Budget = { inputs: Map<SubmissionId, Send['title']>; timer?: { at: number; cancel(): void } };
   const budgets = new Map<ConversationId, Budget>();
   let closed: Promise<void> | undefined;
-  // A tool or task may admit follow-ups directly through Pi and block before the
-  // next provider request. Check after any Pipal admission has armed its own input.
-  if (extensions.some(ext => ext.tools?.length || ext.tasks?.length)) harness.observeCommits({
-    advance({ changes }) {
-      for (const change of changes) {
-        if (change.type !== 'submission' || change.value.type !== 'input') continue;
-        const { status, id, conversationId } = change.value;
-        if (status !== 'queued' && status !== 'placed') continue;
-        void exclusive(async () => {
-          const budget = budgets.get(conversationId);
-          if (closed || budget?.inputs.has(id)) return;
-          if (budget) return arm(budget.conv, id);
-          if (!(await harness.snapshot(Chat, conversationId, context))?.deadline) return;
-          const conv = await harness.conversation(conversationId, context);
-          if (conv) await arm(conv, id);
-        });
-      }
-    },
-    end() {}
-  });
   function beginRun(meta: Metadata, timeoutMs: number) {
     meta.deadline = clock.now() + timeoutMs;
     delete meta.timeLimit;
@@ -848,45 +830,43 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
     }
   }
-  async function checkRunDeadline(id: ConversationId) {
-    const budget = budgets.get(id);
-    if (budget) await expire(budget.conv);
-  }
 
   // Task-scoped stops and scheduler faults can leave steers in Pi's inbox. Check the
   // live owner on the admission line so a late cleanup cannot affect a newer response.
   async function discardStrandedSteers(id: ConversationId) {
     const run = (await harness.snapshot(LiveDoc, id, context))?.run;
-    if (run && !(await harness.getTask(run.taskId, context))?.abortRequested) return false;
+    if (run && !(await harness.getTask(run.taskId, context))?.abortRequested) return;
     const inbox = await harness.snapshot(InboxDoc, id, context);
-    for (const item of inbox?.items ?? []) if (item.mode === 'steer') await harness.abortSubmission(item.id, context);
-    return true;
+    if (inbox?.items.length && await harness.snapshot(Chat, id, context)) {
+      for (const item of inbox.items) if (item.mode === 'steer') await harness.abortSubmission(item.id, context);
+    }
   }
 
   // Read the current budget on every wake, including any time reserved for an active workspace operation.
-  async function expire(conv: Conversation, submissionId?: SubmissionId, recovering = false) {
-    if (closed) return;
-    const budget = budgets.get(conv.id);
-    // The sender needs its own entry. On a timer wake any pending input will do.
-    let entry: EntryId | undefined;
-    const state = await conv.commit(async tx => {
+  async function checkRunDeadline(conversationId: ConversationId, recovering = false) {
+    const budget = budgets.get(conversationId);
+    if (!budget || closed) return;
+    const state = await harness.commit(async tx => {
+      const meta = await tx.doc(Chat, conversationId);
+      if (!meta.deadline) return; // A direct Pi input can predate the first Pipal run.
+      // Project commands are replay-unsafe. Return unused time before checking the recovered deadline.
+      if (recovering) finishToolTime(meta, clock.now());
+      const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
+      const now = clock.now();
+      if (deadline > now) return deadline;
+      // A settlement can be in flight. Check for a pending input in the transaction that marks the timeout.
       let receipt;
-      for (const id of submissionId === undefined ? budget?.inputs ?? [] : [submissionId]) {
+      for (const id of budget.inputs.keys()) {
         const input = await tx.submission(id);
-        entry = input?.entry;
-        if (input?.status === 'placed' || (input?.type === 'input' && input.status === 'queued')) {
+        if (input?.status === 'placed' || input?.status === 'queued') {
           receipt = input;
           break;
         }
       }
       if (!receipt) return;
-      const meta = await tx.doc(Chat, conv.id);
-      const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
-      const now = clock.now();
-      if (deadline > now) return deadline;
       // The decision arms the deadline again.
-      const live = await tx.doc(LiveDoc, conv.id);
-      if (await waitingForUser(tx, conv.id, live.tools)) return;
+      const live = await tx.doc(LiveDoc, conversationId);
+      if (await waitingForUser(tx, conversationId, live.tools)) return;
       // A committed partial can survive a crash. Only a live reply earns the single finishing window.
       if (!recovering && meta.replyGraceMs && deadline + meta.replyGraceMs > now
           && live.generation?.message?.content.some(block => block.type === 'text' && block.text.length > 0)) {
@@ -900,28 +880,31 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       for (const id of inputs) {
         const input = id === receipt.id ? receipt : await tx.submission(id);
         if (!input?.requestId?.startsWith('routine:')) continue;
-        await routines.timeLimit(tx, conv.id, inputs);
+        await routines.timeLimit(tx, conversationId, inputs);
         if (live.run && options.routineNotifier) {
-          (await tx.doc(RoutineDeadline, conv.id, String(live.run.taskId), null)).expired = true;
+          (await tx.doc(RoutineDeadline, conversationId, String(live.run.taskId), null)).expired = true;
         }
         break;
       }
       return 'expired';
     }, context);
-    if (recovering) {
-      if (state === 'expired') {
-        const run = (await harness.snapshot(LiveDoc, conv.id, context))?.run;
+    if (state === 'expired') {
+      if (recovering) {
+        const run = (await harness.snapshot(LiveDoc, conversationId, context))?.run;
         if (run) await harness.abortTask(run.taskId, context);
-      }
-    } else if (state === 'expired') await conv.abort(context);
-    else if (state !== undefined && budget?.inputs.size && !closed) {
-      budget.cancel?.();
-      const cancel = clock.setTimer(() => exclusive(async () => {
-        if (budget.cancel === cancel && budget.inputs.size) await expire(conv);
-      }).catch(() => { /* Store errors end the harness. */ }), Math.max(1, state - clock.now()));
-      budget.cancel = cancel;
-    }
-    return { expired: state === 'expired', entry };
+      } else await (await harness.conversation(conversationId, context))?.abort(context);
+    } else if (state !== undefined && budget.inputs.size) armDeadline(conversationId, state);
+  }
+  function armDeadline(conversationId: ConversationId, at: number) {
+    const budget = budgets.get(conversationId);
+    if (!budget || closed || budget.timer?.at === at) return;
+    budget.timer?.cancel();
+    const cancel = clock.setTimer(() => exclusive(async () => {
+      if (budget.timer?.cancel !== cancel || !budget.inputs.size) return;
+      delete budget.timer;
+      await checkRunDeadline(conversationId);
+    }).catch(() => { /* Store errors end the harness. */ }), Math.max(1, at - clock.now()));
+    budget.timer = { at, cancel };
   }
   async function updateTitle(conv: Conversation, answerId: EntryId, entry: EntryId, model: ReturnType<typeof getModel>) {
     const job = await conv.commit(async tx => {
@@ -948,32 +931,54 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (!meta.archived && meta.autoTitleTurns === job.turn) meta.title = candidate;
     }, context);
   }
-  async function arm(conv: Conversation, submissionId: SubmissionId) {
-    await armAndReadEntry(conv, submissionId);
-  }
-  async function armAndReadEntry(conv: Conversation, submissionId: SubmissionId, titleModel?: ReturnType<typeof getModel>) {
-    const submission = await harness.submission(submissionId, context);
-    if (!submission || closed) return;
-    const budget: Budget = budgets.get(conv.id) ?? { conv, inputs: new Set() };
-    if (budget.inputs.has(submissionId)) return;
-    budget.inputs.add(submissionId);
-    budgets.set(conv.id, budget);
-    const disarm = () => {
-      if (budget.inputs.delete(submissionId) && !budget.inputs.size) {
-        budget.cancel?.();
-        budgets.delete(conv.id);
+
+  function track(input: SubmissionRecord, source?: Context) {
+    if (input.type === 'write') return;
+    const { conversationId, id } = input;
+    const current = budgets.get(conversationId);
+    if (input.status === 'queued' || input.status === 'placed') {
+      // A send can place older follow-ups in the same commit. Only return its own message ID.
+      const send = source?.value(sending);
+      const own = send && send.requestId === input.requestId ? send : undefined;
+      if (own) own.entry = input.entry;
+      if (closed || current?.inputs.has(id)) return;
+      const budget: Budget = current ?? { inputs: new Map() };
+      budget.inputs.set(id, own?.title);
+      budgets.set(conversationId, budget);
+      // A retained follow-up can outlive a timer. Also check fresh admissions outside
+      // submit, without creating a chat for a Pi extension's private conversation.
+      if (source && !send) void exclusive(async () => {
+        if (closed || !budget.inputs.size) return;
+        if ((await harness.snapshot(Chat, conversationId, context))?.deadline) await checkRunDeadline(conversationId);
+      });
+    } else if (current) {
+      const title = current.inputs.get(id);
+      if (!current.inputs.delete(id)) return;
+      if (!current.inputs.size) {
+        current.timer?.cancel();
+        budgets.delete(conversationId);
       }
-    };
-    void submission.wait(context).then(async receipt => {
-      disarm();
-      if (closed) return;
-      if (receipt.status === 'unanswered' && receipt.entry) await exclusive(() => discardStrandedSteers(conv.id));
-      if (titleModel && receipt.type === 'input' && receipt.status === 'done') {
-        await updateTitle(conv, receipt.answer, receipt.entry, titleModel);
+      if (input.status === 'unanswered' && input.entry) void exclusive(() => discardStrandedSteers(conversationId));
+      if (title && input.type === 'input' && input.status === 'done') {
+        void Promise.resolve().then(() => updateTitle(title.conv, input.answer, input.entry, title.model))
+          .catch(() => { /* Keep the current title. */ });
       }
-    }, disarm).catch(() => { /* Store errors end the harness. Title failures keep the current title. */ });
-    return (await expire(conv, submissionId))?.entry;
+    }
   }
+  function clearBudgets() {
+    for (const budget of budgets.values()) budget.timer?.cancel();
+    budgets.clear();
+  }
+  // Pi publishes the receipt with the admission's context before resolving its commit.
+  // Never call Pi during publication. Queue deadline checks, cleanup and title work.
+  harness.observeCommits({
+    advance({ changes }, ctx) {
+      for (const change of changes) {
+        if (change.type === 'submission') track(change.value, ctx);
+      }
+    },
+    end: clearBudgets
+  });
   async function previousSubmission(tx: Tx, conversationId: ConversationId, requestId: string, text: string, attachmentIds: readonly string[], textFiles: readonly TextFile[]) {
     const prior = await tx.submissionByRequest(conversationId, requestId);
     if (!prior) return;
@@ -1080,6 +1085,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = typeof chat === 'string' ? await writable(chat) : chat;
       const pending = steerId === undefined ? (await harness.inspect(context)).submissions : [];
+      const send: Send = { requestId };
       const result = await conv.commit(async tx => {
         const prior = await previousSubmission(tx, conv.id, requestId, text, attachmentIds, textFiles);
         if (prior) return { id: prior.id, entry: prior.entry, fresh: false };
@@ -1124,11 +1130,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
         const id = await place({ content, entry, requestId });
-        const eligible = meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux';
-        return { id, fresh: true, titleModel: eligible ? model : undefined };
-      }, context);
-      if (result.fresh) return { ...result, entry: await armAndReadEntry(conv, result.id, result.titleModel) };
-      return result;
+        if (meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux') send.title = { conv, model };
+        return { id, fresh: true, deadline: meta.deadline };
+      }, withContextValue(sending, send, context));
+      if (!result.fresh) return result;
+      if (result.deadline !== undefined && result.deadline > clock.now()) armDeadline(conv.id, result.deadline);
+      else if (steerId === undefined || !budgets.get(conv.id)?.timer) await checkRunDeadline(conv.id);
+      return { ...result, entry: send.entry };
     }
     for (;;) {
       const result = await exclusive(admit);
@@ -1172,14 +1180,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const receipt = await place({ requestId, content, entry: { kind: ResumeMessage.kind } }, meta.routineWorkspace);
         return { id: receipt, fresh: true };
       }, context);
-      if (result.fresh) await arm(conv, result.id);
+      if (result.fresh) await checkRunDeadline(conv.id);
       return { id: String(result.id), requestId };
     });
   }
   let unsubscribeLocations: (() => void) | undefined;
   function close() {
     if (closed) return closed;
-    for (const budget of budgets.values()) budget.cancel?.();
+    clearBudgets();
     closed = Promise.all([line, searches, changingLocations]).then(() => harness.close(context))
       .finally(unsubscribeLocations).finally(() => index?.close()).finally(() => providers.close()).finally(release);
     return closed;
@@ -1232,20 +1240,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     await exclusive(async () => {
       const { submissions } = await harness.inspect(context);
-      // Project commands are replay-unsafe. Return unused tool time before checking recovered deadlines.
-      if (submissions.length) await harness.commit(async tx => {
-        for (const { conversationId } of submissions) finishToolTime(await tx.doc(Chat, conversationId), clock.now());
-      }, context);
-      const recovered: { conv: Conversation; id: SubmissionId }[] = [];
-      for (const pending of submissions) {
-        const conv = await harness.conversation(pending.conversationId, context);
-        if (!conv || !await harness.snapshot(Chat, conv.id, context)) continue;
-        if (pending.type === 'input' && pending.status === 'queued' && await discardStrandedSteers(conv.id)) continue;
-        // Each conversation restores its own deadline, including independent workers.
-        if (!(await expire(conv, pending.id, true))?.expired) recovered.push({ conv, id: pending.id });
+      const queued = new Set<ConversationId>();
+      for (const input of submissions) {
+        track(input);
+        if (input.type === 'input' && input.status === 'queued') queued.add(input.conversationId);
       }
-      // Both submission waits and conversation aborts resume Pi's scheduler. Mark every expired run first.
-      for (const { conv, id } of recovered) await arm(conv, id);
+      // A Pi extension can own conversations outside Pipal. Open only existing chat documents.
+      // Abort overdue tasks before resuming the scheduler.
+      for (const id of budgets.keys()) {
+        if (!await harness.snapshot(Chat, id, context)) { budgets.delete(id); continue; }
+        if (queued.has(id)) await discardStrandedSteers(id);
+        await checkRunDeadline(id, true);
+      }
       harness.resume();
     });
   } catch (error) {
@@ -1298,7 +1304,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           const { place } = await admission(tx, conv, submissions);
           return place({ content: text });
         });
-        if (id) await arm(conv, id);
+        if (id) await checkRunDeadline(conv.id);
       });
     },
     get workspaceSettings() { return locations?.settings(); },
@@ -1369,7 +1375,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         }, context);
         if (result === 'changed') throw new RuntimeError(409, 'This workspace request changed. Review the current request.');
         if (!result) throw new RuntimeError(409, 'This workspace action is no longer awaiting approval.');
-        await expire(conv);
+        await checkRunDeadline(conv.id);
       });
     },
     async removeSteer(id: string, submissionId: string) {
