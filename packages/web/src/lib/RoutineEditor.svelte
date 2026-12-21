@@ -7,7 +7,7 @@
   import { browserTimezone } from './dates';
   import Icon from './Icon.svelte';
   import PromptGuard from './PromptGuard.svelte';
-  import { days, frequencyOf, type Frequency } from './routine-schedule';
+  import { days, week, frequencyOf, type Frequency } from './routine-schedule';
 
   const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
   let nameInput: HTMLInputElement;
@@ -35,13 +35,17 @@
   let expression = $state(preset.frequency === 'cron' && original?.schedule.kind === 'cron' ? original.schedule.expression : '');
   let time = $state(preset.time);
   let day = $state(preset.frequency === 'weekly' ? preset.day : '1');
+  let missingDays = $derived(frequency === 'weekly' && !day);
   let trigger = $state(original?.condition ? 'service' : 'schedule');
   let service = $state(original?.condition?.name ?? '');
   let scope = $state<'system' | 'user'>(original?.condition?.scope ?? 'system');
   let condition: RoutineCondition | undefined = $derived(frequency !== 'once' && trigger === 'service'
     ? { kind: 'service', name: service.trim(), scope } : undefined);
   let presetCron = $derived.by(() => {
-    if (!time) return '';
+    if (!time || missingDays) return '';
+    // The runtime compares expressions literally. Preserve spacing, padding and order on unrelated edits.
+    if (original?.schedule.kind === 'cron' && frequency === preset.frequency && time === preset.time
+      && (frequency !== 'weekly' || day === preset.day)) return original.schedule.expression;
     const [hour, minute] = time.split(':').map(Number);
     const weekday = frequency === 'weekly' ? day : frequency === 'weekdays' ? '1-5' : '*';
     return [minute, hour, '*', '*', weekday].join(' ');
@@ -50,18 +54,42 @@
     ? { kind: 'once', localTime, timezone: timezone.trim() }
     : { kind: 'cron', expression: frequency === 'cron' ? expression.trim() : presetCron, timezone: timezone.trim() });
 
+  const dayButtons: HTMLButtonElement[] = [];
+  let dayTab = $state(0);
+  function moveDay(event: KeyboardEvent, index: number) {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    dayButtons[(index + step + week.length) % week.length].focus();
+  }
+  function toggleDay(value: string) {
+    const selected = day ? day.split(',') : [];
+    day = (selected.includes(value) ? selected.filter(d => d !== value) : [...selected, value].sort()).join(',');
+  }
+
+  let previousOnceTime = '';
+  let suggestedCron = '';
+  let customFields: { time: string; day: string } | undefined;
   function chooseFrequency(next: Frequency) {
-    if (frequency === 'once' && localTime) time = localTime.slice(11, 16);
+    // Visiting Once or changing only its date should leave the recurring clock alone.
+    const onceTime = localTime.slice(11, 16);
+    if (next === 'once') previousOnceTime = onceTime;
+    if (frequency === 'once' && onceTime && onceTime !== previousOnceTime) time = onceTime;
     if (frequency === 'cron') {
-      // Keep a custom pattern intact if the presets cannot express it.
       const parsed = frequencyOf(schedule);
+      customFields = undefined;
       if (parsed.frequency !== 'cron') {
         time = parsed.time;
         if (parsed.frequency === 'weekly') day = parsed.day;
-        expression = '';
+        customFields = { time, day };
       }
     }
-    if (next === 'cron' && !expression) expression = presetCron;
+    // Keep typed cron across preset visits. Regenerate only a suggestion or a pattern the user edited via its fields.
+    if (next === 'cron' && (!expression || expression === suggestedCron
+      || (customFields && (customFields.time !== time || customFields.day !== day)))) {
+      suggestedCron = presetCron;
+      expression = suggestedCron;
+    }
     frequency = next;
   }
   const startingSchedule = original?.schedule ?? untrack(() => schedule);
@@ -86,6 +114,7 @@
     const candidate = schedule;
     issue = '';
     preview = null;
+    if (missingDays) return;
     if (unchanged && !paused) {
       if (original?.nextRunAt) preview = { times: [original.nextRunAt], zone: candidate.timezone };
       return;
@@ -130,12 +159,20 @@
       {:else if frequency === 'cron'}
         <label>Cron expression<input required maxlength="128" bind:value={expression} placeholder="0 9 * * 1-5"/></label>
       {:else}
-        {#if frequency === 'weekly'}<label>Day<span class="select-wrap"><select bind:value={day}>
-          {#each days as label, i}<option value={String(i)}>{label}</option>{/each}
-        </select></span></label>{/if}
         <label>Local time<input type="time" required bind:value={time}/></label>
       {/if}
     </div>
+    {#if frequency === 'weekly'}
+      <div class="days" role="toolbar" aria-label="Days of the week">
+        {#each week as i, index}
+          <button type="button" aria-label={days[i]} aria-pressed={day.includes(String(i))}
+            bind:this={dayButtons[index]} tabindex={dayTab === index ? 0 : -1}
+            onfocus={() => dayTab = index} onkeydown={event => moveDay(event, index)}
+            onclick={() => toggleDay(String(i))}>{days[i].slice(0, 3)}</button>
+        {/each}
+      </div>
+      {#if missingDays}<p class="error" role="alert">Choose at least one day.</p>{/if}
+    {/if}
     <label>Timezone<input required maxlength="128" list="routine-timezones" bind:value={timezone}/></label>
     <datalist id="routine-timezones">{#each zones as zone}<option value={zone}></option>{/each}</datalist>
     {#if frequency !== 'once' && (serviceChecks || original?.condition)}
@@ -175,7 +212,7 @@
           </button>
         {/if}
       </div>
-    {:else if !unchanged || paused}<p class="preview" role="status">Checking schedule…</p>{/if}
+    {:else if !missingDays && (!unchanged || paused)}<p class="preview" role="status">Checking schedule…</p>{/if}
     <div class="buttons"><button type="button" onclick={cancel}>Cancel</button>
       <button class="primary" disabled={!canSave}>{original ? 'Save changes' : frequency === 'once' ? 'Schedule message' : 'Create routine'}</button>
     </div>
@@ -197,6 +234,10 @@
   .fields { display:flex; flex-wrap:wrap; gap:.65rem; }
   .fields label { flex:1 1 7.5rem; }
   .fields label:has(select,input[type=time],input[type=datetime-local]) { flex-basis:max-content; }
+  .days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.3rem; }
+  .days button { min-height:2.15rem; padding:0; border-color:var(--control-border); font-size:.8rem; outline-offset:1px; }
+  .days button[aria-pressed=true] { color:var(--palette-on); background:var(--pipal-accent); border-color:var(--pipal-accent);
+    font-weight:700; text-decoration:underline; text-underline-offset:.25em; }
   .preview { display:flex; align-items:start; gap:.5rem; font-size:.78rem; }
   .preview [role=status] { display:flex; flex:1; align-items:start; flex-wrap:wrap; column-gap:.5rem; row-gap:.25rem; }
   .preview [role=status] > span { display:flex; align-items:center; gap:.5rem; }
@@ -218,5 +259,5 @@
   @media(max-width:23rem) {
     .timing { margin-inline:-1rem; padding-inline:1rem; border-inline:0; border-radius:0; }
   }
-  @media(pointer:coarse) { input,textarea,select { font-size:1rem; min-height:44px; } .buttons button { min-height:44px; } }
+  @media(pointer:coarse) { input,textarea,select { font-size:1rem; min-height:44px; } .days button,.buttons button { min-height:44px; } }
 </style>

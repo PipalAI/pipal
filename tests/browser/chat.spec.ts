@@ -3064,6 +3064,81 @@ test('configures a recurring local service check in a chat', async ({ page, harn
   expect(routine.condition).toBeUndefined();
 });
 
+test('adds days to a weekly routine without changing its local time or timezone', async ({ page, harness, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 640 });
+  const [chat] = await seedChats(page.request, harness, ['Team reports']);
+  await page.goto(harness.url + '/chats/' + chat.id);
+  if (isMobile) await page.getByRole('button', { name: 'Open navigation' }).click();
+  await openChatOptions(page.getByRole('button', { name: 'Options for Team reports' }));
+  await page.getByRole('button', { name: 'Routines', exact: true }).click();
+  const form = page.getByRole('dialog');
+  const button = (name: string) => form.getByRole('button', { name, exact: true });
+  const frequency = form.getByRole('combobox', { name: 'Schedule', exact: true });
+  const time = form.getByLabel('Local time');
+  const zone = form.getByLabel('Timezone');
+  await button('New routine').click();
+  await form.getByLabel('Name', { exact: true }).fill('Roundup');
+  await form.getByLabel('Prompt', { exact: true }).fill('List outstanding questions.');
+  await time.fill('16:35');
+  await zone.fill('Asia/Kolkata');
+  await frequency.selectOption('weekly');
+  await expect(button('Monday')).toHaveAttribute('aria-pressed', 'true');
+  await button('Monday').press('ArrowRight');
+  await expect(button('Tuesday')).toBeFocused();
+  await page.keyboard.press('Space');
+  await button('Monday').press('Enter');
+  await button('Thursday').press('Space');
+  await expect(button('Thursday')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(zone).toBeFocused();
+  await frequency.selectOption('cron');
+  await expect(form.getByLabel('Cron expression')).toHaveValue('35 16 * * 2,4');
+  await frequency.selectOption('weekly');
+  await button('Tuesday').click();
+  await button('Thursday').click();
+  await expect(form.getByRole('alert')).toHaveText('Choose at least one day.');
+  await expect(form.getByRole('alert')).toBeInViewport();
+  await expect(button('Create routine')).toBeDisabled();
+  await button('Saturday').click();
+  await button('Sunday').click();
+  await expect(form.getByRole('status')).toContainText('Next run');
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await frequency.selectOption('cron');
+  const cron = form.getByLabel('Cron expression');
+  await expect(cron).toHaveValue('35 16 * * 0,6');
+  // A saved custom expression can use a different order and spacing.
+  const expression = '35  16 * * 6,7';
+  for (const typed of ['05  08 * * 7', '15 8 * * 1-5']) {
+    await cron.fill(typed);
+    await frequency.selectOption('daily');
+    await frequency.selectOption('cron');
+    await expect(cron).toHaveValue(typed);
+  }
+  await cron.fill(expression);
+  await frequency.selectOption('weekly');
+  await frequency.selectOption('cron');
+  await expect(cron).toHaveValue(expression);
+  await button('Create routine').click();
+  await expect(form.getByText('Sat, Sun at 16:35 · Asia/Kolkata')).toBeVisible();
+  await button('Edit').click();
+  await expect(button('Saturday')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('Sunday')).toHaveAttribute('aria-pressed', 'true');
+  await expect(time).toHaveValue('16:35');
+  await expect(zone).toHaveValue('Asia/Kolkata');
+  await frequency.selectOption('once');
+  const once = form.getByLabel('Local date and time');
+  await once.fill('2035-01-21T' + (await once.inputValue()).slice(11));
+  await frequency.selectOption('weekly');
+  await expect(time).toHaveValue('16:35');
+  await button('Sunday').press('Space');
+  await button('Sunday').press('Space');
+  await form.getByLabel('Name', { exact: true }).fill('Updated roundup');
+  await button('Save changes').click();
+  await expect(form.getByText('Updated roundup')).toBeVisible();
+  const [routine] = await (await page.request.get(harness.url + '/api/v1/conversations/' + chat.id + '/routines')).json();
+  expect(routine.schedule.expression).toBe(expression);
+});
+
 test('creates and manages routines in a chat and delivers a one-off while the workspace is closed', async ({ page, harness, isMobile }) => {
   const [chat, other] = await seedChats(page.request, harness, ['Routine test', 'Other chat']);
   const chatUrl = harness.url + '/chats/' + chat.id;
@@ -3131,11 +3206,12 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(name).toHaveValue('Saved by another editor');
   await name.fill('Weekly report');
   const schedule = form.getByRole('combobox', { name: 'Schedule', exact: true });
-  const day = form.getByRole('combobox', { name: 'Day', exact: true });
+  const day = (name: string) => form.getByRole('button', { name, exact: true });
   const time = form.getByLabel('Local time', { exact: true });
   const cron = form.getByLabel('Cron expression');
   await schedule.selectOption('weekly');
-  await day.selectOption('3');
+  await day('Wednesday').click();
+  await day('Monday').click();
   await time.fill('16:35');
   await schedule.selectOption('cron');
   await expect(cron).toHaveValue('35 16 * * 3');
@@ -3145,7 +3221,8 @@ test('creates and manages routines in a chat and delivers a one-off while the wo
   await expect(cron).toHaveValue('30 8 * * 1,3,5');
   await cron.fill('0 9 * * 5');
   await schedule.selectOption('weekly');
-  await expect(day).toHaveValue('5');
+  await expect(day('Friday')).toHaveAttribute('aria-pressed', 'true');
+  await expect(form.getByRole('toolbar', { name: 'Days of the week' }).getByRole('button', { pressed: true })).toHaveCount(1);
   await expect(time).toHaveValue('09:00');
   // Saving keeps the pause, so the preview shows what resuming now would schedule.
   await expect(form.getByRole('status')).toContainText('If resumed now');
