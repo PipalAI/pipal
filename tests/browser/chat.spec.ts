@@ -970,7 +970,14 @@ for (const operation of ['messages', 'history']) {
       if (operation === 'messages') await sendMessage(page, 'Second draft');
       else await page.getByRole('button', {name:'Load earlier messages'}).click();
       await requested;
-      await page.goBack();
+      if (operation === 'messages') await page.goBack();
+      else {
+        await expect(message).toBeEditable();
+        await message.fill('Second draft');
+        await expect(page.getByRole('button', {name:'Loading earlier messages…'})).toBeDisabled();
+        if (isMobile) await page.getByRole('button', {name:'Open navigation'}).click();
+        await page.getByRole('link', {name:first.title}).click();
+      }
       await expect(page.getByRole('heading', {name:first.title})).toBeVisible();
       await expect(message).toHaveValue('First draft');
       await expect(message).toBeEditable();
@@ -989,11 +996,10 @@ for (const operation of ['messages', 'history']) {
     await page.unrouteAll({behavior:'wait'});
     await expect(message).toHaveValue('Edited independently');
     await expect(page.getByRole('alert')).toHaveCount(0);
-    if (operation === 'messages') {
-      await page.goForward();
-      await expect(message).toHaveValue('Second draft');
-      await expect(message).toBeEditable();
-    }
+    if (operation === 'messages') await page.goForward();
+    else await page.goBack();
+    await expect(message).toHaveValue('Second draft');
+    await expect(message).toBeEditable();
   });
 }
 
@@ -1671,7 +1677,7 @@ test('opens message links across history pages and follows same-chat navigation'
   await expect(linked).toBeFocused();
 });
 
-test('opens a distant link in one page and fills the gap up to a wider live window', async ({ page, harness }) => {
+test('opens a distant link in one page and fills the gap up to a wider live window', async ({ page, harness, message }) => {
   const [chat] = await seedChats(page.request, harness, ['Long transcript']);
   const rows = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, i) =>
     ({ id: (first + i) + '.0', role: 'user' as const, text: 'Message ' + (first + i) }));
@@ -1716,12 +1722,14 @@ test('opens a distant link in one page and fills the gap up to a wider live wind
   await page.getByRole('button', { name: 'Load earlier messages' }).click();
   await expect(row(15)).toBeAttached();
   // An overlapping link keeps the manually loaded page and the earlier excerpt.
-  await page.goto(url + '#message-63.0');
-  await expect(row(63)).toBeFocused();
+  await message.fill('Keep editing');
+  await page.evaluate(() => location.hash = '#message-63.0');
+  await expect(row(63)).toBeInViewport();
+  await expect(message).toBeFocused();
   await expect(row(15)).toBeAttached();
 
   await gap.click();
-  await expect(page.getByText('History unavailable')).toBeVisible();
+  await expect(page.locator('.history-gap [role=alert]')).toHaveText('History unavailable');
   await gap.focus();
   await page.keyboard.press('Enter');
   await expect(row(76)).toBeFocused();

@@ -26,7 +26,6 @@ class ActiveConversation {
   follow = $state(true);
   messageJump = $state<string>();
   loadingFiles = $state(false);
-  loadingHistory = $state.raw<Promise<void>>();
   busy = $state(false);
   current = $derived(this.transcript.snapshot);
   running = $derived(this.current?.status === 'running');
@@ -99,7 +98,7 @@ export class ChatWorkspace {
   // The stream can deliver the committed user message before the POST returns.
   preview = $derived(this.active.accepted ??
     (this.pending?.preview && this.pending.preview.previousUser === this.active.latestUser ? this.pending.preview : undefined));
-  busy = $derived(!!this.pending || this.active.busy || !!this.active.loadingHistory);
+  busy = $derived(!!this.pending || this.active.busy);
   composingDisabled = $derived(this.busy || !!this.active.accepted || (!!this.active.id && !this.active.current));
   controlsDisabled = $derived(this.composingDisabled || this.active.running);
 

@@ -2,7 +2,7 @@
   import { getAbortSignal, onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import type { Delegation } from '@pipal/core/contracts';
-  import { api } from './api';
+  import { api, getUnauthorizedHandler } from './api';
   import { createScrollFollower } from './scroll-follow';
   import type { ChatWorkspace } from './chat-workspace.svelte';
   import DelegateTranscript from './DelegateTranscript.svelte';
@@ -14,7 +14,7 @@
   import WorkspaceApproval from './WorkspaceApproval.svelte';
 
   let { workspace, onmissing, children }: { workspace: ChatWorkspace; onmissing: () => void; children: Snippet } = $props();
-  let { busy, preview, report } = $derived(workspace);
+  let { preview, report } = $derived(workspace);
   // Keyed by selection, so late callbacks always refer to the old chat.
   const owner = untrack(() => workspace.active);
   const { transcript: chat, id: selected } = owner;
@@ -62,19 +62,29 @@
     card.focus({ preventScroll: true });
   }
 
+  type HistorySource = 'earlier' | 'gap' | 'link';
+  const unauthorized = getUnauthorizedHandler();
+  let pageError = $state.raw<{ source: HistorySource; text: string }>();
+  let history = $state.raw<{ source: HistorySource; done: Promise<void> }>();
+  let pagingDisabled = $derived(workspace.busy || !!history);
+
   // A replacement link cancels its predecessor. Manual reads belong to the chat.
-  function loadHistory(read: (signal: AbortSignal) => Promise<void>, ownerSignal = lifetime.signal) {
-    if (owner.loadingHistory) return owner.loadingHistory;
-    // A link clears its error on navigation. Preserve any subsequent send failure.
-    if (ownerSignal === lifetime.signal) workspace.error = '';
+  function loadHistory(source: HistorySource, read: (signal: AbortSignal) => Promise<void>, ownerSignal = lifetime.signal) {
+    if (history) return history.done;
+    pageError = undefined;
     const signal = AbortSignal.any([ownerSignal, AbortSignal.timeout(30_000)]);
-    return owner.loadingHistory = read(signal).catch(cause => {
-      if (!ownerSignal.aborted) report(cause);
-    }).finally(() => owner.loadingHistory = undefined);
+    const done = read(signal).catch(cause => {
+      if (ownerSignal.aborted || unauthorized(cause)) return;
+      const text = cause instanceof Error ? cause.message : 'Could not load history.';
+      if (source === 'link') workspace.error ||= text;
+      else pageError = { source, text };
+    }).finally(() => history = undefined);
+    history = { source, done };
+    return done;
   }
 
   function loadOlder() {
-    return loadHistory(async signal => {
+    return loadHistory('earlier', async signal => {
       const cursor = chat.before;
       if (!cursor) return;
       const page = await chat.fetchEarlier(selected, cursor, signal);
@@ -95,10 +105,13 @@
     const flow = gap.parentElement!;
     const index = button.matches(':focus-visible') ? Array.prototype.indexOf.call(flow.children, gap) : -1;
     const top = transcript.scrollTop;
-    await loadHistory(signal => chat.readExcerpt(selected, signal));
-    if (index < 0 || lifetime.signal.aborted) return;
+    const following = owner.follow;
+    await loadHistory('gap', signal => chat.readExcerpt(selected, signal));
     await tick();
-    if (owner.messageJump || transcript.scrollTop !== top || document.activeElement !== document.body) return;
+    if (lifetime.signal.aborted || owner.messageJump) return;
+    // A send or a jump to Latest can resume following while this page loads.
+    if (!following && owner.follow) return scrollToLatest();
+    if (index < 0 || transcript.scrollTop !== top || document.activeElement !== document.body) return;
     const first = flow.children[index] ?? flow.lastElementChild;
     if (first instanceof HTMLElement && first !== gap) {
       first.tabIndex = -1;
@@ -112,11 +125,12 @@
   });
 
   async function jumpToMessage(id: string, signal: AbortSignal) {
+    const trigger = document.activeElement;
     await tick();
-    if (owner.loadingHistory) await owner.loadingHistory;
+    if (history) await history.done;
     const anchor = () => document.getElementById('message-' + id);
     if (!signal.aborted && !anchor()) {
-      await loadHistory(request => chat.readExcerpt(selected, request, id), signal);
+      await loadHistory('link', request => chat.readExcerpt(selected, request, id), signal);
       await tick();
     }
     // Page while the formatter loads. Position the link once the layout settles.
@@ -127,16 +141,18 @@
     if (signal.aborted) return;
     owner.messageJump = undefined;
     const target = anchor();
+    const active = document.activeElement;
+    const restoreFocus = active === document.body || (active === trigger && !(active instanceof HTMLTextAreaElement && active.value));
     if (target) {
       target.scrollIntoView({ block: 'center' });
       owner.follow = followsTranscript(transcript);
       target.tabIndex = -1;
-      target.focus({ preventScroll: true });
+      if (restoreFocus) target.focus({ preventScroll: true });
       target.animate([{ outline: '2px solid var(--pipal-accent)' }, { outline: '2px solid transparent' }], 1900);
     } else {
       scrollToLatest();
       workspace.error ||= 'Could not show that message in this chat.';
-      onmissing();
+      if (restoreFocus) onmissing();
     }
   }
 
@@ -195,10 +211,16 @@
       {@render children()}
     {:else}
       <div class="thread transcript-flow">
-        {#if chat.before}<button disabled={busy} onclick={loadOlder}>Load earlier messages</button>{/if}
+        {#if chat.before}
+          <button disabled={pagingDisabled} onclick={loadOlder}>{history?.source === 'earlier' ? 'Loading earlier messages…' : 'Load earlier messages'}</button>
+          {#if pageError?.source === 'earlier'}<p role="alert" class="error">{pageError.text}</p>{/if}
+        {/if}
         <TranscriptView transcript={chat} {delegateActivity} connected={owner.connection === 'Connected'} anchor>
           {#snippet gap()}
-            <div class="history-gap"><button disabled={busy} onclick={loadLater}>Load messages in between</button></div>
+            <div class="history-gap">
+              <button disabled={pagingDisabled} onclick={loadLater}>{history?.source === 'gap' ? 'Loading messages…' : 'Load messages in between'}</button>
+              {#if pageError?.source === 'gap'}<span role="alert" class="error">{pageError.text}</span>{/if}
+            </div>
           {/snippet}
         </TranscriptView>
         {#if preview}
