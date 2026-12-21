@@ -153,6 +153,9 @@ function createScope(harness: Harness, archived: boolean) {
             : change.type === 'conversation' ? change.value.id
             : 'record' in change && change.record.kind === Chat.definition.kind ? change.conversationId : undefined;
           if (id === undefined) continue;
+          // Ignore metadata-only edits unrelated to the title or the search scope.
+          if (change.type === 'document' && change.kind === 'change' && change.ops.length &&
+              change.ops.every(op => op[0] !== 'r' && op[1][0] !== 'title' && op[1][0] !== 'archived')) continue;
           dirty.add(id);
           if (current?.chats && dirty.size <= chatPageSize) continue;
           current = undefined;

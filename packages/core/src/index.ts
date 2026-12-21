@@ -9,7 +9,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { attachmentMessage, sameAttachments, type PreparedAttachment } from './attachments.ts';
 import { measureContext } from './context-window.ts';
 import {
-  AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDocFamily,
+  AgentDoc, CompactionEntry, Harness, InboxDoc, LiveDoc, UserEntry, configure, createRegistry, defineDoc, defineDocFamily,
   type InboxItem, type InputSubmissionDraft, type AgentChange, type AgentState, type Conversation, type ConversationHandle, type ConversationView, type ConversationId,
   type Cursor, type DocumentWatch, type EntryId, type EntryRecord, type Extension, type LiveState, type SubmissionId, type SubmissionRecord, type TaskId, type TaskInspection, type ToolSlot, type Tx,
   type ToolExecutionApi, type WatchCall
@@ -69,6 +69,10 @@ const transcriptPageSize = 24;
 const ChatCreation = defineDocFamily<{ id?: ConversationId; input?: string; location?: WorkspaceChoice; defaultYolo?: true }, null>({
   kind: 'pipal.chat-creation', scope: 'session', family: true, version: 1,
   initial: () => ({}), checkpointWhen: () => true
+});
+// Pin order is independent of chat age, even when two pins land in the same millisecond.
+const PinClock = defineDoc<{ last: number }>({
+  kind: 'pipal.pin-clock', scope: 'session', version: 1, initial: () => ({ last: 0 }), checkpointWhen: () => true
 });
 const defaultAgent: AgentConfig = { instructions: 'You are a helpful general-purpose assistant.' };
 export interface WorkspaceBinding {
@@ -678,6 +682,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     return items;
   }
+  async function chatSummary(tx: Tx, id: ConversationId, meta: Metadata) {
+    return summary(id, meta, await tx.doc(AgentDoc, id), workspaceStatus(meta));
+  }
   function waitingForApproval() {
     return harness.commit(async tx => {
       const roots = new Set<ConversationId>();
@@ -693,16 +700,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         cursor = page.next;
       } while (cursor);
       const rows: ConversationSummary[] = [];
-      for (const id of roots) {
-        const meta = await tx.doc(Chat, id);
-        rows.push(summary(id, meta, await tx.doc(AgentDoc, id), workspaceStatus(meta)));
-      }
+      for (const id of roots) rows.push(await chatSummary(tx, id, await tx.doc(Chat, id)));
       return rows;
     }, context);
   }
   async function switchWorkspace(conv: Conversation, location: WorkspaceChoice, patch: ConversationPatch) {
     if (!locations || !workspaceAvailable()) throw new RuntimeError(400, 'Workspace selection is unavailable.');
-    if (patch.yolo || patch.model !== undefined || patch.thinkingLevel !== undefined || patch.archived !== undefined || patch.title !== undefined) {
+    if (patch.yolo || patch.model !== undefined || patch.thinkingLevel !== undefined || patch.archived !== undefined
+        || patch.pinned !== undefined || patch.title !== undefined) {
       throw new RuntimeError(400, 'Switch workspaces separately from other chat settings.');
     }
     let revision = patch.workspaceRevision;
@@ -713,7 +718,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       const previous = meta.location ?? 'none';
       if (previous === location) {
         if (patch.project !== undefined && patch.project !== meta.project) throw new RuntimeError(409, 'Start a new chat to select another project in this workspace.');
-        return;
+        return chatSummary(tx, conv.id, meta);
       }
       if (meta.archived) throw new RuntimeError(409, 'Restore this chat before switching workspaces.');
       const live = await tx.doc(LiveDoc, conv.id);
@@ -732,17 +737,18 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       delete meta.routineWorkspace;
       await configure(tx, conv.id, grants(false, backend, location, (await tx.doc(AgentDoc, conv.id)).model?.provider));
       await tx.appendEntry(WorkspaceChange, conv.id, { data: { text: 'Workspace changed from ' + from + ' to ' + workspaceName(location, meta.project) + '.' } });
+      return chatSummary(tx, conv.id, meta);
     }, context);
     // Do not hold a store transaction or block unrelated chats during a remote directory check.
-    const pending = await save();
-    if (pending) {
-      await pending.backend.openProject!(pending.open);
-      if (await save(pending.backend)) throw new RuntimeError(503, 'The development project could not be opened.');
+    let result = await save();
+    if ('open' in result) {
+      await result.backend.openProject!(result.open);
+      result = await save(result.backend);
+      if ('open' in result) throw new RuntimeError(503, 'The development project could not be opened.');
     }
-    return currentSnapshot(conv);
+    return result;
   }
-  async function patch(id: string, patch: ConversationPatch) {
-    const conv = await writable(id);
+  async function patch(conv: Conversation, patch: ConversationPatch): Promise<ConversationSummary> {
     if (patch.expectedModel !== undefined && patch.model === undefined && patch.thinkingLevel === undefined) {
       throw new RuntimeError(400, 'Use expectedModel when changing model or thinking settings.');
     }
@@ -750,7 +756,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     // Archiving pauses the chat's routines. A chat without routines keeps no routines document.
     const pause = async (tx: Tx) => { if ((await tx.doc(Chat, conv.id)).archived) await routines.archive(tx, conv.id); };
     const scheduled = patch.archived === true && await hasRoutines(harness, conv.id);
-    const switched = await conv.commit(async tx => {
+    const { switched, row } = await conv.commit(async tx => {
       let modelChanged = false;
       const meta = await tx.doc(Chat, conv.id);
       checkWorkspaceRevision(meta, patch.workspaceRevision);
@@ -760,6 +766,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         delete meta.autoTitleTurns;
       }
       if (patch.archived !== undefined) meta.archived = patch.archived;
+      if (patch.pinned && meta.pinnedAt === undefined) {
+        const pins = await tx.doc(PinClock);
+        pins.last = Math.max(Date.now(), pins.last + 1);
+        meta.pinnedAt = pins.last;
+      } else if (patch.pinned === false && meta.pinnedAt !== undefined) delete meta.pinnedAt;
       if (patch.model !== undefined || patch.thinkingLevel !== undefined || patch.yolo !== undefined) {
         if ((await tx.doc(LiveDoc, conv.id)).run) throw new RuntimeError(409, 'Wait for this run to finish before changing settings.');
         if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
@@ -789,12 +800,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         }
       }
       if (scheduled) await pause(tx);
-      return modelChanged;
+      // Capture this edit before a concurrent request can reverse it.
+      return { switched: modelChanged, row: await chatSummary(tx, conv.id, meta) };
     }, context);
     if (switched || patch.title !== undefined || patch.archived) titleRequests.get(conv.id)?.abort();
     // A routine created while the chat was being archived is paused too.
     if (patch.archived && !scheduled && await hasRoutines(harness, conv.id)) await conv.commit(pause, context);
-    return currentSnapshot(conv);
+    return row;
   }
 
   let index: ReturnType<typeof createTranscriptIndex> | undefined;
@@ -1443,7 +1455,14 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     routines: { list: async (id: string) => routineLists.list((await find(id)).id), listAll: routineLists.listAll,
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
-    list, waitingForApproval, search, configure: patch, submit, resume, history, watch, close, closed: harness.closed,
+    list, waitingForApproval, search, submit, resume, history, watch, close, closed: harness.closed,
+    async configure(id: string, changes: ConversationPatch) {
+      const conv = await writable(id);
+      await patch(conv, changes);
+      return currentSnapshot(conv);
+    },
+    // Sidebar actions need no transcript window, attachments or model context.
+    async configureSummary(id: string, changes: ConversationPatch) { return patch(await writable(id), changes); },
     async create(input: ConversationInput = {}, requestId?: string) { return currentSnapshot(await createConversation(input, requestId)); },
     async get(id: string) { return currentSnapshot(await find(id)); },
     async webArtifact(id: string, artifactId: string) {

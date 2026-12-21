@@ -69,7 +69,7 @@ const conversation = compileRequest(obj({
   ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid),
   firstMessage: opt(obj({ text: str(), timezone: opt(timezone) }))
 }));
-const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, expectedModel, archived: opt(bool()) }), minProperties: 1 });
+const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, expectedModel, archived: opt(bool()), pinned: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
   workspaceRevision, expectedModel, steerId: opt(taskId),
   text: str(),
@@ -195,7 +195,10 @@ export function createApp(options: {
   chat.get('/', compress(), async c => jsonBody(c, await runtime.get(c.req.param('id'))));
   mountRoutines(api, runtime);
   chat.get('/session-info', async c => c.json(await runtime.sessionInfo(c.req.param('id'), c.req.raw.signal)));
-  chat.patch('/', async c => c.json(await runtime.configure(c.req.param('id'), trimConversation(await body(c, patch)))));
+  chat.patch('/', async c => {
+    const configure = c.req.query('summary') === '1' ? runtime.configureSummary : runtime.configure;
+    return c.json(await configure(c.req.param('id'), trimConversation(await body(c, patch))));
+  });
   chat.get('/history', compress(), async c => {
     const { before, from, around } = c.req.query();
     return jsonBody(c, await runtime.history(c.req.param('id'), Number(before), {

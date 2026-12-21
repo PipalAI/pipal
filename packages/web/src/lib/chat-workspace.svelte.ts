@@ -106,10 +106,10 @@ export class ChatWorkspace {
 
   // Keep plain summaries and replace a row only when its metadata changes.
   remember(s: ConversationSummary) {
-    const { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision } = s;
+    const { id, title, archived, pinnedAt, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision } = s;
     const row = this.byId.get(id);
     if (row && (row.workspaceRevision ?? 0) > (workspaceRevision ?? 0)) return;
-    const summary = { id, title, archived, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision };
+    const summary = { id, title, archived, pinnedAt, model, thinkingLevel, createdAt, yolo, project, location, workspaceUnavailable, workspaceRevision };
     if (!row) this.rows = [summary, ...this.rows].sort((a, b) => b.createdAt - a.createdAt);
     else if ((Object.keys(summary) as (keyof ConversationSummary)[]).some(key => summary[key] !== row[key])) {
       this.rows = this.rows.with(this.rows.indexOf(row), summary);
@@ -248,7 +248,7 @@ export class ChatWorkspace {
     owner.busy = true;
     this.error = '';
     try {
-      const result = await api<ConversationSnapshot>('conversations/' + id, 'PATCH', patch);
+      const result = await api<ConversationSummary>('conversations/' + id + '?summary=1', 'PATCH', patch);
       if (session !== this.#session) return false;
       if (id !== this.active.id || this.active.current === before || patch.location !== undefined) this.remember(result);
       if (patch.model) {

@@ -133,13 +133,13 @@ export async function* topLevelPages(harness: Harness, signal?: AbortSignal) {
 type WorkspaceStatus = Pick<ConversationSummary, 'location' | 'workspaceUnavailable' | 'yolo'>;
 
 export function summary(id: ConversationId, meta: Metadata, agent: AgentState, workspace: WorkspaceStatus): ConversationSummary {
-  const { title, project, archived, workspaceRevision, createdAt } = meta;
+  const { title, project, archived, pinnedAt, workspaceRevision, createdAt } = meta;
   const { thinkingLevel } = agent;
   // Keep the wire order. Lists serialize faster on Node 26 without conditional spreads.
   const row = Object.assign({ id: String(id), title }, project ? { project } : null,
     { archived, thinkingLevel: thinkingLevel ?? null });
   return Object.assign(row, workspace, workspaceRevision ? { workspaceRevision } : null,
-    { model: selectedModel(agent), createdAt });
+    { model: selectedModel(agent), createdAt }, pinnedAt === undefined ? null : { pinnedAt });
 }
 
 export function resumableTask(meta: Metadata, live: LiveState, last?: EntryRecord): { taskId: TaskId; partial?: AssistantMessage } | undefined {

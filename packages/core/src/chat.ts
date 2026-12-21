@@ -61,6 +61,7 @@ export type Metadata = WorkspacePin & {
   published?: WebArtifactRef[];
   delegationWait?: { tasks: { task: TaskId; until: number }[]; start: number; until: number };
   title: string; archived: boolean; createdAt: number; deadline: number; yoloScope?: string; timeLimit?: true;
+  pinnedAt?: number;
   /** Completed interactive exchanges, capped at five. Absent for fixed titles. */
   autoTitleTurns?: number;
   /** A bounded workspace operation currently using its own timeout. */

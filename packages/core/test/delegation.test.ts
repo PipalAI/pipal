@@ -60,6 +60,7 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   } });
   const parent = await runtime.create({ thinkingLevel: 'off' });
   expect(await runtime.search('answer')).toEqual([]);
+  const pin = await runtime.configureSummary(parent.id, { pinned: true });
   await runtime.submit(parent.id, 'parallel', 'parallel');
   await vi.waitFor(() => expect([...hold.active].sort()).toEqual(['A', 'B']));
   const state = await finished(runtime, parent.id);
@@ -68,6 +69,10 @@ it('starts two workspace-free tasks concurrently, keeps the parent responsive, a
   expect(state.delegations?.every(task => task.status === 'running')).toBe(true);
   const [a] = state.delegations!;
   expect((await runtime.get(a.conversationId)).thinkingLevel).toBe('off');
+  expect(await runtime.get(a.conversationId)).not.toHaveProperty('pinnedAt');
+  await expect(runtime.configureSummary(a.conversationId, { pinned: true })).rejects.toMatchObject({ status: 409 });
+  expect(state.pinnedAt).toBe(pin.pinnedAt);
+  expect(await runtime.configureSummary(parent.id, { pinned: false })).not.toHaveProperty('pinnedAt');
   expect(childTools.every(names => !names.includes('delegate') && !names.includes('continue_delegate'))).toBe(true);
   expect(childTools.every(names => !names.some(name => /^(?:create_routine|list_routines|update_routine|pause_routine|delete_routine)$/.test(name)))).toBe(true);
   expect(await runtime.list()).toHaveLength(1);

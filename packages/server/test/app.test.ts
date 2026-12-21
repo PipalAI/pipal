@@ -1064,3 +1064,31 @@ it('decides a workspace request only for the park its card showed', async () => 
   expect(await (await request('GET', '/conversations/awaiting-approval')).json()).toEqual([]);
   expect((await request('POST', route, { allow: true, park })).status).toBe(409);
 });
+
+it('validates sidebar pins, returns optional summaries and sends live pin and unpin deltas', async () => {
+  const { id, createdAt } = await runtime.create({ title: 'Pins' });
+  const path = '/conversations/' + id;
+  for (const body of [{ pinned: null }, { pinned: 1 }, { pinned: 'true' }, { pinnedAt: 123 }]) {
+    expect((await request('PATCH', path, body)).status).toBe(400);
+  }
+  expect((await request('POST', '/conversations', { pinned: true })).status).toBe(400);
+  const res = await request('GET', path + '/events?delta=1');
+  const reader = res.body!.getReader();
+  async function frame() {
+    const chunk = new TextDecoder().decode((await reader.read()).value);
+    return JSON.parse(chunk.split('\ndata: ')[1]);
+  }
+  try {
+    expect((await frame()).snapshot).not.toHaveProperty('pinnedAt');
+    const pinned = await (await request('PATCH', path + '?summary=1', { pinned: true })).json();
+    expect(pinned).toMatchObject({ id, createdAt, pinnedAt: expect.any(Number) });
+    expect(pinned).not.toHaveProperty('messages');
+    expect(await frame()).toMatchObject({ revision: 1, edits: [['set', ['pinnedAt'], pinned.pinnedAt]] });
+    expect(await (await request('GET', '/conversations')).json()).toEqual([pinned]);
+    expect(await (await request('PATCH', path, { pinned: true })).json()).toMatchObject({ ...pinned, messages: [] });
+    const cleared = await (await request('PATCH', path + '?summary=1', { pinned: false })).json();
+    expect(cleared).not.toHaveProperty('pinnedAt');
+    expect(await frame()).toMatchObject({ revision: 2, edits: [['delete', ['pinnedAt']]] });
+    expect(cleared.createdAt).toBe(createdAt);
+  } finally { await reader.cancel(); }
+});

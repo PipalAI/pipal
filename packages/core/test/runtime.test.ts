@@ -1887,6 +1887,47 @@ it('retains idle Pi contexts for one minute', async () => {
   }), BACKGROUND_CONTEXT);
 });
 
+it('keeps pin order separate from chat age and search order across restarts', async () => {
+  let runtime = await open();
+  const a = await runtime.create({ title: 'Old notes' });
+  const b = await runtime.create({ title: 'New notes' });
+  const pin = (id: string, pinned = true) => runtime.configureSummary(id, { pinned });
+  const now = Date.now();
+  {
+    using _clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    expect((await pin(b.id)).pinnedAt).toBe(now);
+    expect((await pin(a.id)).pinnedAt).toBe(now + 1);
+    expect((await pin(b.id)).pinnedAt).toBe(now);
+  }
+  expect(await runtime.search('notes')).toMatchObject([{ id: b.id, pinnedAt: now }, { id: a.id, pinnedAt: now + 1 }]);
+  await runtime.configureSummary(a.id, { title: 'Renamed notes', archived: true });
+  expect(await runtime.search('notes')).toMatchObject([{ id: b.id }]);
+  await runtime.close();
+  runtime = await open({ dataDir: roots[0] });
+  expect(await runtime.search('notes', true)).toMatchObject([{ id: a.id, pinnedAt: now + 1 }]);
+  await runtime.configureSummary(a.id, { archived: false });
+  expect(await runtime.list()).toMatchObject([{ id: b.id }, { id: a.id, pinnedAt: now + 1, createdAt: a.createdAt }]);
+  // Even overlapping edits receive the summary each one wrote.
+  using _clock = vi.spyOn(Date, 'now').mockReturnValue(now - 100);
+  const [clear, again] = await Promise.all([pin(a.id, false), pin(a.id)]);
+  expect(clear).not.toHaveProperty('pinnedAt');
+  expect(again.pinnedAt).toBe(now + 2);
+});
+
+it('leaves workspace approvals untouched when pinning an active chat', async () => {
+  const runtime = await open(switchingFixture().options);
+  const { id } = await runtime.create({ yolo: false });
+  await runtime.submit(id, 'first', 'first');
+  const pending = await approval(runtime, id);
+  const before = await runtime.get(id);
+  const pinned = await runtime.configureSummary(id, { pinned: true });
+  expect(await runtime.get(id)).toEqual({ ...before, pinnedAt: pinned.pinnedAt });
+  await expect(runtime.configureSummary(id, { pinned: false, yolo: true })).rejects.toMatchObject({ status: 409 });
+  expect(await runtime.waitingForApproval()).toEqual([pinned]);
+  await runtime.approveWorkspace(id, pending.taskId, false, pending.park);
+  expect((await settled(runtime, id)).pinnedAt).toBe(pinned.pinnedAt);
+});
+
 it('reads only changed transcripts across multiple pages of chats', async () => {
   using harnessOpen = vi.spyOn(Harness, 'open');
   const runtime = await open({ mockResponse: () => fauxAssistantMessage('Saved.') });
@@ -1918,6 +1959,18 @@ it('reads only changed transcripts across multiple pages of chats', async () => 
   expect(snapshots).not.toHaveBeenCalled();
   expect(conversation).not.toHaveBeenCalled();
   expect(entries).not.toHaveBeenCalled();
+
+  // Pinning returns a summary and leaves the search index warm.
+  {
+    using watch = vi.spyOn(Object.getPrototypeOf(chat) as Conversation, 'watch');
+    const { pinnedAt } = await runtime.configureSummary(id, { pinned: true });
+    expect(watch).not.toHaveBeenCalled();
+    snapshots.mockClear();
+    expect(await runtime.search('missing')).toEqual([]);
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(await runtime.search('original')).toEqual([{ ...original[0], pinnedAt }]);
+    expect(entries).not.toHaveBeenCalled();
+  }
 
   await runtime.submit(id, 'Look for the lighthouse', 'follow-up');
   await settled(runtime, id);
@@ -3323,6 +3376,7 @@ it('switches an idle conversation without transferring YOLO, project access or s
   await expect(runtime.configure(id, { location: 'ssh' })).rejects.toMatchObject({ status: 409 });
   await expect(runtime.configure(id, { location: 'local', project: '../outside' })).rejects.toMatchObject({ status: 400 });
   await expect(runtime.configure(id, { location: 'local', yolo: true })).rejects.toMatchObject({ status: 400 });
+  await expect(runtime.configureSummary(id, { location: 'local', pinned: false })).rejects.toMatchObject({ status: 400 });
   const after = await runtime.configure(id, { location: 'local', project: 'Example', workspaceRevision: 0 });
   expect(after).toMatchObject({ id, location: 'local', project: 'Example', model: before.model, thinkingLevel: before.thinkingLevel, workspaceRevision: 1 });
   expect(after.yolo).toBeUndefined();

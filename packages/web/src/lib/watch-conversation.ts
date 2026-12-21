@@ -97,7 +97,7 @@ const liveTools = list(shape({
 }));
 const liveSearches = optional(list(search));
 const snapshotHeader = shape({
-  title: string, archived: boolean, model: string, createdAt: Number.isFinite,
+  title: string, archived: boolean, pinnedAt: optional(index), model: string, createdAt: Number.isFinite,
   thinkingLevel: nullable(oneOf(...thinkingLevels)), before: optional(index), error: optional(string),
   runId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
   steering: optional(shape({ inputId: string, queued: list(shape({ id: string, text: string })) })),

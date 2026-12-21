@@ -146,6 +146,7 @@ export interface ConversationSummary {
   id: string;
   title: string;
   archived: boolean;
+  pinnedAt?: number;
   model: string;
   thinkingLevel: ThinkingLevel | null;
   createdAt: number;
@@ -315,6 +316,7 @@ export interface ConversationInput {
 }
 export interface ConversationPatch extends Omit<ConversationInput, 'autoTitle'> {
   archived?: boolean;
+  pinned?: boolean;
   expectedModel?: string;
   workspaceRevision?: number;
 }
