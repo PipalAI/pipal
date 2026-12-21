@@ -109,14 +109,14 @@ export function attachmentInstruction(id: SubmissionId, { text, attachments }: A
 export function rememberInputs(active: InteractiveRun, placed: SubmissionId[]) {
   const last = active.inputs.at(-1)!;
   const newest = placed.at(-1);
-  if (!newest || newest === last || newest === active.resumeId) return;
+  if (!newest || newest === last || newest === active.continuationId) return;
   const recent = placed.slice(-4);
-  const resume = active.resumeId ? recent.indexOf(active.resumeId) : -1;
-  if (resume < 0) active.inputs = recent;
+  const start = active.continuationId ? recent.indexOf(active.continuationId) : -1;
+  if (start < 0) active.inputs = recent;
   else {
-    // A resumed run starts with a synthetic input. Append only new steering.
-    const start = Math.max(resume, recent.indexOf(last)) + 1;
-    active.inputs = [...active.inputs, ...recent.slice(start)].slice(-4);
+    // Resume and answers already retain the earlier task. Append only new steering.
+    const next = Math.max(start, recent.indexOf(last)) + 1;
+    active.inputs = [...active.inputs, ...recent.slice(next)].slice(-4);
   }
 }
 
@@ -126,11 +126,11 @@ async function earlierInstructions(tx: Tx, id: ConversationId, run: LiveRun, act
   if (active.questionInputs && active.questionRun !== run.inputs[0]) active.questionRun = run.inputs[0];
   rememberInputs(active, run.inputs);
   const marker = await tx.latestHeadMarker(id);
-  if (!CompactionEntry.is(marker) || (!active.resumeId && run.first && run.first >= marker.head)) return;
+  if (!CompactionEntry.is(marker) || (!active.continuationId && run.first && run.first >= marker.head)) return;
   const { inputs, attachment } = active;
   let remaining = instructionBytes;
   let context = '';
-  let question: AssistantMessage | undefined;
+  const exchanges: Message[] = [];
   for (let i = inputs.length - 1; i >= 0; i--) {
     const input = await tx.submission(inputs[i]);
     if (!input?.entry) break;
@@ -156,11 +156,16 @@ async function earlierInstructions(tx: Tx, id: ConversationId, run: LiveRun, act
     if (remaining < 0) break;
     if (reply && Array.isArray(message.content)) {
       const draft = message.content[0] as Draft;
-      if (draft.question) question = assistantContext(draft.question, draft.text);
+      if (draft.question) {
+        exchanges.unshift(assistantContext(draft.question, draft.text),
+          { role: 'user', content: line + context, timestamp: message.timestamp });
+        context = '';
+        continue;
+      }
     }
     context = line + context;
   }
-  if (context) return { text: instructionHeader + context, question };
+  if (context || exchanges.length) return { text: instructionHeader + context, exchanges };
 }
 
 export function createTurnContext(harness: () => Harness, workspace: readonly string[] = [], questionsEnabled = true) {
@@ -243,13 +248,12 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
         }
         // Keep earlier requests inside the summary and reserve space for the answer.
         if (earlier && limit && request.reduce((sum, m) => sum + estimateMessageTokens(m),
-            earlier.question ? estimateMessageTokens(earlier.question) : 0) + 2048 < limit) {
+            earlier.exchanges.reduce((sum, m) => sum + estimateMessageTokens(m), 0)) + 2048 < limit) {
           const index = request.findIndex(m => m.role === 'user');
           const summary = request[index];
           if (summary?.role === 'user' && Array.isArray(summary.content)) {
-            if (earlier.question) {
-              request.splice(index + 1, 0, earlier.question, { role: 'user', content: earlier.text, timestamp: summary.timestamp });
-            } else request[index] = { ...summary, content: [...summary.content, { type: 'text', text: earlier.text }] };
+            request[index] = { ...summary, content: [...summary.content, { type: 'text', text: earlier.text }] };
+            if (earlier.exchanges.length) request.splice(index + 1, 0, ...earlier.exchanges);
           }
         }
         if (available === undefined || available > 2) return { messages: request };

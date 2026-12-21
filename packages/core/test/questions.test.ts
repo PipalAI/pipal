@@ -117,7 +117,7 @@ it('binds one reply to the current result, with the original settings and no gen
   expect(await restored.answer(id, reply)).toEqual(first);
 });
 
-it('keeps option meanings on the assistant side when compaction drops the original call', async () => {
+it.each(['choice', 'write-in', 'message'])('keeps the task and assistant descriptions after compaction (%s)', async mode => {
   using opened = vi.spyOn(Harness, 'open');
   const requests: Message[][] = [];
   let summaries = 0;
@@ -135,21 +135,24 @@ it('keeps option meanings on the assistant side when compaction drops the origin
     return requests.length === 2 ? calls(fauxToolCall('preview', {})) : fauxAssistantMessage('Done');
   } });
   const { id } = await runtime.create();
-  await runtime.submit(id, 'Export', 'one', web);
+  const task = 'Prepare an export. Do not publish it.';
+  await runtime.submit(id, task, 'one', web);
   const questionId = (await settled(runtime, id)).messages.at(-1)!.id;
   const harness: Harness = await opened.mock.results[0].value;
   await harness.commit(tx => configure(tx, Number(id) as ConversationId, {
     compaction: { keepRecentTokens: 1, reserveTokens: 128000, backgroundTokens: 0 }
   }), BACKGROUND_CONTEXT);
-  await runtime.answer(id, { questionId, answers: [2, 'Finance'] });
+  if (mode === 'message') await runtime.submit(id, 'The first, for Finance', 'two', web);
+  else await runtime.answer(id, { questionId, answers: [mode === 'choice' ? 1 : 'The first', 'Finance'] });
   await settled(runtime, id);
   expect(summaries).toBe(2);
   expect(requests).toHaveLength(3);
   for (const messages of requests.slice(1)) {
     const user = JSON.stringify(messages.filter(m => m.role === 'user'));
     expect(user).toContain('Finance');
-    expect(user).not.toContain('CSV');
-    expect(JSON.stringify(messages.filter(m => m.role === 'assistant'))).toContain('CSV');
+    expect(user).toContain(task);
+    expect(user).not.toContain('For print');
+    expect(JSON.stringify(messages.filter(m => m.role === 'assistant'))).toContain('For print');
   }
 });
 

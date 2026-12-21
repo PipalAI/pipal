@@ -1,7 +1,7 @@
 import { defineEntry, defineExtension, defineTool, LiveDoc, ToolResultEntry, type EntryRecord, type InputEntry, type LiveRun } from '@earendil-works/pi-durable';
 import { arr, compile, obj, opt, str } from '@earendil-works/pi-schema';
 import { Chat, type Metadata } from './chat.ts';
-import { questionAnswerLimit, questionExtensionName, questionTool, type QuestionReply } from './contracts.ts';
+import { questionAnswerLimit, questionExtensionName, questionTool, type QuestionReply, type UserQuestion } from './contracts.ts';
 import { RuntimeError } from './errors.ts';
 
 // Keep the provider schema within the subset shared by Responses, Messages and Gemini.
@@ -41,6 +41,11 @@ export function questionsFrom(entry?: EntryRecord) {
       && ToolResultEntry.is(entry) && result.check(message.details)) return message.details.questions;
 }
 
+// Keep the descriptions in assistant context. A typed answer can refer to any of the options.
+export function questionResponse(questions: UserQuestion[], text: string) {
+  return { context: JSON.stringify(questions), entry: { kind: QuestionAnswer.kind, data: { text } } };
+}
+
 export function questionReply({ questionId, answers }: QuestionReply) {
   if (!/^[1-9]\d{0,15}\.0$/.test(questionId) || !answers.length || answers.length > 3) {
     throw new RuntimeError(400, 'Answer one to three questions.');
@@ -64,12 +69,7 @@ export function questionReply({ questionId, answers }: QuestionReply) {
         if (!value) throw new RuntimeError(400, 'Choose one of the listed options.');
         return choices.length === 1 ? value : (i + 1) + '. ' + value;
       });
-      // If a summary splits the answer from the tool call, restore just the selected meanings.
-      const context = questions.map(({ question, options }, i) => {
-        const { option } = choices[i];
-        return option ? { question, option, label: options[option - 1].label } : { question };
-      });
-      return { context: JSON.stringify(context), entry: { kind: QuestionAnswer.kind, data: { text: lines.join('\n') } } };
+      return questionResponse(questions, lines.join('\n'));
     }
   };
 }
@@ -88,9 +88,11 @@ export function createQuestions(enabled: boolean) {
       const { questions } = prepare(args);
       const allowed = enabled && await api.snapshot(Chat, id, ctx) && await api.commit(async tx => {
         const { run, tools } = await tx.doc(LiveDoc, id);
-        return run && tools?.length === 1 && tools[0].taskId === api.taskId && tools[0].name === questionTool
-          && canAsk(await tx.doc(Chat, id), run) && !(await tx.conversation(id))?.owner
-          && !(await tx.task(run.taskId))?.abortRequested;
+        const chat = await tx.doc(Chat, id);
+        if (!chat.interactive || !run || tools?.length !== 1 || tools[0].taskId !== api.taskId || tools[0].name !== questionTool
+            || !canAsk(chat, run) || (await tx.conversation(id))?.owner || (await tx.task(run.taskId))?.abortRequested) return false;
+        chat.interactive.asked = true;
+        return true;
       }, ctx);
       if (!allowed) throw new Error('Ask alone in an interactive chat or answer with the information already available.');
       return {

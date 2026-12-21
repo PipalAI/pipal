@@ -42,11 +42,14 @@ export function revealControls(agent: AgentState, tools: readonly ToolRegistrati
 export type InteractiveRun = {
   /** Up to four placed user inputs, excluding synthetic Resume messages. */
   inputs: SubmissionId[];
-  resumeId?: SubmissionId;
+  /** First input of a continuation, whether Resume or a reply to a question. */
+  continuationId?: SubmissionId;
   /** Live and queued inputs whose client can display question forms. */
   questionInputs?: SubmissionId[];
   /** First input of the current attempt, including a steer that started a new run. */
   questionRun?: SubmissionId;
+  /** Check the latest tool result for a normal typed reply only after ask_user ran. */
+  asked?: true;
   /** Original prompt excerpt while the assistant waits for preferences. */
   titlePrompt?: string;
   /** Recover the caption without reopening a large file-bearing entry after compaction. */

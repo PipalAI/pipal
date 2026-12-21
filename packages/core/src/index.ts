@@ -41,7 +41,7 @@ import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type Rou
 import { routineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { createAutoTitles } from './auto-titles.ts';
-import { createQuestions, isQuestionAnswer, questionReply } from './questions.ts';
+import { createQuestions, isQuestionAnswer, questionReply, questionResponse, questionsFrom } from './questions.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -1049,7 +1049,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const content = queued?.content ?? (message?.role === 'user' ? message.content : undefined);
     const sameInput = isAttachmentInput(entry)
       ? entry.data.text === text && sameAttachments(entry.data.attachments, attachments)
-      : isQuestionAnswer(entry) ? Array.isArray(content) && content[1]?.type === 'text' && content[1].text === text
+      : isQuestionAnswer(entry) ? !attachments.length && Array.isArray(content) && content[1]?.type === 'text' && content[1].text === text
       : !attachments.length && content === text;
     if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
@@ -1088,7 +1088,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     }
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin, allowQuestions = false) {
       const resume = draft.entry?.kind === ResumeMessage.kind;
-      const continued = resume && meta.interactive;
+      const continued = (resume || isQuestionAnswer(draft.entry)) && meta.interactive;
       const manual = !resume && !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
       if (resume && !continued && requiresInteractiveSession(model.provider)) {
         throw new RuntimeError(409, 'Choose another model to resume a scheduled prompt.');
@@ -1098,8 +1098,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (continued && live.runFailure) rememberInputs(continued, live.runFailure.inputs);
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       if (continued) {
-        continued.resumeId = id;
-        if (first && continued.questionInputs?.includes(first)) continued.questionInputs = [id];
+        continued.continuationId = id;
+        if (!resume) continued.inputs = [...continued.inputs.slice(-3), id];
+        delete continued.asked;
+        if (!resume || (first && continued.questionInputs?.includes(first))) continued.questionInputs = [id];
         else delete continued.questionInputs;
       } else if (!manual) meta.interactive = false;
       else {
@@ -1231,10 +1233,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             throw submissionConflict('The chat changed. Review it before sending again.');
           }
         }
-        if (reply && (!questionsEnabled || !meta.interactive || meta.switchedSinceRun || live.runFailure || meta.closeoutRun)) {
+        const previous = questionsEnabled && !meta.switchedSinceRun && !live.runFailure && !meta.closeoutRun && meta.interactive;
+        if (reply && !previous) {
           throw submissionConflict('This question is no longer active. Send a new message instead.');
         }
-        const response = reply?.resolve(await latestEntry(tx, conv.id));
+        const typed = !reply && !attachments.length && options.allowQuestions && previous && previous.asked
+          && questionsFrom(await latestEntry(tx, conv.id));
+        const response = reply ? reply.resolve(await latestEntry(tx, conv.id)) : typed ? questionResponse(typed, text) : undefined;
         const supportsImages = model.input.includes('image');
         if (attachmentIds.length && !files.length) {
           if (!prepare) throw new RuntimeError(400, 'Uploads are unavailable.');
