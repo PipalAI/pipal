@@ -2253,27 +2253,41 @@ it('updates an idle chat stream when its SSH binding disappears and releases the
   expect(observers.size).toBe(0);
 });
 
-it('cancels a saved approval on restart when its disabled location is no longer configured', async () => {
+it.each(['live', 'restart'])('cancels a pending approval and queued input on workspace disable (%s)', async mode => {
+  using opening = vi.spyOn(Harness, 'open');
   const { extension, agent, calls, workspaceApproval } = workspaceTool();
   let configured = true;
-  const options: Partial<RuntimeOptions> = { extensions: [extension], agent: agent, mockResponse: runScript,
-    workspaceApproval: { ...workspaceApproval, locations: {
-      settings: () => ({ revision: 1, enabled: configured ? ['docker'] : [], defaultLocation: configured ? 'docker' : null,
-        locations: configured ? [{ id: 'docker' }] : [{ id: 'local' }, { id: 'ssh' }] }),
-      binding: id => configured && id === 'docker' ? workspaceApproval : undefined,
-      save: async () => { throw new Error('Unexpected settings write.'); }
-    } } };
+  const locations: WorkspaceLocations = {
+    settings: () => ({ revision: 1, enabled: configured ? ['docker'] : [], defaultLocation: configured ? 'docker' : null,
+      locations: configured ? [{ id: 'docker' }] : [{ id: 'local' }, { id: 'ssh' }] }),
+    binding: id => configured && id === 'docker' ? workspaceApproval : undefined,
+    save: async () => { configured = false; return locations.settings(); }
+  };
+  const options = { extensions: [extension], agent, mockResponse: runScript, workspaceApproval: { ...workspaceApproval, locations } };
   let runtime = await open(options);
   const { id } = await runtime.create({ location: 'docker' });
   await runtime.submit(id, 'pwd', 'before-restart');
   const pending = await approval(runtime, id);
-  await runtime.close();
-  // The disable was persisted before Pipal could cancel the parked call. The operator also removed its Docker stanza.
-  configured = false;
-  runtime = await open({ ...options, dataDir: roots[0] });
+  const harness: Harness = await opening.mock.results[0].value;
+  const chat = (await harness.conversation(Number(id) as ConversationId, BACKGROUND_CONTEXT))!;
+  await chat.submit({ type: 'input', content: 'Discard', whenBusy: 'followUp' }, BACKGROUND_CONTEXT);
+  if (mode === 'restart') {
+    await runtime.close();
+    // The operator removed the Docker stanza after disabling it but before Pipal cancelled the parked call.
+    configured = false;
+    runtime = await open({ ...options, dataDir: roots[0] });
+  } else {
+    // Background compaction can place a queued input as soon as the task ends.
+    const task = Number((await runtime.get(id)).runId) as TaskId;
+    const write = harness.waitForTask(task, BACKGROUND_CONTEXT)
+      .then(() => chat.submit({ type: 'write', entry: { kind: 'test.summary', model: [] } }, BACKGROUND_CONTEXT));
+    await Promise.all([write, runtime.setWorkspaceSettings({ revision: 1, enabled: [], defaultLocation: null })]);
+  }
   expect(await runtime.waitingForApproval()).toEqual([]);
   await expect(runtime.approveWorkspace(id, pending.taskId, true, pending.park)).rejects.toMatchObject({ status: 409 });
-  expect(await settled(runtime, id)).toMatchObject({ location: 'docker', workspaceUnavailable: true, status: 'stopped' });
+  const result = await settled(runtime, id);
+  expect(result.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['pwd']);
+  expect(result).toMatchObject({ location: 'docker', workspaceUnavailable: true, status: 'stopped' });
   expect(calls).toEqual([]);
 });
 

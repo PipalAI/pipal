@@ -137,15 +137,15 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
      /** Harness-wide policy over the defaults; per-model overrides apply where the model is known. */
      readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">;
      readonly progress: ProgressPolicy;
-@@ -922,6 +926,8 @@
-     /** Fork-aware history of this conversation, newest first unless `query.order` is `ascending`. */
-     entries(query: Omit<EntryQuery, "conversationId">, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
-     fork(at: EntryId, options: ConversationCreateOptions, context: Context): Promise<Conversation>;
-+    /** If this run still owns the conversation, withdraw its queued inputs with its abort mark and wait for that task. */
-+    abortRun(id: TaskId, context: Context): Promise<void>;
+@@ -977,6 +981,8 @@
+      * definition cannot take it settles as `orphaned` instead.
+      */
+     abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal">;
++    /** Mark this run and withdraw its queued inputs atomically, only if it still owns the conversation. */
++    abortRun(conversationId: ConversationId, id: TaskId, context: Context): Promise<"marked" | "terminal" | "stale">;
      /**
-      * Withdraw queued inputs (queued writes stay), mark every live non-background task of the ordinary ownership scope,
-      * signal them, and resolve once the scope is idle. Background subtrees survive unless `background` is set.
+      * `tx.signal()` in a commit of its own: deliver `value` to task `taskId` under `key`. Enables scheduling, so a host
+      * arms its recovery wakeup first, as before `submit()`. Checks nothing about the caller.
 @@ -1150,6 +1156,12 @@
  }
  /** Hooks of the built-in compaction task. */
@@ -162,18 +162,17 @@ diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
 diff --git a/dist/harness/harness.js b/dist/harness/harness.js
 --- a/dist/harness/harness.js
 +++ b/dist/harness/harness.js
-@@ -69,6 +69,11 @@
+@@ -215,6 +215,10 @@
+     abortTask(id, context) {
+         return this.#tasks.abort(id, context);
      }
-     fork(at, options, context) {
-         return this.#host.create({ kind: "fork", parentId: this.id, at, ownership: options.ownership }, options, context);
++    abortRun(conversationId, id, context) {
++        const isCurrentRun = async (tx) => (await tx.doc(LiveDoc, conversationId)).run?.taskId === id;
++        return this.#tasks.abort(id, context, false, isCurrentRun);
 +    }
-+    async abortRun(id, context) {
-+        const isCurrentRun = async (tx) => (await tx.doc(LiveDoc, this.id)).run?.taskId === id;
-+        if (await this.#host.tasks.abort(id, context, false, isCurrentRun) === "marked")
-+            await this.#host.harness.waitForTask(id, context);
-     }
-     async abort(context, options) {
-         this.#host.tasks.resume();
+     async signal(taskId, token, key, value, context) {
+         this.#tasks.resume();
+         return this.commitWith((tx) => tx.signal(taskId, token, key, value), context);
 diff --git a/dist/harness/scheduler.js b/dist/harness/scheduler.js
 --- a/dist/harness/scheduler.js
 +++ b/dist/harness/scheduler.js

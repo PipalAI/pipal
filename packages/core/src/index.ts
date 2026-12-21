@@ -1222,7 +1222,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     // Include independent delegated tasks even when their parent is idle.
     const chats = new Set(tasks.map(task => task.record.conversationId));
     const runs = await harness.commit(async tx => {
-      const result = new Set<TaskId>();
+      const result: [ConversationId, TaskId][] = [];
       for (const id of chats) {
         const meta = await tx.doc(Chat, id);
         const { location } = executionWorkspace(meta);
@@ -1233,12 +1233,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           approvalDetails(slot.details) || workspaceToolGranted(slot.name) ||
           workers.extension.tools?.some(tool => tool.name === slot.name)
         ));
-        if (live.run && (hasWork || (await tx.conversation(id))?.owner)) result.add(live.run.taskId);
+        if (live.run && (hasWork || (await tx.conversation(id))?.owner)) result.push([id, live.run.taskId]);
       }
-      return [...result];
+      return result;
     }, context);
     // Mark these specific runs durably before a subsequent enable can restore access.
-    for (const id of runs) await harness.abortTask(id, context);
+    for (const [id, task] of runs) await harness.abortRun(id, task, context);
   }
   let changingLocations = Promise.resolve();
   function setWorkspaceSettings(input: WorkspacePreferences) {
@@ -1417,7 +1417,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (runId === undefined) return conv.abort(context);
       validateRunId(runId);
       // Check ownership and withdraw the inbox in the abort commit, before a Pi write can start another run.
-      return conv.abortRun(Number(runId) as TaskId, context);
+      const task = Number(runId) as TaskId;
+      if (await harness.abortRun(conv.id, task, context) === 'marked') await harness.waitForTask(task, context);
     }
   };
 }
