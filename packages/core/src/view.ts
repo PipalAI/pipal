@@ -9,7 +9,8 @@ import type {
   MessageAttachment, WebArtifactRef, WorkspaceApprovalRequest
 } from './contracts.ts';
 import { selectedModel, type Metadata } from './chat.ts';
-import { timeLimitError } from './contracts.ts';
+import { QuestionAnswer, questionsFrom } from './questions.ts';
+import { questionTool, timeLimitError } from './contracts.ts';
 import { modelFailure } from './model-failure.ts';
 import { readSearchMetadata } from './search-metadata.ts';
 import { publishArtifactTool, readArtifactTool, artifactMetadata } from './web-artifacts.ts';
@@ -63,21 +64,23 @@ export function messageId(entry: EntryRecord, index: number) {
 
 function chatMessage(entry: EntryRecord, message: Message, index: number): ChatMessage {
   const id = messageId(entry, index);
-  if (message.role === 'user' && AttachmentMessage.is(entry)) {
+  if (message.role === 'user' && (AttachmentMessage.is(entry) || QuestionAnswer.is(entry))) {
     return { id, timestamp: message.timestamp, role: 'user', ...entry.data };
   }
   const base = { id, text: contentText(message.content), timestamp: message.timestamp };
   if (message.role === 'user' && RoutineMessage.is(entry)) return { ...base, role: 'user', routineName: entry.data.name, ...(entry.data.workspaceName && { workspaceName: entry.data.workspaceName }) };
   if (message.role === 'user' && ResumeMessage.is(entry)) return { ...base, role: 'user', text: resumeLabel };
   if (message.role === 'toolResult') {
+    const questions = message.toolName === questionTool && questionsFrom(entry);
+    if (questions) return { id, role: 'assistant', timestamp: message.timestamp, questions, text: questions.map(q => q.question).join('\n') };
     return { ...base, role: 'tool', callId: message.toolCallId, name: message.toolName, failed: message.isError,
       ...(message.toolName === readArtifactTool && !message.isError && { text: 'Read saved artifact source.' }),
-      ...(message.toolName === publishArtifactTool && message.isError && { text: withoutReceivedArguments(base.text) }),
+      ...((message.toolName === publishArtifactTool || message.toolName === questionTool) && message.isError && { text: withoutReceivedArguments(base.text) }),
       ...delegateDetails(message.toolName, message.details) };
   }
   if (message.role !== 'assistant') return { ...base, role: CompactionEntry.is(entry) ? 'system' : 'user' };
 
-  const calls = message.content.flatMap(block => block.type === 'toolCall'
+  const calls = message.content.flatMap(block => block.type === 'toolCall' && block.name !== questionTool
     ? [{ id: block.id, name: block.name, arguments: JSON.stringify(block.name === publishArtifactTool
       ? { title: block.arguments.title, revises: block.arguments.revises } : block.arguments, null, 2) }] : []);
   const { searches, sources } = readSearchMetadata(message);
@@ -99,7 +102,11 @@ export function messages(entries: readonly EntryRecord[]): ChatMessage[] {
     const artifact = artifactMetadata(entry);
     if (artifact) result.push({ id: `${entry.id}.0`, role: 'tool', text: '', artifact });
     entry.model?.forEach((message, index) => {
-      if (message.role !== 'system') result.push(chatMessage(entry, message, index));
+      if (message.role === 'system') return;
+      const row = chatMessage(entry, message, index);
+      if (message.role === 'assistant' && !row.text && !row.calls?.length && !row.searches && !row.sources
+          && !row.outputLimited && message.content.some(b => b.type === 'toolCall' && b.name === questionTool)) return;
+      result.push(row);
     });
   }
   return result;
@@ -175,7 +182,7 @@ function retrySchedule(retry: { from: number; at: number; error: string }): Retr
 export function snapshot(
   meta: Metadata, view: ConversationView, contextWindow: ConversationSnapshot['contextWindow'], workspace: WorkspaceStatus,
   approvalRequest: (meta: Metadata, slot: ToolSlot) => WorkspaceApprovalRequest | undefined, requests?: SpecialistRequests,
-  transcript = messages(view.entries)
+  transcript = messages(view.entries), questionsEnabled = false
 ): ConversationSnapshot {
   const live: LiveState = view.docs['pi.live'] ?? {};
   const input = meta.interactive && live.run?.inputs[0];
@@ -190,11 +197,15 @@ export function snapshot(
   const { searches } = readSearchMetadata(partial);
   const last = live.run ? undefined : view.entries.findLast(entry => !CompactionEntry.is(entry));
   const resumable = !view.conversation.owner && !meta.archived && resumableTask(meta, live, last);
+  const question = questionsEnabled && last && !failure && !meta.archived && !meta.switchedSinceRun
+    && !meta.closeoutRun && meta.interactive && !view.conversation.owner && last.model?.[0]?.role === 'toolResult'
+    && last.model[0].toolName === questionTool && transcript.findLast(m => m.id === last.id + '.0');
   return {
     ...summary(view.conversation.id, meta, view.docs['pi.agent'] as AgentState, workspace),
     messages: transcript, before: view.before, contextWindow,
     status: live.run ? 'running' : error ? 'failed' : reason === 'aborted' ? 'stopped' : 'idle',
     ...(live.run && { runId: String(live.run.taskId) }),
+    ...(question && question.questions && { pendingQuestionId: question.id }),
     ...(input && { steering: { inputId: String(input), queued: (inbox?.items ?? []).flatMap(item =>
       item.mode === 'steer' && typeof item.content === 'string' ? [{ id: String(item.id), text: item.content }] : []) } }),
     ...(generation?.retry && { retry: { attempt: generation.attempt, ...retrySchedule(generation.retry) } }),

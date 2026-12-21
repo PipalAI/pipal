@@ -88,6 +88,7 @@ const messages = list(shape({
   id: string, text: string, role: oneOf('user', 'assistant', 'tool', 'system'),
   workspaceChange: optional(flag), routineName: optional(string), workspaceName: optional(string), timestamp: optional(Number.isFinite), name: optional(string), callId: optional(string), failed: optional(boolean), outputLimited: optional(flag),
   attachments: optional(list(file => object(file) && 'text' in file ? textFile(file) : upload(file))),
+  questions: optional(list(shape({ question: string, options: list(shape({ label: string, description: string })) }))),
   calls: optional(list(shape({ id: string, name: string, arguments: string }))),
   searches: optional(list(search)), sources: optional(list(shape({ url: string, title: optional(string) }))),
   artifact: optional(artifact), delegation: optional(delegation)
@@ -105,7 +106,7 @@ const summaryFields = {
 export const validSummary = shape(summaryFields);
 const snapshotHeader = shape({
   ...summaryFields, before: optional(index), error: optional(string),
-  runId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
+  runId: optional(string), pendingQuestionId: optional(string), resumableRunId: optional(string), delegations: optional(list(assignment)),
   steering: optional(shape({ inputId: string, queued: list(shape({ id: string, text: string })) })),
   contextWindow: shape({ used: Number.isFinite, limit: nullable(Number.isFinite), source: oneOf('estimated', 'reported') }),
   partial: string, status: oneOf('idle', 'running', 'failed', 'stopped')

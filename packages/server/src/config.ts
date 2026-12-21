@@ -3,7 +3,7 @@ import { dirname, posix, resolve } from 'node:path';
 import { arr, bool, compile, int, map, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import { readConfigFile, type ConfigFile } from './config-file.ts';
-import { developmentProjectName, hostedSearchExtensionName } from '@pipal/core/contracts';
+import { developmentProjectName, hostedSearchExtensionName, questionExtensionName } from '@pipal/core/contracts';
 import { webArtifactsExtension } from '@pipal/core/web-artifacts';
 import { codemodeExtensionName, mcpExtensionPrefix, projectCodingName, projectReadExtensionName, projectShellName, publicWebExtensionName } from './extension-names.ts';
 import type { McpServer } from './mcp-config.ts';
@@ -14,7 +14,7 @@ const extensionList = opt(arr(pathString, { uniqueItems: true }));
 const timeout = opt(int({ minimum: 1000, maximum: 3_600_000 }));
 const workspaceExtensions: readonly string[] = [projectCodingName, projectShellName];
 const defaultExtensions = [
-  'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
+  'pipal.delegate', 'pipal.routines', questionExtensionName, 'pipal.system-diagnostics', webArtifactsExtension.name, clockExtension.name,
   hostedSearchExtensionName, publicWebExtensionName, ...workspaceExtensions
 ];
 const defaultModules = new Map([
@@ -186,6 +186,7 @@ export async function loadConfig(file?: string | ConfigFile) {
     hostedSearchEnabled: enabled.has(hostedSearchExtensionName),
     delegationEnabled: enabled.has('pipal.delegate'),
     routinesEnabled: enabled.has('pipal.routines'),
+    questionsEnabled: enabled.has(questionExtensionName),
     codingRoot: project ? resolve(root, project) : undefined,
     developmentWorkspace: projectToolsEnabled && dev ? { ...dev, user: dev.user ?? 'pipal-dev',
       ssh_config: dev.ssh_config && resolve(root, dev.ssh_config) } : undefined,

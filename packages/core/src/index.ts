@@ -15,13 +15,13 @@ import {
 } from '@earendil-works/pi-durable';
 import { checkSearchFallback, createHostedSearchExtension } from './hosted-search.ts';
 import { readSearchMetadata } from './search-metadata.ts';
-import { attachmentInstruction, createTurnContext, followUpInput, rememberInputs } from './turn-budget.ts';
+import { attachmentInstruction, createTurnContext, followUpInput, questionInput, rememberInputs } from './turn-budget.ts';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {
-  AttachmentInput, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
+  AttachmentInput, ChatMessage, QuestionReply, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, requiresInteractiveSession, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
+import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, questionTool, requiresInteractiveSession, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { clientIdentity, modelRegistry, type ModelRegistryOptions } from './models.ts';
 import { apiProviders } from './api-models.ts';
@@ -41,6 +41,7 @@ import { createRoutines, hasRoutines, routineReader, type AdmitRoutine, type Rou
 import { routineDeadline, type RoutineNotifier } from './routine-notifications.ts';
 import { createDirectMessages, type DirectMessenger } from './direct-messages.ts';
 import { createAutoTitles } from './auto-titles.ts';
+import { createQuestions, isQuestionAnswer, questionReply } from './questions.ts';
 import { validateTimezone, wallClockTimer } from './routine-schedule.ts';
 
 export { RuntimeError } from './errors.ts';
@@ -58,6 +59,7 @@ interface SubmitOptions {
   timezone?: string;
   workspaceRevision?: number;
   steerId?: string;
+  allowQuestions?: boolean;
   attachments?: readonly AttachmentInput[];
   prepare?(ids: readonly string[], supportsImages: boolean): Promise<readonly PreparedAttachment[]>;
 }
@@ -91,6 +93,7 @@ export interface RuntimeOptions extends ModelRegistryOptions {
   extensions?: readonly Extension[];
   delegationEnabled?: boolean;
   routinesEnabled?: boolean;
+  questionsEnabled?: boolean;
   routineNotifier?: RoutineNotifier;
   routineServiceCheck?: RoutineServiceCheck;
   directMessenger?: DirectMessenger;
@@ -162,7 +165,7 @@ export async function createRuntime(options: RuntimeOptions,
 
 async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof modelRegistry>, release: () => void) {
   const {
-    delegationEnabled = true, routinesEnabled = true,
+    delegationEnabled = true, routinesEnabled = true, questionsEnabled = true,
     maxTurns = 20, maxConcurrentRuns = 2, workerMaxTurns = 100, workerTimeoutMs = 1_200_000, runTimeoutMs = 1_200_000, clock = systemClock
   } = options;
   const extensions = [...options.extensions ?? []];
@@ -209,7 +212,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
 
   const registry = createRegistry();
-  const turnBudget = createTurnContext(() => harness, workspace?.extensions);
+  const questions = createQuestions(questionsEnabled);
+  registry.install(questions);
+  const turnBudget = createTurnContext(() => harness, workspace?.extensions, questionsEnabled);
   registry.install(turnBudget);
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
     if (!delegationEnabled || (await tx.conversation(parentId))?.owner ||
@@ -267,7 +272,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   // Pi calls execute again on a parked wake or a replay-safe recovery, without
   // rerunning beforeTool. Check the current allowlist at that same execution boundary.
   for (const extension of extensions) {
-    if ([routines.extension.name, workers.extension.name, turnBudget.name, direct.extension.name].includes(extension.name)) throw new Error(extension.name + ' is reserved by the runtime.');
+    if ([routines.extension.name, workers.extension.name, turnBudget.name, direct.extension.name, questions.name].includes(extension.name)) throw new Error(extension.name + ' is reserved by the runtime.');
+    if (extension.tools?.some(tool => tool.name === questionTool)) throw new Error(questionTool + ' is reserved by the runtime.');
     const scope = workspace?.extensions.includes(extension.name) ? workspace.scope : undefined;
     registry.install({
       ...extension,
@@ -498,7 +504,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     return snapshot(meta, view, {
       used: measured?.used ?? 0, limit: limit && limit > 0 ? limit : null,
       source: ref && measured?.reportedModel === `${ref.provider}/${ref.modelId}` ? 'reported' : 'estimated'
-    }, workspaceStatus(meta), approvalRequest, requests, transcript);
+    }, workspaceStatus(meta), approvalRequest, requests, transcript, questionsEnabled);
   }
   const locationListeners = new Set<() => void>();
   function notifyLocations() {
@@ -1043,6 +1049,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const content = queued?.content ?? (message?.role === 'user' ? message.content : undefined);
     const sameInput = isAttachmentInput(entry)
       ? entry.data.text === text && sameAttachments(entry.data.attachments, attachments)
+      : isQuestionAnswer(entry) ? Array.isArray(content) && content[1]?.type === 'text' && content[1].text === text
       : !attachments.length && content === text;
     if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
@@ -1079,7 +1086,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (++roots >= maxConcurrentRuns) throw new AdmissionBusy(429, 'The concurrent run limit has been reached.');
       }
     }
-    async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
+    async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin, allowQuestions = false) {
       const resume = draft.entry?.kind === ResumeMessage.kind;
       const continued = resume && meta.interactive;
       const manual = !resume && !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
@@ -1087,12 +1094,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         throw new RuntimeError(409, 'Choose another model to resume a scheduled prompt.');
       }
       // Admission clears the failure, which can include guidance placed just before Stop.
+      const first = live.runFailure?.inputs[0] ?? (continued && continued.questionRun);
       if (continued && live.runFailure) rememberInputs(continued, live.runFailure.inputs);
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
-      if (continued) continued.resumeId = id;
-      else if (!manual) meta.interactive = false;
+      if (continued) {
+        continued.resumeId = id;
+        if (first && continued.questionInputs?.includes(first)) continued.questionInputs = [id];
+        else delete continued.questionInputs;
+      } else if (!manual) meta.interactive = false;
       else {
-        meta.interactive = { inputs: [id] };
+        meta.interactive = { inputs: [id], ...(allowQuestions === true && questionsEnabled && { questionInputs: [id] }) };
         if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
           meta.interactive.attachment = attachmentInstruction(id, draft.entry.data);
         }
@@ -1105,7 +1116,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // A custom tool can reuse a built-in name after the extension is disabled.
       if (!routinesEnabled) revealControls(agent, routines.controls);
       if (!delegationEnabled) revealControls(agent, workerControls);
-      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location, model.provider));
+      const access = grants(false, boundWorkspace(execution), execution.location, model.provider);
+      if (questionsEnabled && meta.interactive && meta.interactive.questionInputs) access.extensions.push(questions);
+      await configure(tx, conv.id, access);
       delete meta.delegationWait;
       beginRun(meta, runTimeoutMs);
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
@@ -1130,19 +1143,31 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }, previousWorkspace);
     };
   }
+  async function latestEntry(tx: Tx, conversationId: ConversationId, minEntryId?: EntryId) {
+    // A background summary can finish after a reply and append its own entry.
+    const query = { conversationId, minEntryId };
+    let page = await tx.scanEntries(query, 1);
+    while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
+    return page.items[0];
+  }
   async function lastAttempt(tx: Tx, id: ConversationId, meta: Metadata, live: LiveState) {
     const failure = live.runFailure;
     let last: EntryRecord | undefined;
     if ((!failure && !meta.closeoutRun) || failure?.reason === 'aborted' || failure?.reason === 'model_error') {
-      // A background summary can finish after the reply and append its own entry.
-      const query = { conversationId: id, minEntryId: failure?.first };
-      let page = await tx.scanEntries(query, 1);
-      while (page.next && CompactionEntry.is(page.items[0])) page = await tx.scanEntries(query, 1, page.next);
-      last = page.items[0];
+      last = await latestEntry(tx, id, failure?.first);
     }
     return resumableTask(meta, live, last);
   }
   async function submit(target: string | ConversationInput, text: string, requestId: string, options: SubmitOptions = {}) {
+    if (requestId.startsWith('question:')) throw new RuntimeError(400, 'Reserved question request ID.');
+    return dispatch(target, text, requestId, options);
+  }
+  async function answer(id: string, reply: QuestionReply, options: Pick<SubmitOptions, 'expectedModel' | 'workspaceRevision' | 'timezone'> = {}) {
+    const response = questionReply(reply);
+    const { expectedModel, workspaceRevision, timezone } = options;
+    return dispatch(id, response.content, response.requestId, { expectedModel, workspaceRevision, timezone, allowQuestions: true }, response);
+  }
+  async function dispatch(target: string | ConversationInput, text: string, requestId: string, options: SubmitOptions, reply?: ReturnType<typeof questionReply>) {
     const { attachments = [], prepare, timezone, workspaceRevision, steerId } = options;
     validateRequestId(requestId);
     const zone = timezone === undefined ? undefined : validateTimezone(timezone.trim());
@@ -1182,8 +1207,17 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           if (!meta.interactive || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
             throw submissionConflict('This response has ended or changed. Check the chat before sending again.');
           }
-          submissionModel(await tx.doc(AgentDoc, conv.id), expectedModel);
+          const model = submissionModel(await tx.doc(AgentDoc, conv.id), expectedModel);
           const id = await conv.admit(tx, { type: 'input', content: text, requestId, whenBusy: 'steer', whenIdle: 'reject' });
+          const inputs = meta.interactive.questionInputs;
+          if (questionsEnabled && options.allowQuestions === true) {
+            if (!inputs) {
+              const access = grants(false, boundWorkspace(meta), meta.location, model.provider);
+              await configure(tx, conv.id, { extensions: [...access.extensions, questions] });
+            }
+            const { items } = await tx.doc(InboxDoc, conv.id);
+            meta.interactive.questionInputs = [...(inputs ?? []).filter(n => n === run.inputs[0] || items.some(item => item.id === n)), id];
+          }
           return { id, fresh: true };
         }
 
@@ -1197,6 +1231,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
             throw submissionConflict('The chat changed. Review it before sending again.');
           }
         }
+        if (reply && (!questionsEnabled || !meta.interactive || meta.switchedSinceRun || live.runFailure || meta.closeoutRun)) {
+          throw submissionConflict('This question is no longer active. Send a new message instead.');
+        }
+        const response = reply?.resolve(await latestEntry(tx, conv.id));
         const supportsImages = model.input.includes('image');
         if (attachmentIds.length && !files.length) {
           if (!prepare) throw new RuntimeError(400, 'Uploads are unavailable.');
@@ -1208,14 +1246,16 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         const message = attachments.length ? attachmentMessage(text, attachments, files) : undefined;
         // A typed follow-up can refer to the same visible text as Resume, with its own instructions.
         const partial = meta.interactive && live.runFailure ? (await lastAttempt(tx, conv.id, meta, live))?.partial : undefined;
-        const content = followUpInput(partial, message?.prompt ?? text);
+        const content = response ? questionInput(model, response.context, text) : followUpInput(partial, message?.prompt ?? text);
         // Persist the original prompt separately whenever there is model-only context.
-        const entry = content !== text ? { kind: AttachmentMessage.kind, data: { text, attachments: message?.attachments ?? [] } } : undefined;
+        const entry = response?.entry ?? (content !== text
+          ? { kind: AttachmentMessage.kind, data: { text, attachments: message?.attachments ?? [] } } : undefined);
         // Only a fresh accepted message updates the default. Replays and rejected sends
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
-        const id = await place({ content, entry, requestId });
-        send.onAnswer = titles.forInput(conv, model, meta, text);
+        const prompt = response && meta.interactive ? meta.interactive.titlePrompt ?? meta.title : text;
+        const id = await place({ content, entry, requestId }, undefined, options.allowQuestions);
+        send.onAnswer = titles.forInput(conv, model, meta, prompt);
         return { id, fresh: true, deadline: meta.deadline };
       }, withContextValue(sending, send, context));
       if (!result.fresh) return result;
@@ -1414,7 +1454,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     routines: { list: async (id: string) => routineLists.list((await find(id)).id), listAll: routineLists.listAll,
       create: routines.create, edit: routines.edit, setPaused: routines.setPaused, remove: routines.remove },
-    list, waitingForApproval, search, submit, resume, history, watch, close, closed: harness.closed,
+    list, waitingForApproval, search, submit, answer, resume, history, watch, close, closed: harness.closed,
     async configure(id: string, changes: ConversationPatch) {
       const conv = await writable(id);
       await patch(conv, changes);

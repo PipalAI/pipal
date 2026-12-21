@@ -43,6 +43,12 @@ export type InteractiveRun = {
   /** Up to four placed user inputs, excluding synthetic Resume messages. */
   inputs: SubmissionId[];
   resumeId?: SubmissionId;
+  /** Live and queued inputs whose client can display question forms. */
+  questionInputs?: SubmissionId[];
+  /** First input of the current attempt, including a steer that started a new run. */
+  questionRun?: SubmissionId;
+  /** Original prompt excerpt while the assistant waits for preferences. */
+  titlePrompt?: string;
   /** Recover the caption without reopening a large file-bearing entry after compaction. */
   attachment?: { id: SubmissionId; caption?: string; names?: string };
 };

@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message, TextContent, UserMessage } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, Message, Model, TextContent, UserMessage } from '@earendil-works/pi-ai';
 import { estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
@@ -9,14 +9,22 @@ import {
 import { Chat, type InteractiveRun } from './chat.ts';
 import { modelFilename } from './attachments.ts';
 import { AttachmentMessage, type AttachmentData } from './view.ts';
-import { messageLimit, workspaceName } from './contracts.ts';
+import { messageLimit, questionTool, workspaceName } from './contracts.ts';
+import { canAsk, QuestionAnswer } from './questions.ts';
 import { logModelFailure } from './fault-log.ts';
 import { withRequestTime } from './request-time.ts';
 import { addSummaryCitations, citationNote, withCitations } from './search-metadata.ts';
 
 // Keep the excerpt and the follow-up in one entry. A summary can be queued
 // ahead of that entry, so the start of the run need not be the user's input.
-type Draft = TextContent & { interrupted?: Pick<AssistantMessage, 'api' | 'provider' | 'model' | 'timestamp'> };
+type Source = Pick<AssistantMessage, 'api' | 'provider' | 'model' | 'timestamp'>;
+type Draft = TextContent & { interrupted?: Source; question?: Source };
+export function questionInput({ api, provider, id }: Model<Api>, context: string, answer: string) {
+  const draft: Draft = { type: 'text', text: '[Earlier assistant suggestions]\n' + context,
+    question: { api, provider, model: id, timestamp: 0 } };
+  return [draft, { type: 'text' as const, text: answer }];
+}
+
 const resumePrompt = 'Continue the previous request from the saved results and the end of any interrupted reply. Do not repeat completed actions. Check the workspace before retrying an interrupted action.';
 export function followUpInput(partial?: AssistantMessage, prompt: UserMessage['content'] = resumePrompt) {
   if (!partial) return prompt;
@@ -26,6 +34,12 @@ export function followUpInput(partial?: AssistantMessage, prompt: UserMessage['c
   const { api, provider, model, timestamp } = partial;
   const draft: Draft = { type: 'text', text: '[Interrupted reply]\n' + excerpt, interrupted: { api, provider, model, timestamp } };
   return typeof prompt === 'string' ? [draft, { type: 'text' as const, text: prompt }] : [draft, ...prompt];
+}
+
+function assistantContext(source: Source, text: string): AssistantMessage {
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  return { ...source, role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }],
+    usage: { ...tokens, totalTokens: 0, cost: { ...tokens, total: 0 } } };
 }
 
 // Restore only visible assistant text for both generation and summarization.
@@ -52,10 +66,12 @@ function modelMessages(messages: readonly Message[], project: (message: Message)
     if (message.role === 'user' && Array.isArray(message.content)) {
       const first = message.content[0];
       const draft: Draft | undefined = first?.type === 'text' ? first : undefined;
-      if (draft?.interrupted) {
-        const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-        result.push({ ...draft.interrupted, role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: draft.text }],
-          usage: { ...tokens, totalTokens: 0, cost: { ...tokens, total: 0 } } });
+      const source = draft?.interrupted ?? draft?.question;
+      if (draft && source) {
+        const last = draft.question && result.findLast(m => m.role !== 'system');
+        if (!last || last.role !== 'toolResult' || last.toolName !== questionTool || last.isError) {
+          result.push(assistantContext(source, draft.text));
+        }
         message = { ...message, content: message.content.slice(1) };
       }
     }
@@ -107,12 +123,14 @@ export function rememberInputs(active: InteractiveRun, placed: SubmissionId[]) {
 // Restore only complete, recent user instructions from the active run. Pi may
 // summarize them away while keeping the corresponding assistant/tool round.
 async function earlierInstructions(tx: Tx, id: ConversationId, run: LiveRun, active: InteractiveRun) {
+  if (active.questionInputs && active.questionRun !== run.inputs[0]) active.questionRun = run.inputs[0];
   rememberInputs(active, run.inputs);
   const marker = await tx.latestHeadMarker(id);
   if (!CompactionEntry.is(marker) || (!active.resumeId && run.first && run.first >= marker.head)) return;
   const { inputs, attachment } = active;
   let remaining = instructionBytes;
   let context = '';
+  let question: AssistantMessage | undefined;
   for (let i = inputs.length - 1; i >= 0; i--) {
     const input = await tx.submission(inputs[i]);
     if (!input?.entry) break;
@@ -129,17 +147,23 @@ async function earlierInstructions(tx: Tx, id: ConversationId, run: LiveRun, act
     const entry = await tx.entry(input.entry);
     const message = entry?.model?.[0];
     if (message?.role !== 'user') break;
-    const text = AttachmentMessage.is(entry) ? entry.data.text : UserEntry.is(entry) ? message.content : undefined;
+    const reply = QuestionAnswer.is(entry) && Array.isArray(message.content) && message.content[1];
+    const text = reply && reply.type === 'text' ? reply.text
+      : AttachmentMessage.is(entry) ? entry.data.text : UserEntry.is(entry) ? message.content : undefined;
     if (typeof text !== 'string') break;
     const line = '\n\n' + new Date(message.timestamp).toISOString() + '\n' + text;
     remaining -= Buffer.byteLength(line);
     if (remaining < 0) break;
+    if (reply && Array.isArray(message.content)) {
+      const draft = message.content[0] as Draft;
+      if (draft.question) question = assistantContext(draft.question, draft.text);
+    }
     context = line + context;
   }
-  if (context) return instructionHeader + context;
+  if (context) return { text: instructionHeader + context, question };
 }
 
-export function createTurnContext(harness: () => Harness, workspace: readonly string[] = []) {
+export function createTurnContext(harness: () => Harness, workspace: readonly string[] = [], questionsEnabled = true) {
   return defineExtension({
     name: 'pipal.turn-budget',
     // Pi replays changed sections independently. Keep a switch or trip from repeating the agent instructions.
@@ -185,7 +209,7 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
       async beforeRequest({ messages }, api, ctx) {
         const id = api.conversationId;
         if (!await api.snapshot(Chat, id, ctx)) return;
-        const { available, modelId, thinkingLevel, earlier, limit } = await harness().commit(async tx => {
+        const { available, modelId, thinkingLevel, earlier, limit, questions } = await harness().commit(async tx => {
           const chat = await tx.doc(Chat, id);
           const { run } = await tx.doc(LiveDoc, id);
           const { maxTurns, model, thinkingLevel } = await tx.doc(AgentDoc, id);
@@ -197,9 +221,19 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           const earlier = chat.interactive && run?.taskId === api.taskId
             ? await earlierInstructions(tx, id, run, chat.interactive) : undefined;
           const limit = earlier && model ? api.models.getModel(model.provider, model.modelId)?.contextWindow : undefined;
-          return { earlier, limit, available, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
+          const questions = questionsEnabled && run?.taskId === api.taskId && canAsk(chat, run);
+          return { earlier, limit, available, questions, modelId: model && `${model.provider}/${model.modelId}`, thinkingLevel };
         }, ctx);
         const request = messages.slice();
+        if (!questions) {
+          // Responses can retain earlier additional_tools after Pi withdraws a tool.
+          for (const [i, message] of request.entries()) {
+            if (message.role !== 'system' || (!message.toolsAdded?.some(t => t.name === questionTool)
+                && !message.toolsRemoved?.some(t => t.name === questionTool))) continue;
+            request[i] = { ...message, toolsAdded: message.toolsAdded?.filter(t => t.name !== questionTool),
+              toolsRemoved: message.toolsRemoved?.filter(t => t.name !== questionTool) };
+          }
+        }
         if (modelId) {
           // Keep Pi's leading tool declarations and a stable prefix across turns. Only the request sees this section.
           const identity = `Pipal configured ${modelId} with thinking set to ${thinkingLevel ?? 'Auto'} for this request. The provider may resolve this ID to another model.`;
@@ -208,11 +242,14 @@ export function createTurnContext(harness: () => Harness, workspace: readonly st
           else request.unshift({ role: 'system', content: identity, timestamp: 0 });
         }
         // Keep earlier requests inside the summary and reserve space for the answer.
-        if (earlier && limit && request.reduce((sum, m) => sum + estimateMessageTokens(m), 0) + 2048 < limit) {
+        if (earlier && limit && request.reduce((sum, m) => sum + estimateMessageTokens(m),
+            earlier.question ? estimateMessageTokens(earlier.question) : 0) + 2048 < limit) {
           const index = request.findIndex(m => m.role === 'user');
           const summary = request[index];
           if (summary?.role === 'user' && Array.isArray(summary.content)) {
-            request[index] = { ...summary, content: [...summary.content, { type: 'text', text: earlier }] };
+            if (earlier.question) {
+              request.splice(index + 1, 0, earlier.question, { role: 'user', content: earlier.text, timestamp: summary.timestamp });
+            } else request[index] = { ...summary, content: [...summary.content, { type: 'text', text: earlier.text }] };
           }
         }
         if (available === undefined || available > 2) return { messages: request };

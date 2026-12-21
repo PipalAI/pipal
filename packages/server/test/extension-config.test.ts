@@ -41,7 +41,7 @@ it('allows private Telegram messages and routine posts to be enabled independent
 const docker = '\n[extensions.project_shell]\nimage="node:22-bookworm"\nvolume="pipal-project"';
 
 const defaults = [
-  'pipal.delegate', 'pipal.routines', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock',
+  'pipal.delegate', 'pipal.routines', 'pipal.questions', 'pipal.system-diagnostics', 'pipal.web-artifacts', 'pipal.clock',
   'pipal.web-search', 'pipal.public-web', 'pipal.coding', 'pipal.bash', 'shade'
 ];
 const shade = { name: 'shade', file: resolve(import.meta.dirname, '../src/extensions/shade/notes.mjs') };
@@ -103,16 +103,16 @@ it('enables delegation and workspace access independently', async () => {
 it('adds a local module and Code Mode without losing any default capabilities', async () => {
   const config = await load('[extensions]\nadd=[" example.notes ","codemode"]\n[extensions.modules]\n"example.notes"="./notes.mjs"\nunused="./missing.mjs"');
   expect(config.enabledExtensions).toEqual([...defaults, 'example.notes', 'codemode']);
-  expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true, routinesEnabled: true });
+  expect(config).toMatchObject({ hostedSearchEnabled: true, delegationEnabled: true, routinesEnabled: true, questionsEnabled: true });
   expect(config.extensionModules).toEqual([shade, { name: 'example.notes', file: join(root, 'notes.mjs') }]);
   expect(console.warn).not.toHaveBeenCalled();
 });
 
 it('removes explicitly disabled defaults while retaining the remaining defaults', async () => {
-  const disabled = ['pipal.web-search', 'pipal.public-web', 'pipal.delegate', 'pipal.routines'];
+  const disabled = ['pipal.web-search', 'pipal.public-web', 'pipal.delegate', 'pipal.routines', 'pipal.questions'];
   const config = await load('[extensions]\ndisabled=' + JSON.stringify(disabled));
   expect(config.enabledExtensions).toEqual(defaults.filter(name => !disabled.includes(name)));
-  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false, routinesEnabled: false });
+  expect(config).toMatchObject({ hostedSearchEnabled: false, delegationEnabled: false, routinesEnabled: false, questionsEnabled: false });
   expect(console.warn).not.toHaveBeenCalled();
 });
 
@@ -131,7 +131,7 @@ it.each([
 ])('preserves the strict allowlist $enabled and warns that it replaces defaults', async ({ enabled, hostedSearchEnabled }) => {
   const config = await load('[extensions]\nenabled=' + JSON.stringify(enabled));
   expect(config).toMatchObject({
-    enabledExtensions: enabled, extensionModules: [], hostedSearchEnabled, delegationEnabled: false, routinesEnabled: false
+    enabledExtensions: enabled, extensionModules: [], hostedSearchEnabled, delegationEnabled: false, routinesEnabled: false, questionsEnabled: false
   });
   const warning = vi.mocked(console.warn).mock.calls.flat().join(' ');
   expect(warning).toContain('extensions.enabled');

@@ -329,6 +329,42 @@ async function snapshots(path: string) {
   };
 }
 
+it('answers only the current form and keeps web replays idempotent across restarts', async () => {
+  const questions = [{ question: 'Export format?', options: [{ label: 'PDF', description: '' }, { label: 'CSV', description: '' }] }];
+  const mockResponse = vi.fn(() => fauxAssistantMessage(fauxToolCall('ask_user', { questions }), { stopReason: 'toolUse' }));
+  await restart({ mockResponse });
+  const body = { requestId: crypto.randomUUID(), firstMessage: { text: 'Report', allowQuestions: true },
+    title: 'Opening', model: 'faux/faux-1', thinkingLevel: null, yolo: false };
+  const created = await request('POST', '/conversations', body);
+  expect(created.status).toBe(201);
+  const { snapshot: { id } } = await created.json();
+  const path = '/conversations/' + id + '/answers';
+  const questionId = await vi.waitFor(async () => {
+    const state = await runtime.get(id);
+    expect(state.pendingQuestionId).toBeDefined();
+    expect(state.messages.at(-1)).toMatchObject({ id: state.pendingQuestionId, questions });
+    return state.pendingQuestionId;
+  });
+  const reply = { questionId, expectedModel: body.model, workspaceRevision: 0, answers: [2] };
+  expect((await app.request(prefix + path, { method: 'POST', headers: { Origin: origin } })).status).toBe(401);
+  for (const invalid of [{ answers: [] }, { answers: [0] }, { answers: [true] }, { answers: [' '] }, { questionId: '1x0' },
+    { text: 'Injected' }, { steerId: '7' }, { allow: true }, { requestId: 'alternate' }]) {
+    expect((await request('POST', path, { ...reply, ...invalid })).status).toBe(400);
+  }
+  await restart({ questionsEnabled: false });
+  expect((await runtime.get(id)).pendingQuestionId).toBeUndefined();
+  expect((await request('POST', path, reply)).status).toBe(409);
+  await restart({ mockResponse: () => fauxAssistantMessage('Done') });
+  const accepted = await request('POST', path, reply);
+  expect(accepted.status).toBe(202);
+  const receipt = await accepted.json();
+  expect(receipt).toMatchObject({ requestId: 'question:' + questionId, messageId: expect.any(String) });
+  expect(await (await request('POST', path, reply)).json()).toEqual(receipt);
+  expect((await request('POST', path, { ...reply, answers: ['Other'] })).status).toBe(409);
+  expect((await runtime.get(id)).pendingQuestionId).toBeUndefined();
+  expect(mockResponse).toHaveBeenCalledOnce();
+});
+
 it('accepts one first text message across concurrent creation, lost replies and restart', async () => {
   const requestId = crypto.randomUUID();
   const firstMessage = { text: 'Hello', timezone: 'Asia/Kolkata' };

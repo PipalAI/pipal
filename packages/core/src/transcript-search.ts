@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { CompactionEntry, ResetEntry, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness } from '@earendil-works/pi-durable';
 import { formatMessageText } from './contracts.ts';
+import { QuestionAnswer, questionsFrom } from './questions.ts';
 import { Chat } from './chat.ts';
 import { AttachmentMessage, ResumeMessage, messageId, resumeLabel, chatPageSize, readPages, topLevelPages } from './view.ts';
 
@@ -89,7 +90,12 @@ function createScope(harness: Harness, archived: boolean) {
     if (!entry.model || CompactionEntry.is(entry) || ResetEntry.is(entry)) return;
     // Attachments and resumes expose one user message. Never index extracted PDFs or the resume prompt.
     const userText = AttachmentMessage.is(entry) ? formatMessageText(entry.data.text, entry.data.attachments)
-      : ResumeMessage.is(entry) ? resumeLabel : undefined;
+      : ResumeMessage.is(entry) ? resumeLabel : QuestionAnswer.is(entry) ? entry.data.text : undefined;
+    const questions = questionsFrom(entry);
+    if (questions) {
+      rows.push(Number(insert.run(questions.map(q => q.question).join('\n').replaceAll(hitMarker, ' '), messageId(entry, 0)).lastInsertRowid));
+      return;
+    }
     for (let index = 0; index < entry.model.length; index++) {
       const message = entry.model[index];
       if (message.role !== 'user' && (message.role !== 'assistant' || userText !== undefined)) continue;

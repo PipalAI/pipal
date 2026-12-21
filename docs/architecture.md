@@ -644,6 +644,7 @@ Pi renders the configured Markdown instructions and prompt sections from enabled
 | [`shade`](../packages/server/src/extensions/shade/notes.mjs) | server | HTTP notebook with its own SQLite database, no model tools | Yes | Signed-in clients |
 | `pipal.clock` | server | `current_time`, replay-safe | Yes | Pipal |
 | `pipal.delegate` | core | `delegate`, `delegation_status`, `wait_delegate`, `continue_delegate`, `cancel_delegate`; replay-safe control operations | Yes | Top-level chats |
+| `pipal.questions` | core | `ask_user` ends the turn and saves up to three questions. A reply starts one new turn per result ID. | Yes | Interactive clients opting in with `allowQuestions` |
 | `pipal.routines` | core | `create_routine`, `list_routines`, `update_routine`, `pause_routine`, `delete_routine`; replay-safe, scoped to the calling chat | Yes | Top-level chats |
 | `pipal.system-diagnostics` | server | `system_overview`, `top_processes`, `service_status`, `listening_port`, and `service_logs`, all replay-safe | Yes | Pipal |
 | `pipal.project-read` | server | Pi’s `read` plus `ls`, `find`, and `grep`, all replay-safe | No | Pipal when coding tools are not loaded |

@@ -1,5 +1,7 @@
 // These JSON types are shared with the browser. Provider and runtime objects stay server-side.
 export const hostedSearchExtensionName = 'pipal.web-search';
+export const questionExtensionName = 'pipal.questions';
+export const questionTool = 'ask_user';
 export const publicWebSearchTool = 'search_public_web';
 export const messageLimit = 32_768;
 export const conversationHeartbeatMs = 15_000;
@@ -46,6 +48,12 @@ export type TextFile = { name: string; text: string };
 /** Upload IDs and inline files stay in the order selected by the user. */
 export type AttachmentInput = string | TextFile;
 export type MessageAttachment = AttachmentInfo | TextFile;
+export const questionAnswerLimit = 2048;
+export type QuestionReply = { questionId: string; answers: (number | string)[] };
+export type UserQuestion = {
+  question: string;
+  options: { label: string; description: string }[];
+};
 
 export type RoutineSchedule =
   | { kind: 'once'; localTime: string; timezone: string }
@@ -233,6 +241,7 @@ export interface ChatMessage extends HostedSearchMetadata {
   routineName?: string;
   workspaceName?: string;
   attachments?: MessageAttachment[];
+  questions?: UserQuestion[];
   timestamp?: number;
   name?: string;
   /** Provider call ID on a tool result. Match within the assistant's tool round. */
@@ -271,6 +280,7 @@ export interface ConversationSnapshot extends ConversationSummary {
   messages: ChatMessage[];
   status: 'idle' | 'running' | 'failed' | 'stopped';
   runId?: string;
+  pendingQuestionId?: string;
   /** The first input stays stable across the run's tool rounds. */
   steering?: { inputId: string; queued: { id: string; text: string }[] };
   /** Present during generation backoff. attempt is the 1-based attempt that failed. from and at are Unix ms: when the wait was scheduled, and when the next try is due. */

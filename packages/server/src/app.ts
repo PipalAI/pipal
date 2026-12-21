@@ -4,7 +4,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type PipalRuntime, RuntimeError } from '@pipal/core';
-import { thinkingLevels, workspaceLocations } from '@pipal/core/contracts';
+import { questionAnswerLimit, thinkingLevels, workspaceLocations } from '@pipal/core/contracts';
 import { arr, bool, int, nullable, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import { createUploads } from './uploads.ts';
 import { providerLogin } from './provider-login.ts';
@@ -53,6 +53,11 @@ const loginCallback = compileRequest(obj({ callback: boundedText(1, 8192) }));
 const name = boundedText(1, 160, true);
 const resumeRun = compileRequest(obj({ runId: taskId, expectedModel }));
 const timezone = boundedText(1, 128, true);
+const answer = compileRequest(obj({
+  questionId: str({ pattern: '^[1-9][0-9]{0,15}\\.0$' }),
+  answers: arr(union([int({ minimum: 1, maximum: 4 }), boundedText(1, questionAnswerLimit)]), { minItems: 1, maxItems: 3 }),
+  expectedModel, workspaceRevision, timezone: opt(timezone)
+}));
 // The park of the request the user decided. Core refuses the decision with 409 unless the task sleeps on it.
 const workspaceDecision = compileRequest(obj({ allow: bool(), park: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) }));
 const workspacePreferences = compileRequest(obj({
@@ -67,11 +72,11 @@ const conversationFields = {
 };
 const conversation = compileRequest(obj({
   ...conversationFields, autoTitle: opt(bool()), requestId: opt(uuid),
-  firstMessage: opt(obj({ text: str(), timezone: opt(timezone) }))
+  firstMessage: opt(obj({ text: str(), timezone: opt(timezone), allowQuestions: opt(bool()) }))
 }));
 const patch = compileRequest({ ...obj({ ...conversationFields, workspaceRevision, expectedModel, archived: opt(bool()), pinned: opt(bool()) }), minProperties: 1 });
 const message = compileRequest(obj({
-  workspaceRevision, expectedModel, steerId: opt(taskId),
+  workspaceRevision, expectedModel, steerId: opt(taskId), allowQuestions: opt(bool()),
   text: str(),
   attachments: opt(arr(union([uuid, obj({ name: str({ minLength: 1 }), text: str() })]))),
   timezone: opt(timezone),
@@ -183,7 +188,7 @@ export function createApp(options: {
     trimConversation(input);
     if (!firstMessage) return c.json(await runtime.create(input, requestId), 201);
     if (!requestId) throw new RuntimeError(400, 'Supply a request ID for the first message.');
-    return c.json(await runtime.submit(input, firstMessage.text, requestId.toLowerCase(), { timezone: firstMessage.timezone }), 201);
+    return c.json(await runtime.submit(input, firstMessage.text, requestId.toLowerCase(), { timezone: firstMessage.timezone, allowQuestions: firstMessage.allowQuestions }), 201);
   });
   api.get('/conversations/search', compress(), async c => {
     const query = c.req.query('q') ?? '';
@@ -228,6 +233,10 @@ export function createApp(options: {
   chat.post('/messages', async c => {
     const { text, requestId, ...options } = await body(c, message);
     return c.json(await runtime.submit(c.req.param('id'), text, requestId, { ...options, prepare: uploads.prepare }), 202);
+  });
+  chat.post('/answers', async c => {
+    const { questionId, answers, ...options } = await body(c, answer);
+    return c.json(await runtime.answer(c.req.param('id'), { questionId, answers }, options), 202);
   });
   chat.delete('/steering/:submission', async c => {
     await runtime.removeSteer(c.req.param('id'), c.req.param('submission'));

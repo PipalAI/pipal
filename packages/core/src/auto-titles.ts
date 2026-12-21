@@ -1,9 +1,9 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { AgentDoc, UserEntry, type Conversation, type ConversationId, type EntryId } from '@earendil-works/pi-durable';
+import { AgentDoc, UserEntry, type Conversation, type ConversationId, type EntryId, type SubmissionId } from '@earendil-works/pi-durable';
 import { Chat, selectedModel, type Metadata } from './chat.ts';
-import { requiresInteractiveSession } from './contracts.ts';
+import { questionTool, requiresInteractiveSession } from './contracts.ts';
 import { readAssistant } from './message-delivery.ts';
 import type { modelRegistry } from './models.ts';
 import { AttachmentMessage, messages, transcriptPageSize } from './view.ts';
@@ -17,12 +17,16 @@ export function createAutoTitles(generate: ReturnType<typeof modelRegistry>['gen
     if (autoTitleTurns === undefined || autoTitleTurns >= 5 || model.provider === 'faux' || requiresInteractiveSession(model.provider)) return;
     const prompt = text.slice(0, 600).toWellFormed();
     const modelId = `${model.provider}/${model.id}`;
-    return async ({ answer: answerId, entry }: { answer: EntryId; entry: EntryId }) => {
+    return async ({ answer: answerId, entry, id }: { answer: EntryId; entry: EntryId; id: SubmissionId }) => {
       const job = await conv.commit(async tx => {
         const meta = await tx.doc(Chat, conv.id);
         if (meta.autoTitleTurns === undefined || meta.autoTitleTurns >= 5) return;
         const { assistant, cutoff } = await readAssistant(tx, answerId);
         if (!assistant || cutoff) return;
+        if (assistant.content.some(block => block.type === 'toolCall' && block.name === questionTool)) {
+          if (meta.interactive && meta.interactive.questionInputs?.includes(id)) meta.interactive.titlePrompt = prompt;
+          return;
+        }
         const turn = ++meta.autoTitleTurns;
         if (meta.archived || (turn !== 1 && turn !== 5)) return;
         if (selectedModel(await tx.doc(AgentDoc, conv.id)) !== modelId) return;
