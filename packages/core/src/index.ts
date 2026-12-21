@@ -25,6 +25,7 @@ import type {
 import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
 import { modelRegistry, type ModelRegistryOptions } from './models.ts';
+import { apiProviders } from './api-models.ts';
 import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
   AttachmentMessage, ResumeMessage, RoutineMessage, WorkspaceChange, isAttachmentInput, messages, resumableTask, snapshot, summary,
@@ -82,6 +83,7 @@ export interface WorkspaceLocations {
   subscribe?(notify: () => void): () => void;
 }
 export interface RuntimeOptions extends ModelRegistryOptions {
+  apiModels?: readonly string[];
   agent?: AgentConfig;
   extensions?: readonly Extension[];
   delegationEnabled?: boolean;
@@ -147,7 +149,7 @@ export async function createRuntime(options: RuntimeOptions,
   let providers: ReturnType<typeof modelRegistry> | undefined;
   try {
     const resolved = { ...options, ...await initialize?.() };
-    providers = modelRegistry(resolved);
+    providers = modelRegistry(resolved, resolved.apiModels?.length ? await apiProviders(resolved.apiModels) : undefined);
     return await openRuntime(resolved, providers, release);
   } catch (error) {
     try { await providers?.close(); } finally { release(); }

@@ -42,7 +42,8 @@ const settings = compile(obj({
     worker_timeout_ms: timeout,
     run_timeout_ms: timeout,
     openai_model: opt(pathString),
-    deepseek_model: opt(pathString)
+    deepseek_model: opt(pathString),
+    api_models: opt(arr(str({ pattern: '^[^/\\s]+/\\S+$', maxLength: 160 }), { uniqueItems: true }))
   })),
   agent: opt(obj({ instructions: opt(pathString) })),
   mcp: opt(obj({ config: pathString })),
@@ -196,6 +197,7 @@ export async function loadConfig(file?: string | ConfigFile) {
     workerTimeoutMs: parsed.runtime?.worker_timeout_ms,
     runTimeoutMs: parsed.runtime?.run_timeout_ms,
     openaiModel: parsed.runtime?.openai_model?.trim(),
-    deepseekModel: parsed.runtime?.deepseek_model?.trim()
+    deepseekModel: parsed.runtime?.deepseek_model?.trim(),
+    apiModels: parsed.runtime?.api_models
   };
 }

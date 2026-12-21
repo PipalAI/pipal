@@ -1,0 +1,58 @@
+import type { Api, Model, ProviderHeaders } from '@earendil-works/pi-ai';
+import type { Provider } from '@earendil-works/pi-ai/models';
+
+// Keep optional catalogs off the startup path. Configuration can select an ID, never a module or endpoint.
+const sources = new Map<string, [string, () => Promise<Provider>]>([
+  ['anthropic', ['ANTHROPIC_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/anthropic')).anthropicProvider()]],
+  ['google', ['GEMINI_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/google')).googleProvider()]],
+  ['openrouter', ['OPENROUTER_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/openrouter')).openrouterProvider()]]
+]);
+
+function select(model: Model<Api> | undefined, id: string) {
+  // Google's Deep Research agents require the separate Interactions API.
+  if (!model || (model.provider === 'google' && model.id.startsWith('deep-research-'))) {
+    throw new Error(`Unknown or unsupported chat model in runtime.api_models: ${id}`);
+  }
+  // Some Claude entries otherwise request a different model automatically.
+  if (model.compat && 'allowedFallbackModels' in model.compat) {
+    return { ...model, compat: { ...model.compat, allowedFallbackModels: undefined } };
+  }
+  return model;
+}
+
+export async function apiProviders(ids: readonly string[]) {
+  const providers: Provider[] = [];
+  for (const [name, requests] of Map.groupBy(ids, id => id.split('/', 1)[0])) {
+    const source = sources.get(name);
+    if (!source) throw new Error(`Unsupported provider in runtime.api_models: ${name}`);
+    const [env, load] = source;
+    const apiKey = process.env[env]?.trim();
+    if (!apiKey || apiKey.includes('sk-ant-oat')) throw new Error(`Set ${env} to a provider API key.`);
+    const provider = await load();
+    const catalog = new Map(provider.getModels().map(model => [name + '/' + model.id, model]));
+    const selected = requests.map(id => select(catalog.get(id), id));
+    const headers: ProviderHeaders | undefined = name === 'openrouter'
+      ? { 'OpenAI-Organization': null, 'OpenAI-Project': null } : undefined;
+    // The SDKs read these overrides at request time, even with an explicit key and endpoint.
+    const apis = new Set(selected.map(model => model.api.startsWith('openai-') ? 'openai' : model.api));
+    const resolve = async () => {
+      if (apis.has('anthropic-messages') && process.env.ANTHROPIC_CUSTOM_HEADERS?.trim()) {
+        throw new Error('Unset ANTHROPIC_CUSTOM_HEADERS to use ' + name + '.');
+      }
+      if (apis.has('openai') && process.env.OPENAI_CUSTOM_HEADERS?.trim()) {
+        throw new Error('Unset OPENAI_CUSTOM_HEADERS to use ' + name + '.');
+      }
+      if (apis.has('google-generative-ai') &&
+        (process.env.GOOGLE_GENAI_USE_ENTERPRISE ?? process.env.GOOGLE_GENAI_USE_VERTEXAI)?.trim().toLowerCase() === 'true') {
+        throw new Error('Disable Google Enterprise and Vertex AI routing to use ' + name + '.');
+      }
+      return { source: env, auth: { apiKey, headers } };
+    };
+    await resolve();
+    providers.push({
+      ...provider, auth: { apiKey: { name: env, resolve } },
+      getModels: () => selected, getAllModels: () => selected, refreshModels: undefined
+    });
+  }
+  return providers;
+}

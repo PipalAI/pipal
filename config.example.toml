@@ -34,6 +34,12 @@ max_concurrent_runs = 2
 # openai_model = "gpt-4.1-mini"
 # Set DEEPSEEK_API_KEY in the server environment to enable a DeepSeek model.
 # deepseek_model = "deepseek-flash"
+# Add only the chat models you want available to signed-in users. Keep keys in the server environment.
+# api_models = [
+#   "anthropic/claude-sonnet-4-6",        # ANTHROPIC_API_KEY
+#   "google/gemini-3.5-flash",            # GEMINI_API_KEY
+#   "openrouter/anthropic/claude-sonnet-4.6", # OPENROUTER_API_KEY
+# ]
 
 [extensions]
 # Defaults include routines, delegation, diagnostics, artifacts, clock, web access, coding, Bash and Shade Notes.

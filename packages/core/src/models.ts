@@ -1,6 +1,6 @@
 import type { Api, AuthInteraction, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { ChatGPTStore, type PlanModel } from './credentials.ts';
-import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
+import { createModels, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { fauxAssistantMessage, fauxProvider, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
@@ -70,7 +70,8 @@ export interface ModelRegistryOptions {
   mockResponse?: FauxResponseFactory;
 }
 
-export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearchEnabled, mockResponse = echo }: ModelRegistryOptions) {
+export function modelRegistry(options: ModelRegistryOptions, extra: readonly Provider[] = []) {
+  const { dataDir, openaiModel, deepseekModel, hostedSearchEnabled, mockResponse = echo } = options;
   // Explicit API-key mode uses its own Pi credential context. A stored ChatGPT grant
   // takes precedence over ambient keys in Pi, so only OAuth mode opens that store.
   const credentials = openaiModel ? undefined : new ChatGPTStore(dataDir);
@@ -170,6 +171,7 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
     const selectedDeepSeek = { ...deepseek, getModels: () => [model], getAllModels: () => [model] };
     models.setProvider(hostedSearchEnabled ? withHostedSearch(selectedDeepSeek) : selectedDeepSeek);
   }
+  for (const item of extra) models.setProvider(item);
   function catalog(): ModelInfo[] {
     return models.getModels().map(model => ({
       id: `${model.provider}/${model.id}`, provider: model.provider,
@@ -238,7 +240,8 @@ export function modelRegistry({ dataDir, openaiModel, deepseekModel, hostedSearc
     if (account) return account;
     if (openaiModel) return 'openai/' + openaiModel;
     if (deepseekModel) return 'deepseek/' + deepseekModel;
-    return 'faux/faux-1';
+    const first = extra[0]?.getModels()[0];
+    return first ? `${first.provider}/${first.id}` : 'faux/faux-1';
   }
   return { models, catalog, defaultModel, recordedModel, generateTitle, chatgpt, close };
 }

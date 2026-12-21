@@ -36,16 +36,17 @@ async function finished(runtime: PipalRuntime, id: string) {
 
 it('loads TOML relative to its directory and fails on unsafe or unknown settings', async () => {
   const path = join(root, 'settings.toml');
-  await writeFile(path, '[server]\nport = 4321\n[storage]\ndata_dir = "./store"\n[runtime]\ndeepseek_model = "deepseek-flash"');
+  await writeFile(path, '[server]\nport = 4321\n[storage]\ndata_dir = "./store"\n[runtime]\ndeepseek_model = "deepseek-flash"\napi_models = ["openrouter/anthropic/claude-sonnet-4.6"]');
   expect(await loadConfig(path)).toMatchObject({
     host: '127.0.0.1', origin: 'http://127.0.0.1:4321', dataDir: join(root, 'store'), agentInstructions: join(root, 'agents/chat.md'),
-    deepseekModel: 'deepseek-flash', delegationEnabled: true
+    deepseekModel: 'deepseek-flash', apiModels: ['openrouter/anthropic/claude-sonnet-4.6'], delegationEnabled: true
   });
   for (const source of ['[server]\nhost="0.0.0.0"', '[server]\norigin="http://remote.example"',
     '[server]\norigin="https://user:secret@remote.example"', '[runtime]\nmax_truns=2',
     '[extensions]\nenabled=["pipal.workspace"]', '[extensions]\nenabled=["unknown"]',
     '[extensions.modules]\n"pipal.delegate"="test.mjs"',
     '[extensions.modules]\n"pipal.system-diagnostics"="test.mjs"', '[extensions.modules]\n"pipal.bash"="test.mjs"',
+    '[runtime]\napi_models=["missing-provider"]', '[runtime]\napi_models=["google/a","google/a"]',
     '[runtime]\napi_key="secret"', '[profiles]\ndir="agents"']) {
     await writeFile(path, source);
     await expect(loadConfig(path)).rejects.toThrow();

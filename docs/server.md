@@ -78,8 +78,6 @@ add = ["codemode"]
 
 Restart, select a tool-capable model, and ask for overall memory and the three processes using the most RAM. The direct diagnostics tools are also available. Existing conversations pick up the host’s enabled tools on the next message. Remove `"codemode"` and restart to turn it off. Pi exposes approval-gated project actions and delegation only as direct model calls.
 
-For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. Keep secrets out of instruction files and TOML.
-
 Pipal can search through a compatible model provider with `pipal.web-search`, which is enabled by default. Put it in `extensions.disabled` to turn hosted search off. The provider receives the queries. Compaction runs without this grant.
 
 The independent `pipal.public-web` extension is also enabled by default. Its `read_url` tool sends public page URLs to Jina Reader for Markdown extraction. Its `search_public_web` tool sends queries to Exa and returns titles, URLs, excerpts and any publication dates Exa supplies in ISO format. Both services use keyless access and are subject to provider rate limits. These tools run outside the project, so the Docker workspace shell stays offline.
@@ -94,11 +92,34 @@ The default `pipal.clock` extension supplies current UTC time so Pipal can calcu
 
 Exa’s keyless endpoint requires a direct IPv4 connection. IPv6 and proxies can receive HTTP 403. [Exa MCP troubleshooting](https://exa.ai/docs/get-started/exa-mcp#troubleshooting)
 
-To use DeepSeek, set `deepseek_model = "deepseek-flash"` under `[runtime]` and supply `DEEPSEEK_API_KEY` in the host process environment. After restarting, select DeepSeek in the composer. This configuration works alongside ChatGPT sign-in or an OpenAI API-key model. DeepSeek Flash supports hosted web search through Pi’s Chat Completions adapter. Pipal also accepts `deepseek-v4-pro` for chat, with hosted search disabled on that model. [DeepSeek web tools](https://api-docs.deepseek.com/guides/web_tools/)
-
 The server listens on IPv4 or IPv6 loopback. For a public HTTPS URL, use a reverse proxy and set `server.origin` to the exact HTTPS origin. Run `pnpm build --base=/ai/` to mount the UI and API under `/ai/`, and have the proxy preserve that path. Forwarded identity and protocol headers have no role in application authentication. [Linux deployment with Caddy and systemd](deployment.md)
 
 For access over a tailnet, keep the loopback listener, restrict access through your tailnet policy and run Tailscale Serve on the same host. For the default port and a root build, the proxy target is `tailscale serve --bg http://127.0.0.1:8080`. Set `server.origin` to the exact HTTPS origin from Serve and restart Pipal before signing in there. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+### API models
+
+Set the keys in the server process environment. Under `[runtime]` in `config.toml`, list only the models you want to offer. Each signed-in user can spend the configured account’s balance. A chat’s next reply can send earlier messages, attachments and tool results to the selected provider. Scheduled prompts use the chat’s current model too.
+
+```toml
+[runtime]
+api_models = ["anthropic/claude-sonnet-4-6", "google/gemini-3.5-flash", "openrouter/anthropic/claude-sonnet-4.6"]
+```
+
+| Provider | Server environment | Model ID |
+| --- | --- | --- |
+| [Anthropic API](https://platform.claude.com/docs/en/manage-claude/authentication) | `ANTHROPIC_API_KEY` | Prefix a Claude API model ID with `anthropic/`. Use a Console API key. |
+| [Gemini API](https://aistudio.google.com/docs/api-key) | `GEMINI_API_KEY` | Prefix a chat model ID with `google/`. [Deep Research](https://aistudio.google.com/docs/deep-research) needs a different API. |
+| [OpenRouter](https://openrouter.ai/docs/quickstart) | `OPENROUTER_API_KEY` | Prefix the complete model slug with `openrouter/`, including its publisher. |
+
+Restart Pipal and open **Runtime** in the composer. Startup checks the IDs against the installed Pi catalog and requires each selected provider’s key. The provider verifies access when you send a request. A key alone never enables a model. Keep client subscription tokens out of these settings.
+
+For Gemini, follow the [Gemini API terms](https://aistudio.google.com/docs/terms) for adult professional or business use in supported regions. Serving users in the EEA, Switzerland or the UK requires paid services. Keep sensitive, personal and confidential data out of unpaid requests.
+
+For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. Keep secrets out of instruction files and TOML.
+
+To use DeepSeek, set `deepseek_model = "deepseek-flash"` under `[runtime]` and supply `DEEPSEEK_API_KEY` in the host process environment. After restarting, select DeepSeek in the composer. This configuration works alongside ChatGPT sign-in or an OpenAI API-key model. DeepSeek Flash supports hosted web search through Pi’s Chat Completions adapter. Pipal also accepts `deepseek-v4-pro` for chat, with hosted search disabled on that model. [DeepSeek web tools](https://api-docs.deepseek.com/guides/web_tools/)
+
+For new chats, Pipal prefers the connected ChatGPT model, then the configured OpenAI or DeepSeek model, then the first entry in `api_models`. Without any of these, it uses Local echo. Changing the default leaves existing chats and populated drafts on their selected models. Choose a replacement in Runtime if a model becomes unavailable.
 
 ### Parallel delegation
 

@@ -29,7 +29,9 @@ Open **http://127.0.0.1:8080**. Unlock Pipal with the token from `data/access-to
 
 On supported POSIX hosts other than macOS, local server starts reuse Node’s private compile cache when available. macOS supports an operator-provisioned cache through `NODE_COMPILE_CACHE`. [Startup cache settings](docs/server.md#startup-cache)
 
-To use your ChatGPT plan, open **Settings** at the foot of the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Follow the OpenAI sign-in link, choose your account and approve plan usage. In a new chat, Pipal uses the connected model automatically. For an existing conversation, select it in the composer. Setup happens in the browser. For an offline test, select **Local echo**. It repeats the text you send. [ChatGPT connection and API-key setup](docs/server.md#connect-chatgpt)
+To use your ChatGPT plan, open **Settings** at the foot of the sidebar and choose **Connect ChatGPT**, or enter `/login` in the composer. Follow the OpenAI sign-in link, choose your account and approve plan usage. In a new chat, Pipal uses the connected model automatically. For an existing conversation, select it in the composer. Setup happens in the browser. For an offline test, select **Local echo**. It repeats the text you send. [ChatGPT connection](docs/server.md#connect-chatgpt)
+
+For OpenAI, DeepSeek, Claude, Gemini or OpenRouter API access, [choose models in the server configuration](docs/server.md#api-models). Each signed-in user can use the models you enable.
 
 ## Deploy on a server
 
