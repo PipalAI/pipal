@@ -65,8 +65,8 @@
   // A replacement link cancels its predecessor. Manual reads belong to the chat.
   function loadHistory(read: (signal: AbortSignal) => Promise<void>, ownerSignal = lifetime.signal) {
     if (owner.loadingHistory) return owner.loadingHistory;
-    if (busy) return;
-    workspace.error = '';
+    // A link clears its error on navigation. Preserve any subsequent send failure.
+    if (ownerSignal === lifetime.signal) workspace.error = '';
     const signal = AbortSignal.any([ownerSignal, AbortSignal.timeout(30_000)]);
     return owner.loadingHistory = read(signal).catch(cause => {
       if (!ownerSignal.aborted) report(cause);

@@ -1613,6 +1613,24 @@ test('opens message links across history pages and follows same-chat navigation'
     await expect(page.getByRole('alert')).toHaveCount(0);
     expect(requests).toEqual([11, 8, 10]);
   } finally { release.resolve(); }
+
+  // Same-chat navigation can also arrive while an unrelated send is pending.
+  const reply = Promise.withResolvers<void>();
+  await page.route('**/conversations/*/messages', async route => {
+    await reply.promise;
+    await route.fulfill({status:429, json:{error:'Try later.'}});
+  });
+  const linked = page.locator('article[data-message-id="9.0"]');
+  try {
+    const sending = page.waitForRequest('**/conversations/*/messages');
+    await sendMessage(page, 'Follow-up');
+    await sending;
+    await page.goto(url + '#message-9.0');
+    await expect(linked).toBeFocused();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally { reply.resolve(); }
+  await expect(page.getByRole('alert')).toHaveText('Try later.');
+  await expect(linked).toBeFocused();
 });
 
 test('opens a distant link in one page and fills the gap up to a wider live window', async ({ page, harness }) => {
