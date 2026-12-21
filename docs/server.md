@@ -123,7 +123,9 @@ Restart Pipal and open **Runtime** in the composer. Startup checks the IDs again
 
 Select [OpenCode Go](https://opencode.ai/docs/console/go/) in **Runtime** for a chat you start yourself. Use it only with your own account. Choose **Check usage** for [plan limits and local reset times](https://opencode.ai/docs/console/go/#usage). Pause active routines before switching. Go chats use local titles and exclude scheduling, delegation and automated Telegram replies. If the server restarts during a reply, choose **Resume** to continue it. Turn off **Use balance** in OpenCode Console to prevent charges beyond your allowance.
 
-For Gemini, follow the [Gemini API terms](https://aistudio.google.com/docs/terms) for adult professional or business use in supported regions. Serving users in the EEA, Switzerland or the UK requires paid services. Keep sensitive, personal and confidential data out of unpaid requests.
+Pipal uses a Gemini API key. Google limits [direct AI Ultra sign-in](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) to listed apps. Pipal does not run the separate [Antigravity agent](https://antigravity.google/terms/) or accept its credentials.
+
+Follow the [Gemini API terms](https://aistudio.google.com/docs/terms) for adult professional or business use in supported regions. Serving users in the EEA, Switzerland or the UK requires paid services. Keep sensitive, personal and confidential data out of unpaid requests.
 
 For API-key access with OpenAI Platform billing, set `runtime.openai_model` to its Pi AI catalog ID and supply `OPENAI_API_KEY` in the host process environment. The browser lists the configured model in place of ChatGPT models. While `runtime.openai_model` is set, ChatGPT sign-in is unavailable and a saved connection goes unused. A conversation can select it explicitly. Keep secrets out of instruction files and TOML.
 
