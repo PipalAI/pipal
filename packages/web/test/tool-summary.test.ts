@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { toolOutcome, toolText } from '../src/lib/tool-summary';
+import { toolOutcome, toolPurpose, toolText } from '../src/lib/tool-summary';
 
 it('keeps ordinary lines and Windows line endings separate from progress rewrites', () => {
   expect(toolText('abcdef\r1234\rXY')).toBe('XY34ef');
@@ -31,4 +31,14 @@ it('keeps diagnostic markers and error matches on their own lines', () => {
   expect(toolOutcome('read', '<harness>\n[warn] first\n[error] second\n</harness>', false)).toBe('second');
   expect(toolOutcome('bash', 'prefix<harness>\n[error] text\n</harness>', true)).toBe('</harness>');
   expect(toolOutcome('bash', ' {\n];\n<harness>\n[warn] ignored\n</harness>', false)).toBe('{');
+});
+
+it('summarizes fallback web calls by query or page and retains failures', () => {
+  expect(toolPurpose('search_public_web', '{"query":"city rail timetable"}')).toBe('city rail timetable');
+  expect(toolPurpose('read_url', '{"url":"https://rail.example/timetable"}')).toBe('https://rail.example/timetable');
+  expect(toolOutcome('search_public_web', '{"results":[{"title":"Timetable"}]}', false)).toBe('');
+  expect(toolOutcome('search_public_web', '{"results":[]}', false)).toBe('No results');
+  expect(toolPurpose('read_url', '{"url":"https://user:pass@example.org/"}')).toBe('');
+  expect(toolOutcome('read_url', '{"content":"Timetable"}', false)).toBe('');
+  expect(toolOutcome('search_public_web', 'Exa rate limit reached.', true)).toBe('Exa rate limit reached.');
 });

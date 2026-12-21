@@ -1,4 +1,4 @@
-import { visibleArguments } from '@pipal/core/contracts';
+import { isCitationUrl, publicWebSearchTool, visibleArguments } from '@pipal/core/contracts';
 
 function excerpt(value: string) {
   const plain = value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
@@ -17,6 +17,11 @@ export function toolPurpose(name: string, args?: string) {
       case 'powershell': return excerpt(field('description') || field('command'));
       case 'background_jobs': return field('id') ? excerpt('Check job ' + field('id')) : 'List background jobs';
       case 'stop_background_job': return excerpt('Stop job ' + field('id'));
+      case publicWebSearchTool: return excerpt(field('query'));
+      case 'read_url': {
+        const url = field('url');
+        return isCitationUrl(url) ? excerpt(url) : '';
+      }
       case 'git_clone': return field('directory') && excerpt('Clone ' + field('directory'));
       case 'delegate': return excerpt(field('task'));
       case 'continue_delegate': return excerpt('Continue task ' + field('id') + ' · ' + field('task'));
@@ -70,6 +75,8 @@ export function toolText(body: string) {
 /** Show actual output when an exit code is the only diagnostic. Pi appends other
  * diagnostics (e.g. timeouts and file errors) in a final harness block. */
 export function toolOutcome(name: string, text: string, failed: boolean) {
+  if (!failed && name === publicWebSearchTool) return text === '{"results":[]}' ? 'No results' : '';
+  if (!failed && name === 'read_url') return '';
   text = text.trimEnd();
   let diagnostic: string | undefined;
   if (text.endsWith('\n</harness>')) {
