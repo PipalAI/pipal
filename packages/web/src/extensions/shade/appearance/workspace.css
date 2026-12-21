@@ -57,13 +57,13 @@ html:root[data-shade-accent] {
     color:light-dark(color-mix(in srgb,var(--pipal-foreground) 85%,black),var(--shade-bright,color-mix(in srgb,var(--pipal-foreground) 65%,white)));
   }
 }
-html:root[data-shade-accent="red"] { --palette-accent:var(--palette-red); --palette-on:var(--shade-on-red); }
-html:root[data-shade-accent="orange"] { --palette-accent:var(--palette-orange); --palette-on:var(--shade-on-orange); }
-html:root[data-shade-accent="yellow"] { --palette-accent:var(--palette-yellow); --palette-on:var(--shade-on-yellow); }
-html:root[data-shade-accent="green"] { --palette-accent:var(--palette-green); --palette-on:var(--shade-on-green); }
-html:root[data-shade-accent="cyan"] { --palette-accent:var(--palette-cyan); --palette-on:var(--shade-on-cyan); }
-html:root[data-shade-accent="blue"] { --palette-accent:var(--palette-blue); --palette-on:var(--shade-on-blue); }
-html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta); --palette-on:var(--shade-on-magenta); }
+html:root[data-shade-accent="red"] { --palette-accent:var(--palette-red); --palette-on:var(--shade-on-red,var(--palette-bg)); }
+html:root[data-shade-accent="orange"] { --palette-accent:var(--palette-orange); --palette-on:var(--shade-on-orange,var(--palette-bg)); }
+html:root[data-shade-accent="yellow"] { --palette-accent:var(--palette-yellow); --palette-on:var(--shade-on-yellow,var(--palette-bg)); }
+html:root[data-shade-accent="green"] { --palette-accent:var(--palette-green); --palette-on:var(--shade-on-green,var(--palette-bg)); }
+html:root[data-shade-accent="cyan"] { --palette-accent:var(--palette-cyan); --palette-on:var(--shade-on-cyan,var(--palette-bg)); }
+html:root[data-shade-accent="blue"] { --palette-accent:var(--palette-blue); --palette-on:var(--shade-on-blue,var(--palette-bg)); }
+html:root[data-shade-accent="magenta"] { --palette-accent:var(--palette-magenta); --palette-on:var(--shade-on-magenta,var(--palette-bg)); }
 
 /* Only explicit Compact or Comfortable choices change Pipal's chat layout. */
 :root[data-shade-size] [data-pipal-region="composer"] { box-shadow:none; }

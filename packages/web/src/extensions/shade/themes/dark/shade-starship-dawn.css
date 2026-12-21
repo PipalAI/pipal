@@ -15,13 +15,6 @@
   --palette-cyan: #80c1b2;
   --palette-blue: #8fb4df;
   --palette-magenta: #d6a1c7;
-  --shade-on-red: var(--palette-bg);
-  --shade-on-orange: var(--palette-bg);
-  --shade-on-yellow: var(--palette-bg);
-  --shade-on-green: var(--palette-bg);
-  --shade-on-cyan: var(--palette-bg);
-  --shade-on-blue: var(--palette-bg);
-  --shade-on-magenta: var(--palette-bg);
 }
 
 html:root[data-scheme="dark"][data-palette="shade-starship-dawn"] {
