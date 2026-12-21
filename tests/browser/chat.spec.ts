@@ -233,7 +233,7 @@ test('sign in, stream, refresh, manage conversation and sign out',async ({page,h
   await expect(page.getByRole('heading',{name:'Open your workspace'})).toBeVisible();
   const logo = page.locator('.mast .brand-mark');
   await expect(logo).toBeVisible();
-  await expect(logo).toHaveCSS('background-image', isMobile ? /logo-dark\.svg/ : /logo\.svg/);
+  await expect(logo).toHaveCSS('background-image', /logo-dark\.svg/);
   expect((await page.request.get(harness.url+'/brand/favicon.svg')).status()).toBe(200);
   await signIn(page, harness.token);
   await expect(page.locator('[data-pipal-region="welcome"]')).toBeVisible();
@@ -2323,8 +2323,11 @@ test('appearance remembers each palette and follows the system when selected', a
   await expect(system).toBeChecked();
   await expect(root).not.toHaveAttribute('data-palette');
   await expect(root).toHaveCSS('background-color','rgb(255, 255, 255)');
+  const logo = page.locator('.assistant-name .brand-mark');
+  await expect(logo).toHaveCSS('background-image', /logo\.svg/);
   await dark.check();
   await expect(root).toHaveCSS('background-color','rgb(25, 26, 28)');
+  await expect(logo).toHaveCSS('background-image', /logo-dark\.svg/);
   await expect(darkThemes).toHaveCount(0);
   await expect(lightThemes).toHaveCount(0);
 
