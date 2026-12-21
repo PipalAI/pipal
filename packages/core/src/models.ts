@@ -7,7 +7,13 @@ import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { withHostedSearch } from './hosted-search.ts';
 import { withoutRequestTime } from './request-time.ts';
-import type { ModelInfo } from './contracts.ts';
+import { requiresInteractiveSession, type ModelInfo } from './contracts.ts';
+import pipal from '../../../package.json' with { type: 'json' };
+
+export const clientIdentity = {
+  userAgent: { custom: 'pipal/' + pipal.version },
+  attribution: { name: 'pipal', url: 'https://github.com/PipalAI/pipal' }
+};
 
 export class NoEligibleModels extends Error {}
 
@@ -75,7 +81,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
   // Explicit API-key mode uses its own Pi credential context. A stored ChatGPT grant
   // takes precedence over ambient keys in Pi, so only OAuth mode opens that store.
   const credentials = openaiModel ? undefined : new ChatGPTStore(dataDir);
-  const models = createModels({ credentials });
+  const models = createModels({ credentials, identity: clientIdentity });
   const faux = fauxProvider({ tokensPerSecond: 160, tokenSize: { min: 4, max: 4 } });
   models.setProvider({
     ...faux.provider,
@@ -172,10 +178,18 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     models.setProvider(hostedSearchEnabled ? withHostedSearch(selectedDeepSeek) : selectedDeepSeek);
   }
   for (const item of extra) models.setProvider(item);
+  function modelName(model: Model<Api>) {
+    switch (model.provider) {
+      case 'faux': return 'Local echo';
+      case 'openrouter': return 'OpenRouter · ' + model.name;
+      case 'opencode-go': return 'OpenCode Go · ' + model.name;
+      default: return model.name;
+    }
+  }
   function catalog(): ModelInfo[] {
     return models.getModels().map(model => ({
       id: `${model.provider}/${model.id}`, provider: model.provider,
-      name: model.provider === 'faux' ? 'Local echo' : model.provider === 'openrouter' ? 'OpenRouter · ' + model.name : model.name,
+      name: modelName(model),
       reasoning: model.reasoning, supportsImages: model.input.includes('image'), thinkingLevels: getSupportedThinkingLevels(model)
     }));
   }
@@ -240,7 +254,7 @@ export function modelRegistry(options: ModelRegistryOptions, extra: readonly Pro
     if (account) return account;
     if (openaiModel) return 'openai/' + openaiModel;
     if (deepseekModel) return 'deepseek/' + deepseekModel;
-    const first = extra[0]?.getModels()[0];
+    const first = extra.find(provider => !requiresInteractiveSession(provider.id))?.getModels()[0];
     return first ? `${first.provider}/${first.id}` : 'faux/faux-1';
   }
   return { models, catalog, defaultModel, recordedModel, generateTitle, chatgpt, close };

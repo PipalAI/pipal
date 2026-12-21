@@ -22,9 +22,9 @@ import type {
   AttachmentInput, ChatMessage, ConversationInput, ConversationPatch, ConversationSnapshot, ConversationSummary, ConversationSearchResult, AgentConfig, ThinkingLevel,
   WorkspaceApprovalRequest, WorkspaceChoice, WorkspaceLocation, WorkspacePreferences, WorkspaceSettings
 } from './contracts.ts';
-import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
+import { attachmentCount, defaultDevelopmentProject, developmentProjectName, formatMessageText, messageLimit, publicWebSearchTool, requiresInteractiveSession, searchQueryLimit, visibleArguments, workspaceName, workspaceLocationLabels, workspaceLocations } from './contracts.ts';
 import { createWorkers } from './workers.ts';
-import { modelRegistry, type ModelRegistryOptions } from './models.ts';
+import { clientIdentity, modelRegistry, type ModelRegistryOptions } from './models.ts';
 import { apiProviders } from './api-models.ts';
 import { Chat, checkWorkspaceRevision, delegateParentId, revealControls, selectedModel, workspacePin, type Metadata, type WorkspacePin } from './chat.ts';
 import {
@@ -210,7 +210,8 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   const turnBudget = createTurnContext(() => harness, workspace?.extensions);
   registry.install(turnBudget);
   async function authorizeDelegate(tx: Tx, parentId: ConversationId) {
-    if (!delegationEnabled || (await tx.conversation(parentId))?.owner) throw new Error('This chat cannot delegate tasks.');
+    if (!delegationEnabled || (await tx.conversation(parentId))?.owner ||
+      requiresInteractiveSession((await tx.doc(AgentDoc, parentId)).model?.provider)) throw new Error('This chat cannot delegate tasks.');
   }
   async function delegationParent(tx: Tx, child: ConversationId) {
     const id = await delegateParentId(tx, child);
@@ -340,10 +341,12 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const thinkingLevel = requested === undefined && fallback && levels.includes(fallback) ? fallback : requested ?? null;
     return { model: { provider: model.provider, modelId: model.id }, thinkingLevel };
   }
-  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice) {
+  function grants(isChild: boolean, backend?: WorkspaceBinding, location?: WorkspaceChoice, provider?: string) {
     const selected = enabled.filter(ext => (!locations && location !== 'none') || backend || !workspace?.extensions.includes(ext.name));
     let instructions = agent.instructions;
-    if (isChild) {
+    if (provider === 'opencode-go') {
+      instructions += '\n\nWork directly in this chat. Scheduling and delegation are unavailable.';
+    } else if (isChild) {
       instructions += '\n\nReturn your result, evidence and any blockers to the parent. Leave scheduling to the parent chat.';
     } else {
       instructions += '\n\nUse Pipal Routines for scheduling. Do not substitute a cron job, timer or service unless explicitly requested.';
@@ -366,9 +369,11 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   }
   function settings(input: ConversationInput, backend?: WorkspaceBinding, location?: WorkspaceChoice): AgentChange {
     const turnLimit = options.maxTurns === undefined && workspaceAvailable() ? 50 : maxTurns;
+    const selection = modelSettings(input.model ?? agent.model ?? providers.defaultModel(), input.thinkingLevel, agent.thinkingLevel);
+    if (!input.model && requiresInteractiveSession(selection.model?.provider)) throw new RuntimeError(400, 'Select OpenCode Go in the chat’s Runtime settings.');
     return {
-      ...modelSettings(input.model ?? agent.model ?? providers.defaultModel(), input.thinkingLevel, agent.thinkingLevel),
-      ...grants(false, locations || location === 'none' ? backend : workspace, location),
+      ...selection,
+      ...grants(false, locations || location === 'none' ? backend : workspace, location, selection.model?.provider),
       ...(initiallyHidden.length && { modelTools: { remove: initiallyHidden } }),
       maxTurns: Math.min(agent.maxTurns ?? turnLimit, turnLimit)
     };
@@ -394,7 +399,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
   settings({ thinkingLevel: agent.thinkingLevel });
   const restartLimit = 3;
   const harness = await Harness.open(await openNodeSqliteStorage(databasePath), {
-    models: providers.models, registry, setTimer: wallClockTimer,
+    models: providers.models, identity: clientIdentity, registry, setTimer: wallClockTimer,
     // Pi never runs a faulted task again, such as a routine alarm. Log it and a task's own error report, without user content.
     onReport: report => {
       const event = taskFaultEvent(report);
@@ -402,6 +407,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     },
     settings: {
       steeringMode: 'all', afterFailedRun: 'withdraw',
+      // Go can summarize during an active turn. Avoid sending a separate request after the reply.
+      compaction: { modelOverrides: Object.fromEntries(providers.models.getModels('opencode-go')
+        .map(model => ['opencode-go/' + model.id, { backgroundTokens: 0 }])) },
       extensions: [], stream: { timeoutMs: Math.min(runTimeoutMs, 90_000), maxRetries: 0 },
       retry: {
         maxRetries: 2, baseDelayMs: 250, maxAgentDelayMs: 5_000,
@@ -712,7 +720,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       meta.switchedSinceRun = true;
       delete meta.yoloScope;
       delete meta.routineWorkspace;
-      await configure(tx, conv.id, grants(false, backend, location));
+      await configure(tx, conv.id, grants(false, backend, location, (await tx.doc(AgentDoc, conv.id)).model?.provider));
       await tx.appendEntry(WorkspaceChange, conv.id, { data: { text: 'Workspace changed from ' + from + ' to ' + workspaceName(location, meta.project) + '.' } });
     }, context);
     // Do not hold a store transaction or block unrelated chats during a remote directory check.
@@ -758,7 +766,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
               }
             }
           }
-          await configure(tx, conv.id, modelSettings(modelId, patch.thinkingLevel, agent.thinkingLevel));
+          const selection = modelSettings(modelId, patch.thinkingLevel, agent.thinkingLevel);
+          if (modelChanged && requiresInteractiveSession(selection.model?.provider)) await routines.requirePaused(tx, conv.id);
+          await configure(tx, conv.id, selection);
         }
         if (patch.yolo !== undefined) {
           if (patch.yolo) {
@@ -880,7 +890,10 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       if (recovering) finishToolTime(meta, clock.now());
       const deadline = meta.deadline + (meta.toolTime?.limitMs ?? 0) + (meta.delegationWait ? meta.delegationWait.until - meta.delegationWait.start : 0);
       const now = clock.now();
-      if (deadline > now) return deadline;
+      // A provider may already have charged for an interrupted request. Let the user resume it.
+      const interrupted = recovering && requiresInteractiveSession((await tx.doc(AgentDoc, conversationId)).model?.provider)
+        && !!(await tx.doc(LiveDoc, conversationId)).generation;
+      if (deadline > now && !interrupted) return deadline;
       // Pi can place a retained follow-up ahead of this admission. Only inputs still
       // in the run or subject to withdrawal in its inbox share this timeout.
       const live = await tx.doc(LiveDoc, conversationId);
@@ -898,6 +911,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         if (live.run && items.some(item => item.mode !== 'write')) return { task: live.run.taskId, queued };
         return;
       }
+      if (interrupted) return { task: live.run?.taskId, queued };
       // The decision arms the deadline again.
       if (await waitingForUser(tx, conversationId, live.tools)) return;
       // A committed partial can survive a crash. Only a live reply earns the single finishing window.
@@ -1050,6 +1064,13 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     if (!sameInput) throw submissionConflict('Request ID was already used for another message.');
     return prior;
   }
+  function submissionModel(agent: AgentState, expected?: string) {
+    const model = getModel(selectedModel(agent, expected));
+    if (!expected && requiresInteractiveSession(model.provider)) {
+      throw submissionConflict('Confirm OpenCode Go in a user-started chat. Choose another model for automated requests.');
+    }
+    return model;
+  }
   // Both manual and scheduled inputs use this admission transaction and the host's exclusive line.
   async function admission(tx: Tx, conv: ConversationHandle, expectedModel?: string) {
     const meta = await tx.doc(Chat, conv.id);
@@ -1061,7 +1082,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       throw new AdmissionBusy(409, 'This response is still stopping. Try again.');
     }
     const agent = await tx.doc(AgentDoc, conv.id);
-    const model = getModel(selectedModel(agent, expectedModel));
+    const model = submissionModel(agent, expectedModel);
     // Other Pi conversations can have earlier commits still awaiting publication.
     await tx.waitForPriorCommits();
     if (pending.size >= maxConcurrentRuns) {
@@ -1076,12 +1097,17 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       }
     }
     async function place(draft: Omit<InputSubmissionDraft, 'type' | 'whenBusy'>, pin?: WorkspacePin) {
-      const continued = draft.entry?.kind === ResumeMessage.kind && meta.interactive;
+      const resume = draft.entry?.kind === ResumeMessage.kind;
+      const continued = resume && meta.interactive;
+      const manual = !!draft.requestId && !draft.requestId.startsWith('routine:') && !pin;
+      if (resume && !continued && requiresInteractiveSession(model.provider)) {
+        throw new RuntimeError(409, 'Choose another model to resume a scheduled prompt.');
+      }
       // Admission clears the failure, which can include guidance placed just before Stop.
       if (continued && live.runFailure) rememberInputs(continued, live.runFailure.inputs);
       const id = await conv.admit(tx, { type: 'input', whenBusy: 'reject', ...draft });
       if (continued) continued.resumeId = id;
-      else if (!draft.requestId || draft.requestId.startsWith('routine:') || pin) meta.interactive = false;
+      else if (!manual) meta.interactive = false;
       else {
         meta.interactive = { inputs: [id] };
         if (isAttachmentInput(draft.entry) && draft.entry.data.attachments.length) {
@@ -1096,7 +1122,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
       // A custom tool can reuse a built-in name after the extension is disabled.
       if (!routinesEnabled) revealControls(agent, routines.controls);
       if (!delegationEnabled) revealControls(agent, workerControls);
-      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location));
+      await configure(tx, conv.id, grants(false, boundWorkspace(execution), execution.location, model.provider));
       delete meta.delegationWait;
       beginRun(meta, runTimeoutMs);
       meta.replyGraceMs = Math.min(runTimeoutMs, 90_000);
@@ -1156,7 +1182,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
     const chat = typeof target === 'string' ? target : await createConversation(target, requestId);
     const snapshot = typeof chat === 'string' ? undefined : await currentSnapshot(chat);
     let files: readonly PreparedAttachment[] = [];
-    let expectedModel = options.expectedModel;
+    let expectedModel = options.expectedModel ?? (typeof target === 'string' ? undefined : target.model);
     async function admit() {
       if (closed) throw new RuntimeError(503, 'Pipal is shutting down.');
       const conv = typeof chat === 'string' ? await writable(chat) : chat;
@@ -1173,7 +1199,7 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
           if (!meta.interactive || !run?.inputs[0] || String(run.inputs[0]) !== steerId || (await tx.task(run.taskId))?.abortRequested) {
             throw submissionConflict('This response has ended or changed. Check the chat before sending again.');
           }
-          if (expectedModel !== undefined) selectedModel(await tx.doc(AgentDoc, conv.id), expectedModel);
+          submissionModel(await tx.doc(AgentDoc, conv.id), expectedModel);
           const id = await conv.admit(tx, { type: 'input', content: text, requestId, whenBusy: 'steer', whenIdle: 'reject' });
           return { id, fresh: true };
         }
@@ -1206,7 +1232,9 @@ async function openRuntime(options: RuntimeOptions, providers: ReturnType<typeof
         // must not change the timezone of another request or create a duplicate message.
         if (zone) meta.timezone = zone;
         const id = await place({ content, entry, requestId });
-        if (meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux') send.title = { conv, model };
+        if (meta.autoTitleTurns !== undefined && meta.autoTitleTurns < 5 && model.provider !== 'faux' && !requiresInteractiveSession(model.provider)) {
+          send.title = { conv, model };
+        }
         return { id, fresh: true, deadline: meta.deadline };
       }, withContextValue(sending, send, context));
       if (!result.fresh) return result;

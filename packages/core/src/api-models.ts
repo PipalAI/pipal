@@ -5,13 +5,19 @@ import type { Provider } from '@earendil-works/pi-ai/models';
 const sources = new Map<string, [string, () => Promise<Provider>]>([
   ['anthropic', ['ANTHROPIC_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/anthropic')).anthropicProvider()]],
   ['google', ['GEMINI_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/google')).googleProvider()]],
+  ['opencode-go', ['OPENCODE_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/opencode-go')).opencodeGoProvider()]],
   ['openrouter', ['OPENROUTER_API_KEY', async () => (await import('@earendil-works/pi-ai/providers/openrouter')).openrouterProvider()]]
 ]);
 
 function select(model: Model<Api> | undefined, id: string) {
-  // Google's Deep Research agents require the separate Interactions API.
-  if (!model || (model.provider === 'google' && model.id.startsWith('deep-research-'))) {
+  // Deep Research needs the Interactions API. OpenCode restricts free chat models to its own app.
+  if (!model || (model.provider === 'google' && model.id.startsWith('deep-research-')) ||
+    (model.provider === 'opencode-go' && (/-(free|contributor)(-|$)/.test(model.id) || !model.cost.input || !model.cost.output))) {
     throw new Error(`Unknown or unsupported chat model in runtime.api_models: ${id}`);
+  }
+  // A Go request must use the current tools, even when earlier turns allowed background work.
+  if (model.provider === 'opencode-go' && model.compat && 'supportsMidConvoSystemMessages' in model.compat) {
+    model = { ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: false } };
   }
   // Some Claude entries otherwise request a different model automatically.
   if (model.compat && 'allowedFallbackModels' in model.compat) {
@@ -31,7 +37,7 @@ export async function apiProviders(ids: readonly string[]) {
     const provider = await load();
     const catalog = new Map(provider.getModels().map(model => [name + '/' + model.id, model]));
     const selected = requests.map(id => select(catalog.get(id), id));
-    const headers: ProviderHeaders | undefined = name === 'openrouter'
+    const headers: ProviderHeaders | undefined = name === 'openrouter' || name === 'opencode-go'
       ? { 'OpenAI-Organization': null, 'OpenAI-Project': null } : undefined;
     // The SDKs read these overrides at request time, even with an explicit key and endpoint.
     const apis = new Set(selected.map(model => model.api.startsWith('openai-') ? 'openai' : model.api));

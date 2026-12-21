@@ -110,6 +110,11 @@ export function formatMessageText(text: string, attachments: readonly (string | 
 export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = typeof thinkingLevels[number];
 
+/** Keep unattended work off interactive subscriptions. */
+export function requiresInteractiveSession(provider?: string) {
+  return provider === 'opencode-go';
+}
+
 export interface ModelInfo {
   id: string;
   name: string;

@@ -8,7 +8,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { bool, lit, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
 import {
-  workspaceName, messageLimit, sameRoutineCondition, sameSchedule, serviceNamePattern, timeLimitError,
+  workspaceName, messageLimit, requiresInteractiveSession, sameRoutineCondition, sameSchedule, serviceNamePattern, timeLimitError,
   type Routine, type RoutineCheck, type RoutineCondition, type RoutineGroup, type RoutineInput, type RoutineRun
 } from './contracts.ts';
 import { AdmissionBusy, RuntimeError } from './errors.ts';
@@ -320,9 +320,10 @@ export function createRoutines(options: {
     const count = state.items.length;
     const item = apply(state, chat.archived, fromTool && chat.routineWorkspace ? chat.routineWorkspace : chat, fromTool);
     // A replay returns the original routine even after a model or workspace change.
-    if (state.items.length > count) {
+    if (item?.state === 'active') {
       const agent = await tx.doc(AgentDoc, id);
-      selectedModel(agent, expectedModel);
+      if (state.items.length > count) selectedModel(agent, expectedModel);
+      if (requiresInteractiveSession(agent.model?.provider)) throw new RuntimeError(409, 'Choose another model to schedule prompts.');
       if (!count) revealControls(agent, controls);
     }
     const result = item && await present(tx, id, item);
@@ -490,6 +491,9 @@ export function createRoutines(options: {
           if (alarm?.id === record.id) alarm.id = await arm(tx, record.conversationId, alarm.at, checkpoint);
         }, context);
       }
+    },
+    async requirePaused(tx: Tx, id: ConversationId) {
+      if (earliest(await tx.doc(Routines, id))) throw new RuntimeError(409, 'Pause this chat’s routines before switching to OpenCode Go.');
     },
     /** Pause the routines of an archived chat. Only for a chat with routines (`hasRoutines()`): this creates the document. */
     async archive(tx: Tx, id: ConversationId) {
