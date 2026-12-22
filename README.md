@@ -2,6 +2,8 @@
 
 # Pipal
 
+> **Deprecated.** Development continues in [Starbay Pilot](https://github.com/starbayhq/pilot). Visit [the Pilot website](https://pilot.starbayhq.com/) or read [Pilot’s Handbook](https://pilot.starbayhq.com/handbook/). The instructions below describe Pipal.
+
 A minimal, durable AI harness.
 
 ![Pipal’s new chat screen with recent chats in the sidebar and a prompt to draft release notes from Git commits.](docs/screenshots/new-chat.png)
